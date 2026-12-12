@@ -9,3 +9,6 @@ candidates:
   - {name: large_grid, model: large, prompt: point_grid}
   - {name: large_hybrid, model: large, prompt: localization}
   - {name: large_conservative, model: large, prompt: localization, fallback: validated_proposal, agreement: 0.5, min_proposal_recall: 0.85}
+  - {name: small_abstain, model: small, prompt: localization}
+  - {name: large_fallback, model: large, prompt: localization, fallback: validated_proposal}
+  - {name: large_conservative_abstain, model: large, prompt: localization, agreement: 0.5, min_proposal_recall: 0.85}

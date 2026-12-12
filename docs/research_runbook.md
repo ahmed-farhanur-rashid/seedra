@@ -1,12 +1,14 @@
 # Manual research runbook
 
-The annotation queue is ready. From this checkout, start the local server and open the loopback address it prints.
+**Current status, 13 December 2026.** All 80 tuning annotations and 12 candidate evaluations are complete. [Review the results](segmentation_tuning.md) before approving selection and independent verification. The commands below document the full workflow. The tuning cases need no further annotation.
+
+For a future annotation session, start the local server and open the loopback address it prints.
 
 ```bash
 .venv/bin/python tools/annotate.py --root . --port 8765
 ```
 
-If an older server still owns port 8765, stop it in its original terminal and relaunch on the same port. Keeping the same browser and origin preserves local preferences. The server also retains drafts. Start on **Tuning**. On 12 December 2026, the original five methods had prediction records for every benchmark image. Human acceptance stood at **0/80 tuning and 0/120 verification**. The four additional candidate configurations await the operator's prediction run. Production preprocessing depends on a successful independent verification.
+If an older server still owns port 8765, stop it in its original terminal and relaunch on the same port. Keeping the same browser and origin preserves local preferences. The server also retains drafts. Production preprocessing depends on a successful independent verification.
 
 ## 1. Environment and data identity
 
@@ -66,6 +68,9 @@ HF_HUB_OFFLINE=1 "$hsn" segment predict --root . --device cuda
 | `large_grid` | Hiera Large with the same point-grid policy |
 | `large_hybrid` | Localized Large refinement with abstention |
 | `large_conservative` | Large refinement with minimum proposal overlap 0.50 IoU and recall 0.85, then validated classical fallback |
+| `small_abstain` | Matched Small localization with abstention at 0.25 IoU and 0.00 proposal recall |
+| `large_fallback` | Matched Large localization with validated classical fallback at 0.25 IoU and 0.00 proposal recall |
+| `large_conservative_abstain` | Matched Large localization with abstention at 0.50 IoU and 0.85 proposal recall |
 
 Configure named alternatives in `configs/segmentation.yaml`. Entries declare the SAM size and prompt, with optional refinement agreement, proposal recall and fallback settings. To investigate another threshold pair, give it a distinct name and rerun tuning candidate generation. The finite list is the search space. For localization the underlying SAM proposal filter sets an IoU floor of 0.25. Point-grid candidates have no localization fallback or proposal filters. Restart the review server after changing the search plan. The five original slots retain their order. Adding entries after the tuning lock requires a new independent protocol. Setting `candidates: []` before tuning selects the original five-method study. Candidate artifacts include device, route, recipe/configuration identity and checksums. Rerun with the same device to recover an interrupted generation.
 
@@ -88,6 +93,11 @@ Tuning uses ten training specimens per joint class. Verification uses fifteen va
 "$hsn" segment status --root .
 "$hsn" segment optimize --root .
 "$hsn" segment failures --root . --role tune
+```
+
+Stop for approval of the method and acceptance criteria. The proposed IoU and Dice floors are documented in the tuning report and have not been enabled. Only after approval and any agreed gate updates, proceed with selection and independent verification.
+
+```bash
 "$hsn" segment select --root .
 "$hsn" segment candidates --root . --role verify --device cuda --dry-run
 HF_HUB_OFFLINE=1 "$hsn" segment candidates --root . --role verify --device cuda

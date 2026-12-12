@@ -2,7 +2,7 @@
 
 [Current candidate generation, tuning, verification and freeze commands](research_runbook.md#2-generate-development-candidates-and-review-tuning-cases)
 
-**The review queue is ready.** All five methods were run on all 200 benchmark images. A separate three-image challenge set reproduces the previously inspected successes and failures. Human review is the remaining dependency for comparing segmentation accuracy and selecting a production preprocessing method.
+**Tuning is complete.** The five original methods and seven additional configurations were evaluated on the 80 human-reviewed tuning cases. [Results and failure analysis](segmentation_tuning.md) include the proposed acceptance criteria. Approval is pending before selection and independent verification.
 
 ## Annotation workstation
 
@@ -59,7 +59,7 @@ These counts measure availability. GrabCut produced a mask on every tuning image
 
 ## Scoring and selection
 
-After human review, score the 80 tuning cases, lock the method, then score the 120 verification cases. The paired reports retain each image, class and method. Missing references block scoring. Empty predictions contribute zero IoU, Dice, recall and boundary F1 and count as catastrophic.
+After approval of the tuning result and criteria, lock the method before independent verification on 120 cases. The paired reports retain each image, class and method. Missing references block scoring. Empty predictions contribute zero IoU, Dice, recall and boundary F1 and count as catastrophic.
 
 - **IoU / Dice / foreground recall** use the reviewed binary mask on the common grid. Results are averaged per image.
 - **Boundary accuracy** is boundary F1 using a two-grid-pixel Euclidean tolerance. The catastrophic criterion is IoU below 0.25 or foreground recall below 0.50.
