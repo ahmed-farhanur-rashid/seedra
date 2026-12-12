@@ -20,7 +20,7 @@ from PIL import Image
 from ..data.evidence import srgb
 from ..data.manifest import bundle
 from ..schema import canonical, file_hash, fingerprint
-from . import candidates
+from . import candidates, protocols
 from .benchmark import read_mask, recipe
 from .cohort import cohort, oriented
 from .methods import METHODS
@@ -107,6 +107,9 @@ def write_reference(directory, mask, candidate, case, cohort_id, size, payload, 
             "regions": payload["regions"],
             "mask_sha256": file_hash(tmp / "mask.png"),
         }
+        if "protocol" in case:
+            record["protocol"] = case["protocol"]
+            record["protocol_sha256"] = case["protocol_sha256"]
         (tmp / "review.json").write_text(canonical(record))
 
 
@@ -140,9 +143,33 @@ def reference(directory, case, cohort_id, size):
     return mask, fingerprint(record)
 
 
-def serve(root, port):
-    pool, index, base = cohort(root)
+def review_cases(root, index, base, verification=False):
     cases = {c["id"]: c for c in index["cases"]}
+    if not (
+        verification or (base / "selection.json").exists() or (base / protocols.MANIFEST).exists()
+    ):
+        return cases, None
+    layout = protocols.locked_protocol(root, index, base, prepare=True)
+    digest = fingerprint(layout)
+    return {
+        sid: dict(cases[sid], protocol=group, protocol_sha256=digest)
+        for group, ids in layout["queues"].items()
+        for sid in ids
+    }, digest
+
+
+def validate_draft(payload, case):
+    if payload.get("protocol_sha256") != case["protocol_sha256"]:
+        raise ValueError("draft belongs to a different review protocol")
+    if case["protocol"] == protocols.INDEPENDENT:
+        states = [payload["state"], *(json.loads(s) for s in payload.get("history", []))]
+        if any(s.get("slot") not in ("", "reviewed") or s.get("rejected") for s in states):
+            raise ValueError("independent traces cannot use candidate masks")
+
+
+def serve(root, port, *, verification=False):
+    pool, index, base = cohort(root)
+    cases, protocol_id = review_cases(root, index, base, verification)
     nonce = secrets.token_urlsafe(32)
     refroot = base / "references"
     version = recipe()
@@ -160,6 +187,13 @@ def serve(root, port):
     )
 
     def order(sid):
+        if protocol_id:
+            if cases[sid]["protocol"] == protocols.INDEPENDENT:
+                return []
+            # Mix original and additional methods together, without method-family slots.
+            choices = [*METHODS, *sorted(extra)]
+            Random(protocol_id + sid).shuffle(choices)
+            return choices
         sequence = list(METHODS)
         Random(sid).shuffle(sequence)
         more = sorted(extra)
@@ -173,6 +207,8 @@ def serve(root, port):
             if parent != digest:
                 raise ValueError("reference changed in another session; reload before editing")
             return directory / "mask.png", int(mask.sum())
+        if cases[sid].get("protocol") == protocols.INDEPENDENT:
+            raise ValueError("candidate masks are unavailable for independent traces")
         choices = order(sid)
         if len(slot) != 1 or not 0 <= ord(slot) - 65 < len(choices):
             raise ValueError("invalid blinded candidate")
@@ -252,13 +288,15 @@ def serve(root, port):
                             "cohort": index["fingerprint"],
                             "token": nonce,
                             "candidateSet": candidate_set,
+                            "protocol_sha256": protocol_id,
                             "cases": [
                                 {
                                     "id": c["id"],
                                     "role": c["role"],
+                                    "protocol": c.get("protocol"),
                                     "done": (refroot / c["id"] / "review.json").is_file(),
                                 }
-                                for c in index["cases"]
+                                for c in cases.values()
                             ],
                         }
                     ).encode()
@@ -267,6 +305,9 @@ def serve(root, port):
                 sid = route[6:]
                 ready = (preds / sid / "meta.json").exists()
                 draft = drafts / (sid + ".json")
+                draft_data = json.loads(draft.read_text()) if draft.exists() else None
+                if protocol_id and draft_data:
+                    validate_draft(draft_data, cases[sid])
                 available = []
                 unavailable = []
                 for j, name in enumerate(order(sid)):
@@ -275,6 +316,8 @@ def serve(root, port):
                         name in extra
                         and not candidates.directory(base, version, extra[name], sid).exists()
                     ):
+                        if protocol_id:
+                            unavailable.append(slot)
                         continue
                     try:
                         _, pixels = candidate_path(sid, slot)
@@ -284,6 +327,15 @@ def serve(root, port):
                         unavailable.append(slot)
                 reviewed = latest(refroot / sid) / "review.json"
                 saved = json.loads(reviewed.read_text()) if reviewed.is_file() else None
+                if (
+                    protocol_id
+                    and saved
+                    and (
+                        saved.get("protocol_sha256") != protocol_id
+                        or saved.get("protocol") != cases[sid]["protocol"]
+                    )
+                ):
+                    raise ValueError("reference does not match the verification protocol")
                 self.reply(
                     canonical(
                         {
@@ -300,7 +352,7 @@ def serve(root, port):
                             "available": [*available, "reviewed"] if saved else available,
                             "ready": ready,
                             "unavailable": unavailable,
-                            "draft": json.loads(draft.read_text()) if draft.exists() else None,
+                            "draft": draft_data,
                         }
                     ).encode()
                 )
@@ -340,6 +392,13 @@ def serve(root, port):
                 c = cases[payload["id"]]
                 if payload.get("cohort") != index["fingerprint"]:
                     raise ValueError("incompatible annotation session")
+                if protocol_id:
+                    if payload.get("protocol_sha256") != protocol_id:
+                        raise ValueError("incompatible verification protocol")
+                    if self.path == "/draft":
+                        validate_draft(payload, c)
+                    if c["protocol"] == protocols.INDEPENDENT and payload.get("rejected"):
+                        raise ValueError("independent traces cannot reject candidates")
                 if self.path == "/preview":
                     sid = c["id"]
                     slot = payload.get("slot")

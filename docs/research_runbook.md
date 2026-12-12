@@ -1,11 +1,11 @@
 # Manual research runbook
 
-**Current status, 13 December 2026.** All 80 tuning annotations and 16 candidate evaluations are complete. [Review the results](segmentation_targeted.md) before approving selection and independent verification. The commands below document the full workflow. The tuning cases need no further annotation.
+**Current status, 13 December 2026.** All 80 tuning annotations and 16 candidate evaluations are complete. The approved method `fragment_individual` is locked. Start with the [verification annotation guide](verification_annotation.md). The commands below document the full workflow. The tuning cases need no further annotation.
 
-For a future annotation session, start the local server and open the loopback address it prints.
+For verification, start the local server and open the loopback address it prints.
 
 ```bash
-.venv/bin/python tools/annotate.py --root . --port 8765
+.venv/bin/python tools/annotate.py --root . --verification --port 8765
 ```
 
 If an older server still owns port 8765, stop it in its original terminal and relaunch on the same port. Keeping the same browser and origin preserves local preferences. The server also retains drafts. Production preprocessing depends on a successful independent verification.
@@ -99,7 +99,7 @@ Tuning uses ten training specimens per joint class. Verification uses fifteen va
 "$hsn" segment failures --root . --role tune
 ```
 
-Stop for approval of the method and acceptance criteria. The eight criteria are enabled. Proceed with method selection and independent verification only after approval.
+The following selection and candidate generation steps are complete for this study. The eight criteria are locked. Keep the selected method and plan unchanged.
 
 ```bash
 "$hsn" segment select --root .
@@ -109,7 +109,7 @@ HF_HUB_OFFLINE=1 "$hsn" segment candidates --root . --role verify --device cuda
 
 The optimizer publishes the paired tuning report and ranks every configured candidate. The per-method routes distinguish a validated classical fallback from an empty detection. Inspect per-class and per-case IoU, Dice, foreground precision/recall, complete reference containment, boundary F1 at two comparison pixels, catastrophic failures and background contamination. Catastrophic means IoU below 0.25 or recall below 0.50. The gallery includes best IoU and worst IoU, recall, boundary F1 and contaminated-tile cases. The selector enforces the [eight acceptance criteria and deterministic ranking](segmentation_targeted.md#acceptance-and-selection). It records plan, implementation, ranking winner and tuning report identity.
 
-Switch the reviewer to **Verification** and complete its 120 references with method identities blinded. Run the following once the queue is complete.
+The verification workstation opens **Independent trace** first. Complete all 16 cases without consulting candidate masks. Switch to **Candidate-assisted** and complete the other 104. Keep identities blinded. The score command reports both groups separately alongside the pooled decision. Run it only after all 120 references are finalized.
 
 ```bash
 "$hsn" segment score --root . --role verify
@@ -336,4 +336,4 @@ The shared environment still carries an older editable distribution declaration 
 | Quality and documentation | Updated `pyproject.toml`, `uv.lock`, the CLI, orchestration scripts, fixture paths, model and data tests, README and methodology guides. Added `tests/test_readiness.py` and this runbook. Explicit spawn contexts address threaded-process fork warnings. |
 | Retired behavior | The former migration preview now verifies an existing relocation through a receipt. Consolidated the manual command sequence here. Historical prediction bundles, drafts, frozen manifests, private specifications and the old development cache remain available. |
 
-Human verification, additional real-data predictions, score-based selection, production caching, actual studies, fitting, training and final reporting remain manual. The pinned checkpoints still require local verification as each missing artifact is fetched. The final quality, failure rates and encoded disk footprint depend on those operations.
+The [verification handover](verification_annotation.md) supersedes this historical status for selection and prediction coverage. Human verification, production caching, actual studies, fitting, training and final reporting remain manual. The final quality, failure rates and encoded disk footprint depend on those operations.

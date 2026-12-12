@@ -5,8 +5,8 @@ header{padding:14px 20px;background:#153a2b;color:#fff}h1{font-size:21px;margin:
 button{cursor:pointer}.primary{background:#185c3e;color:white;border:1px solid #154932}
 #stage{height:62vh;overflow:auto;background:#303431;margin:8px 0}svg{display:block;margin:auto;touch-action:none;cursor:crosshair}p{margin:7px 0}#status{font-weight:600}kbd{font:12px monospace}label{white-space:nowrap}progress{accent-color:#83dbae}
 </style>
-<header><h1>Seed mask review</h1><span id="progress"></span><progress id="meter" max="200"></progress><label>Cohort <select id="role"><option value="tune">Tuning</option><option value="verify">Verification</option></select></label></header>
-<main><div class="bar"><strong id="case"></strong><label>Candidate <select id="candidate"></select></label>
+<header><h1>Seed mask review</h1><span id="progress"></span><progress id="meter" max="200"></progress><label><span id="queueLabel">Cohort</span> <select id="role"><option value="tune">Tuning</option><option value="verify">Verification</option></select></label></header>
+<main><p id="protocol" hidden></p><div class="bar"><strong id="case"></strong><label>Candidate <select id="candidate"></select></label>
 <label>Case <select id="jump"></select></label><button id="reject">Reject candidate <kbd>R</kbd></button><button id="next">Skip image <kbd>N</kbd></button><label>Zoom <select id="zoom"><option value="1">Fit</option><option>2</option><option>4</option><option>8</option></select></label><label><input id="visible" type="checkbox" checked> Overlay <kbd>V</kbd></label><label>Opacity <input type="range" id="opacity" min="0.1" max="1" step=".05" value=".45"></label><label><input type="checkbox" id="boundary"> Boundary only</label></div>
 <div id="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg"><defs><filter id="edge" x="-10%" y="-10%" width="120%" height="120%"><feMorphology in="SourceGraphic" operator="erode" radius="4" result="inside"/><feComposite in="SourceGraphic" in2="inside" operator="out"/></filter><mask id="alpha" style="mask-type:luminance" maskUnits="userSpaceOnUse" x="0" y="0" width="100%" height="100%"><image id="base" preserveAspectRatio="none" style="image-rendering:pixelated"/></mask></defs><image id="photo"/><g id="overlay"><g id="paint" opacity=".45"><rect id="tint" mask="url(#alpha)" fill="#32f297"/></g><polyline id="line" fill="none" stroke="#ff3865" stroke-width="2.5" vector-effect="non-scaling-stroke"/></g></svg></div>
 <div class="bar"><label>Correction <select id="mode"><option value="include">Add foreground</option><option value="exclude">Erase foreground</option></select></label><button id="close">Close contour <kbd>C</kbd></button><button id="undo">Undo <kbd>Z</kbd></button><span id="draft"></span></div>
@@ -19,14 +19,19 @@ const el=id=>document.getElementById(id);
 let parentReview=null, pan=null, maskValid=false;
 let queue, current, choices=[], w=1,h=1,ready=false,drag=false,timer,generation=0,revision=0,proposalReady=false,proposalRequest=0;
 let state={slot:"",regions:[],points:[],rejected:[],mode:"include"}, history=[];
-const key=id=>"seg-v1:"+queue.cohort+":"+id;
+const groupOf=c=>c.protocol||c.role;
+const activeGroup=()=>queue.cases.filter(c=>groupOf(c)===el("role").value);
+const storageId=()=>queue.protocol_sha256||queue.cohort;
+const key=id=>"seg-v1:"+storageId()+":"+id;
+const resumeKey=()=> "seg-current:"+storageId()+":"+el("role").value;
+const session=()=>({cohort:queue.cohort,protocol_sha256:queue.protocol_sha256});
 const message=t=>el("status").textContent=t;
 async function request(path,payload){
  const r=await fetch(path,payload?{method:"POST",headers:{"Content-Type":"application/json","X-Review-Token":queue.token},body:JSON.stringify(payload)}:{});
  if(!r.ok)throw Error((await r.json()).error||r.statusText);return r.json()
 }
 function snapshot(){history.push(JSON.stringify(state));if(history.length>40)history.shift()}
-function data(){return {id:current.id,cohort:queue.cohort,candidateSet:queue.candidateSet,parent:parentReview,revision,state,history:history.slice(-5),reviewer:el("who").value}}
+function data(){return {id:current.id,...session(),candidateSet:queue.candidateSet,parent:parentReview,revision,state,history:history.slice(-5),reviewer:el("who").value}}
 function store(){
  if(!ready)return;revision=Math.max(revision+1,Date.now());const d=data(),id=current.id;
  localStorage.setItem(key(id),JSON.stringify(d));el("draft").textContent="Draft saved in browser";
@@ -36,6 +41,8 @@ function syncSelect(){
  const select=el("candidate");select.replaceChildren();
  for(const s of [...choices,""]){let opt=new Option(s==="reviewed"?"Current reference":s?"Candidate "+s+(state.rejected.includes(s)?" · rejected":""):"Manual outline",s);select.add(opt)}
  select.value=state.slot;el("mode").value=state.mode;
+ select.disabled=current.protocol==="independent" && !choices.length;
+ el("reject").hidden=current.protocol==="independent";
  refreshMask();
 }
 async function refreshMask(){
@@ -54,7 +61,7 @@ async function refreshMask(){
   if(state.regions.length){
    // Use the saved-reference rasterizer on the comparison grid at every zoom.
    preview=await request("/preview",{
-    id:current.id,cohort:queue.cohort,parent:parentReview,slot:state.slot,regions:state.regions
+    id:current.id,...session(),parent:parentReview,slot:state.slot,regions:state.regions
    });
    if(seq!==proposalRequest)return;
    src="data:image/png;base64,"+preview.png;
@@ -80,18 +87,48 @@ function draw(){
  el("overlay").style.display=el("visible").checked?"":"none"
 }
 function zoom(){const scale=Math.min(el("stage").clientWidth/w,el("stage").clientHeight/h)*Number(el("zoom").value);el("svg").style.width=w*scale+"px";el("svg").style.height=h*scale+"px"}
-function progress(){const all=queue.cases,group=all.filter(x=>x.role===el("role").value);el("progress").textContent=group.filter(x=>x.done).length+" / "+group.length+" verified · "+group.filter(x=>!x.done).length+" unresolved";el("meter").value=all.filter(x=>x.done).length}
+function progress(){
+ const all=queue.cases,group=activeGroup();
+ const count=list=>list.filter(c=>c.done).length;
+ el("progress").textContent=count(group)+" / "+group.length+" verified · "+(group.length-count(group))+" unresolved";
+ el("meter").max=group.length;
+ el("meter").value=count(group);
+ if(queue.protocol_sha256){
+   const independent=el("role").value==="independent";
+   el("protocol").hidden=false;
+   el("protocol").textContent=independent
+     ?"Independent trace · Start on the original photograph. Draw all specimen pieces. Candidate masks are hidden."
+     :"Candidate-assisted · Compare blinded masks with [ and ]. Use V to check the original. Correct the outline before accepting.";
+   for(const option of el("role").options){
+     const rows=all.filter(c=>groupOf(c)===option.value);
+     option.text=(option.value==="independent"?"Independent trace":"Candidate-assisted")+" ("+count(rows)+"/"+rows.length+")";
+   }
+ }
+}
 async function openCase(id){
  const gen=++generation;proposalRequest++;proposalReady=false;ready=false;el("photo").removeAttribute("href");el("overlay").style.display="none";drag=false;progress();
- const all=queue.cases.filter(x=>x.role===el("role").value);
+ const all=activeGroup();
  el("jump").replaceChildren(...all.map(c=>new Option(c.id.slice(0,10)+(c.done?" · reviewed":" · unresolved"),c.id)));
  const list=id&&all.some(c=>c.id===id)?all:all.filter(c=>!c.done);
- if(!list.length){current=null;el("stage").hidden=true;el("case").textContent="Queue complete";return}
- current=list.find(x=>x.id===id)||list[0];id=current.id;el("jump").value=id;localStorage.setItem("seg-current:"+queue.cohort+":"+current.role,id);el("case").textContent=id.slice(0,12);el("stage").hidden=false;message("Loading photograph and masks…");
+ if(!list.length){
+   current=null;el("stage").hidden=true;el("case").textContent="Queue complete";
+   el("jump").selectedIndex=-1;el("candidate").replaceChildren();el("reject").hidden=true;
+   message(queue.protocol_sha256 && queue.cases.some(c=>!c.done)?"Choose the remaining protocol above.":"All cases in this queue have been reviewed.");
+   return
+ }
+ current=list.find(x=>x.id===id)||list[0];id=current.id;el("jump").value=id;localStorage.setItem(resumeKey(),id);el("case").textContent=id.slice(0,12);el("stage").hidden=false;message("Loading photograph and masks…");
  const [meta,img]=await Promise.all([request("/case/"+id),new Promise((ok,fail)=>{let p=new Image();p.onload=()=>ok(p);p.onerror=()=>fail(Error("Original photograph unavailable. Verify the configured raw location and source hash for "+id));p.src="/image/"+id})]);
  if(gen!==generation)return;
  choices=meta.available;let local=JSON.parse(localStorage.getItem(key(id))||"null");
- parentReview=meta.parent;let d=[meta.draft,local].filter(d=>d&&(d.parent||null)===parentReview).sort((a,b)=>b.revision-a.revision)[0];
+ parentReview=meta.parent;
+ const validDraft=d=>{
+   if(!d||d.id!==id||(d.parent||null)!==parentReview)return false;
+   if(queue.protocol_sha256 && d.protocol_sha256!==queue.protocol_sha256)return false;
+   if(current.protocol!=="independent")return true;
+   const safe=s=>["","reviewed"].includes(s.slot)&&!s.rejected.length;
+   return safe(d.state)&&(d.history||[]).every(x=>safe(JSON.parse(x)));
+ };
+ let d=[meta.draft,local].filter(validDraft).sort((a,b)=>b.revision-a.revision)[0];
  // Original A–E slots are stable. Extra slots depend on the configured search space.
  const changed=d && d.candidateSet!==queue.candidateSet;
  const extraSlot=s=>s && s!=="reviewed" && !/^[A-E]$/.test(s);
@@ -102,13 +139,13 @@ async function openCase(id){
  history=changed?[]:d?.history||[];revision=d?.revision||0;w=img.naturalWidth;h=img.naturalHeight;
  el("svg").setAttribute("viewBox","0 0 "+w+" "+h);for(const id of ["photo","base","tint","alpha"]){el(id).setAttribute("width",w);el(id).setAttribute("height",h)}
  el("photo").setAttribute("href",img.src);el("draft").textContent=d?"Draft recovered":"";
- ready=true;syncSelect();draw();zoom();message(stale?"Candidate plan changed. The earlier draft is incompatible. Inspect this case again.":meta.unavailable?.length?"Unavailable candidate slots "+meta.unavailable.join(", ")+". Other proposals and manual outline remain available.":!meta.ready?"Predictions pending; manual tracing is available.":choices.length?"":"All proposals failed; trace manually or skip.");
+ ready=true;syncSelect();draw();zoom();message(current.protocol==="independent"?"Trace each piece separately. Press C to close each contour.":stale?"Candidate plan changed. The earlier draft is incompatible. Inspect this case again.":meta.unavailable?.length?"Unavailable candidate slots "+meta.unavailable.join(", ")+". Other proposals and manual outline remain available.":!meta.ready?"Predictions pending; manual tracing is available.":choices.length?"":"All proposals failed; trace manually or skip.");
 }
-function next(){if(!current)return Promise.resolve();const list=queue.cases.filter(x=>x.role===el("role").value&&!x.done);let i=list.findIndex(x=>x.id===current.id);return openCase(list[(i+1)%list.length]?.id)}
+function next(){if(!current)return Promise.resolve();const list=activeGroup().filter(x=>!x.done);let i=list.findIndex(x=>x.id===current.id);return openCase(list[(i+1)%list.length]?.id)}
 function changeSlot(s){message("");state.slot=s;state.regions=[];state.points=[];syncSelect();draw();store()}
 el("candidate").onchange=()=>{if(ready){snapshot();changeSlot(el("candidate").value)}};
-el("reject").onclick=()=>{if(!ready||!state.slot)return;snapshot();if(!state.rejected.includes(state.slot))state.rejected.push(state.slot);changeSlot(choices.find(s=>!state.rejected.includes(s))||"")};
-el("next").onclick=()=>next().catch(e=>message(e.message));el("role").onchange=()=>openCase(localStorage.getItem("seg-current:"+queue.cohort+":"+el("role").value)).catch(e=>message(e.message));
+el("reject").onclick=()=>{if(!ready||!state.slot||current.protocol==="independent")return;snapshot();if(!state.rejected.includes(state.slot))state.rejected.push(state.slot);changeSlot(choices.find(s=>!state.rejected.includes(s))||"")};
+el("next").onclick=()=>next().catch(e=>message(e.message));el("role").onchange=()=>openCase(localStorage.getItem(resumeKey())).catch(e=>message(e.message));
 function point(e){let p=new DOMPoint(e.clientX,e.clientY).matrixTransform(el("svg").getScreenCTM().inverse());
  let v=[Math.max(0,Math.min(1,p.x/w)),Math.max(0,Math.min(1,p.y/h))],last=state.points.at(-1);
  if(!last||Math.hypot((last[0]-v[0])*w,(last[1]-v[1])*h)>2){state.points.push(v);draw()}}
@@ -166,7 +203,7 @@ el("save").onclick=async()=>{
  if(!maskValid){message("Mask must contain both foreground and background.");return}
  if(state.rejected.includes(state.slot)&&!state.regions.length){message("Undo the rejection or correct the candidate before accepting.");return}
  const id=current.id;el("save").disabled=true;ready=false;
- try{await request("/confirm",{id,parent:parentReview,cohort:queue.cohort,slot:state.slot,regions:state.regions,rejected:state.rejected,reviewer:el("who").value.trim(),verified:true});
+ try{await request("/confirm",{id,parent:parentReview,...session(),slot:state.slot,regions:state.regions,rejected:state.rejected,reviewer:el("who").value.trim(),verified:true});
  queue.cases.find(x=>x.id===id).done=true;localStorage.removeItem(key(id));localStorage.setItem("seg-reviewer",el("who").value.trim());await next()
  }catch(e){ready=true;message(e.message)}finally{el("save").disabled=false}
 };
@@ -176,6 +213,16 @@ document.onkeydown=e=>{
  const correctionKey=e.target===el("mode") && (k==="c" || k==="z");
  if(!correctionKey && e.target.matches("input,select,textarea"))return;
  const action=({r:"reject",n:"next",z:"undo",c:"close",v:"visible",enter:"save"})[k];
- if(action){e.preventDefault();el(action).click()}else if(k==="["||k==="]"){let j=choices.indexOf(state.slot);if(choices.length){snapshot();changeSlot(choices[(j+(k==="]"?1:-1)+choices.length)%choices.length])}}};
-request("/queue").then(q=>{queue=q;el("who").value=localStorage.getItem("seg-reviewer")||"";return openCase(localStorage.getItem("seg-current:"+q.cohort+":tune"))}).catch(e=>message(e.message))
+ if(action){e.preventDefault();el(action).click()}else if(current.protocol!=="independent" && (k==="["||k==="]")){let j=choices.indexOf(state.slot);if(choices.length){snapshot();changeSlot(choices[(j+(k==="]"?1:-1)+choices.length)%choices.length])}}};
+request("/queue").then(q=>{
+ queue=q;el("who").value=localStorage.getItem("seg-reviewer")||"";
+ if(q.protocol_sha256){
+   document.title="Verification · Seed mask review";
+   el("queueLabel").textContent="Verification protocol";
+   el("role").replaceChildren(new Option("Independent trace","independent"),new Option("Candidate-assisted","assisted"));
+   el("role").value=q.cases.some(c=>c.protocol==="independent"&&!c.done)?"independent":"assisted";
+ }
+ const last=localStorage.getItem(resumeKey());
+ return openCase(activeGroup().some(c=>c.id===last&&!c.done)?last:null)
+}).catch(e=>message(e.message))
 </script></html>

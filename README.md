@@ -2,7 +2,7 @@
 
 This package supports a primary-image study of recorded seed source category, crop and visible condition. The SEEDRA candidate and its matched baselines are implemented. Development controls exposed a foreground mask that selected a frame edge and treated the seed as background. The neural pilot stopped before training. The frozen cohort has 3,031 training, 757 validation and 1,262 confirmatory images. [Phase-two handover and reproduction](docs/phase_two.md)
 
-**Targeted tuning complete.** Four new configurations were evaluated on 80 human-reviewed specimens alongside 12 baselines. Approval is pending before selection and independent verification. [Results and failure analysis](docs/segmentation_targeted.md) · [Private local report](outputs/reports/segmentation_v1/targeted-2026-12-13/report.html)
+**Targeted tuning complete.** Four new configurations were evaluated on 80 human-reviewed specimens alongside 12 baselines. The approved method `fragment_individual` is locked for [verification annotation](docs/verification_annotation.md) with 16 independent traces and 104 candidate-assisted cases. [Results and failure analysis](docs/segmentation_targeted.md) · [Private local report](outputs/reports/segmentation_v1/targeted-2026-12-13/report.html)
 
 The consolidated manual runbook covers the 16 candidate configurations, independent 120-image verification, native PNG caching, all 16 encoders, SEEDRA controls, optional Optuna, calibration and final evaluation. The 38-run reference and expanded subsets await approval. [Manual research runbook](docs/research_runbook.md) · [Cache methodology](docs/preprocessing.md) · [38-row reference](docs/experiment_matrix.md)
 

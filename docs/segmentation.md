@@ -2,14 +2,14 @@
 
 [Current candidate generation, tuning, verification and freeze commands](research_runbook.md#2-generate-development-candidates-and-review-tuning-cases)
 
-**Targeted tuning is complete.** The [four-method investigation](segmentation_targeted.md) extends the [historical 12-candidate study](segmentation_tuning.md). The production choice is awaiting approval.
+**Targeted tuning is complete.** The [four-method investigation](segmentation_targeted.md) extends the [historical 12-candidate study](segmentation_tuning.md). The approved choice `fragment_individual` is locked for [verification annotation](verification_annotation.md).
 
 ## Annotation workstation
 
 From the checkout, launch the local tool and open the address it prints. Use the same port and browser to recover the last case. Saved drafts and verified references also live on disk.
 
 ```bash
-.venv/bin/python tools/annotate.py --root . --port 8765
+.venv/bin/python tools/annotate.py --root . --verification --port 8765
 .venv/bin/hsn segment status --root .
 ```
 
@@ -17,7 +17,7 @@ Enter a reviewer name. Inspect the green foreground overlay against the original
 
 | Action | Control |
 |---|---|
-| Compare available candidates | Selector or `[` and `]`. A–E are randomized per image. Additional proposals use separate blinded slots. Empty proposals are omitted. |
+| Compare available candidates | Selector or `[` and `]`. The assisted queue shuffles all 16 slots per image. The independent queue hides all machine proposals. Empty proposals are omitted. |
 | Inspect source without overlay | `V` |
 | Reject and advance to another candidate | `R` |
 | Correct an outline | Choose **Add foreground** or **Erase foreground**, click vertices or drag freehand, then press `C`. Multiple contours and holes are supported. **Manual outline** starts blank. |
@@ -25,7 +25,7 @@ Enter a reviewer name. Inspect the green foreground overlay against the original
 | Save a checked reference and advance | **Accept as human-verified** or `Enter` outside the name field |
 | Skip an image and return later | `N` |
 
-Switching candidates starts from the chosen mask; undo restores the previous edits. The tool retains the active draft in browser storage and autosaves it to the local server. The server publishes each accepted reference atomically. It records the raw-image hash, cohort, reviewer, time, starting method and mask checksum, rejected candidate slots, correction polygons and resulting PNG. The original candidate is preserved separately. Use the tuning queue first. Verification annotations can be collected independently with method identities blinded. The score command releases verification results after the tuning selection is locked.
+Switching candidates starts from the chosen mask; undo restores the previous edits. The tool retains the active draft in browser storage and autosaves it to the local server. The server publishes each accepted reference atomically. It records the raw-image hash, cohort, reviewer, time, starting method and mask checksum, rejected candidate slots, correction polygons and resulting PNG. The original candidate is preserved separately. The locked workstation excludes tuning IDs. Complete the 16 independent traces first, then switch to the 104 candidate-assisted cases. Each verification reference binds its assigned protocol. Scoring requires both queues to be complete.
 
 ## Benchmark design
 
@@ -59,7 +59,7 @@ These counts measure availability. GrabCut produced a mask on every tuning image
 
 ## Scoring and selection
 
-After approval of the tuning result and criteria, lock the method before independent verification on 120 cases. The paired reports retain each image, class and method. Missing references block scoring. Empty predictions contribute zero IoU, Dice, recall and boundary F1 and count as catastrophic.
+The existing selection lock precedes independent verification on 120 cases. The paired reports retain each image, class and method. Missing references block scoring. Empty predictions contribute zero IoU, Dice, recall and boundary F1 and count as catastrophic.
 
 - **IoU / Dice / foreground recall** use the reviewed binary mask on the common grid. Results are averaged per image.
 - **Boundary accuracy** is boundary F1 using a two-grid-pixel Euclidean tolerance. The catastrophic criterion is IoU below 0.25 or foreground recall below 0.50.
@@ -80,7 +80,7 @@ Private files live under `outputs/reports/segmentation_v1/`. The cohort fingerpr
 | `preview/<recipe>/` | Tuning coverage and four example images × five methods with native crop, padded RGB, isolated RGB, aligned support, background region and crop coordinates |
 | `drafts/`, `references/<id>/` | Autosaved work and separately confirmed references |
 | `candidates/` | Additional proposals grouped by candidate name, immutable recipe and case |
-| `scores/`, `selection.json`, `verification-lock.json` | Reports and prospective tuning and verification receipts |
+| `scores/`, `selection.json`, `annotation-protocol.json`, `verification-lock.json` | Reports and prospective tuning and verification receipts |
 | `failures/<role>-<score-digest>/` | Per-method reference comparisons with best overlap, worst segmentation metrics and background contamination examples |
 | `data/preprocessed/{uncropped,cropped,segmented,masks,records}/native_v1/` | Production artifacts for every frozen ID, after independent verification and manual preprocessing. [Native coordinates and fallback rules](preprocessing.md) |
 

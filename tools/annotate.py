@@ -9,5 +9,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument(
+        "--verification", action="store_true", help="Require the locked verification queues"
+    )
     args = parser.parse_args()
-    serve(args.root.resolve(), args.port)
+    serve(args.root.resolve(), args.port, verification=args.verification)

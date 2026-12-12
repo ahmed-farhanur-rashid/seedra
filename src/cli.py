@@ -39,6 +39,7 @@ def parser():
             item.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
         if name == "annotate":
             item.add_argument("--port", type=int, default=8765)
+            item.add_argument("--verification", action="store_true")
         if name in ("score", "failures", "candidates"):
             item.add_argument("--role", choices=("tune", "verify"), required=True)
     offline = cmds.add_parser("offline", help="Native PNG cache").add_subparsers(
@@ -201,6 +202,7 @@ def dispatch(a):
 
         return status(root)
     if a.command == "segment":
+        from .segmentation import protocols
         from .segmentation.cohort import cohort, fetch_sam
 
         if a.operation == "candidates":
@@ -218,10 +220,10 @@ def dispatch(a):
         if a.operation == "annotate":
             from .segmentation.review import serve
 
-            return serve(root, a.port)
+            return serve(root, a.port, verification=a.verification)
         if a.operation in ("prepare", "status"):
             _, index, base = cohort(root)
-            return {
+            status = {
                 "directory": str(base),
                 "cohort": index["fingerprint"],
                 "reviewed": {
@@ -234,6 +236,10 @@ def dispatch(a):
                 },
                 "required": {"tune": 80, "verify": 120},
             }
+            if (base / protocols.MANIFEST).exists():
+                protocol = protocols.locked_protocol(root, index, base)
+                status["verification_protocols"] = protocols.progress(base, protocol)
+            return status
         from .segmentation.benchmark import evaluate, failure_report, preview, run, select
 
         if a.operation == "predict":
@@ -244,9 +250,15 @@ def dispatch(a):
             score = evaluate(root, "tune")
             return {k: score[k] for k in ("plan", "ranking", "summary")}
         if a.operation == "score":
-            return {
-                k: v for k, v in evaluate(root, a.role).items() if k not in ("cases", "references")
-            }
+            if a.role == "verify":
+                _, index, base = cohort(root)
+                protocol = protocols.locked_protocol(root, index, base)
+                protocols.require_complete(base, protocol)
+            report = evaluate(root, a.role)
+            result = {k: v for k, v in report.items() if k not in ("cases", "references")}
+            if a.role == "verify":
+                result["verification_protocols"] = protocols.breakdown(report, protocol)
+            return result
         if a.operation == "select":
             return select(root)
         return failure_report(root, a.role)

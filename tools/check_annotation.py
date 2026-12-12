@@ -23,12 +23,13 @@ from src.segmentation.benchmark import METHODS, recipe
 from src.segmentation.cohort import comparison_image, oriented
 
 
-def fixture(root):
+def fixture(root, verification=False):
     (root / "tools").mkdir(exist_ok=True)
     shutil.copyfile(Path(__file__).with_name("annotate.html"), root / "tools/annotate.html")
     cases = []
     pool = {}
-    for n, role in enumerate(("tune", "tune", "verify")):
+    roles = ("verify", "verify", "tune") if verification else ("tune", "tune", "verify")
+    for n, role in enumerate(roles):
         sid = f"sample{n}"
         path = root / "data/raw" / (sid + ".jpg")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -72,11 +73,16 @@ def fixture(root):
     with patch.object(
         review, "cohort", return_value=(pool, {"cases": cases, "fingerprint": "synthetic"}, root)
     ):
-        review.serve(root, 0)
+        if verification:
+            layout = {"queues": {"independent": ["sample0"], "assisted": ["sample1"]}}
+            with patch.object(review.protocols, "locked_protocol", return_value=layout):
+                review.serve(root, 0, verification=True)
+        else:
+            review.serve(root, 0)
 
 
 @contextmanager
-def server(root, synthetic=True):
+def server(root, synthetic=True, *, verification=False):
     cmd = (
         [sys.executable, str(Path(__file__).resolve()), "--fixture-server", str(root)]
         if synthetic
@@ -89,6 +95,8 @@ def server(root, synthetic=True):
             "0",
         ]
     )
+    if verification:
+        cmd.append("--verification")
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
     try:
         line = proc.stdout.readline()
@@ -343,9 +351,46 @@ def check_corrections(ev, fixtures):
     assert file_hash(reference / "mask.png") == original_sha
 
 
+def check_protocols(tmp):
+    fixtures = tmp / "protocols"
+    fixtures.mkdir()
+    with server(fixtures, verification=True) as url, browser(tmp / "trace-browser") as ev:
+        navigate(ev, url)
+        assert ev("queue.cases.length===2 && !state.slot && !choices.length")
+        for route in ("preview", "confirm", "draft"):
+            assert ev(
+                f"""request('/{route}',{{...data(),slot:'A',state:{{slot:'A'}},regions:[],
+                verified:true,reviewer:'synthetic'}}).then(()=>false,
+                e=>e.message.includes('independent'))"""
+            )
+        assert ev("fetch('/image/sample2').then(r=>r.status===404)")
+        ev("el('who').value='synthetic';state.points=[[.2,.3],[.4,.5],[.2,.5]]")
+        ev.press("c")
+        until(ev, "maskValid && el('draft').textContent==='Draft saved locally'")
+    with server(fixtures, verification=True) as url, browser(tmp / "resume-browser") as ev:
+        navigate(ev, url)
+        assert ev("!state.slot && state.regions.length===1 && !choices.length")
+        ev("el('who').value='synthetic';el('save').click()")
+        until(ev, "current===null && !el('save').disabled")
+        ev("el('jump').value='sample0';el('jump').onchange()")
+        until(ev, "ready && proposalReady && state.slot==='reviewed'")
+        assert ev("choices.length===1")
+        ev("el('save').click()")
+        until(ev, "current===null && !el('save').disabled")
+        ev("el('role').value='assisted';el('role').onchange()")
+        until(ev, "ready && proposalReady && current.id==='sample1'")
+        assert ev("choices.length===5 && state.slot==='A'")
+        ev("el('save').click()")
+        until(ev, "current===null && !el('save').disabled")
+    review.protocols.require_complete(
+        fixtures, {"queues": {"independent": ["sample0"], "assisted": ["sample1"]}}
+    )
+
+
 def test(root, development):
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
+        check_protocols(tmp)
         corrections = tmp / "corrections"
         corrections.mkdir()
         with server(corrections) as url, browser(tmp / "correction-browser") as ev:
@@ -423,6 +468,10 @@ def test(root, development):
         if development:
             with server(root, False) as url, browser(tmp / "development-browser") as ev:
                 navigate(ev, url)
+                if ev("!!queue.protocol_sha256"):
+                    assert ev("current.role==='verify' && w>0 && h>0")
+                    print("Locked verification workstation opened. Tuning is read-only.")
+                    return
                 assert ev("current.role==='tune' && w>0 && h>0 && choices.length>0")
                 print(
                     json.dumps(ev("({development:current.id,size:[w,h],available:choices.length})"))
@@ -438,10 +487,11 @@ def test(root, development):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--fixture-server", type=Path)
+    p.add_argument("--verification", action="store_true")
     p.add_argument("--root", type=Path, default=Path.cwd())
     p.add_argument("--read-development", action="store_true")
     a = p.parse_args()
     if a.fixture_server:
-        fixture(a.fixture_server)
+        fixture(a.fixture_server, a.verification)
     else:
         test(a.root.resolve(), a.read_development)

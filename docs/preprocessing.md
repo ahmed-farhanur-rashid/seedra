@@ -2,7 +2,7 @@
 
 [Manual execution from annotation to final evaluation](research_runbook.md)
 
-The production choice awaits approval. All 80 human-reviewed tuning references were used for the [targeted comparison](segmentation_targeted.md). Drafts and prior revisions are preserved. Independent verification and production caching remain pending.
+The approved choice `fragment_individual` is locked for [verification annotation](verification_annotation.md). All 80 human-reviewed tuning references were used for the [targeted comparison](segmentation_targeted.md). Drafts and prior revisions are preserved. Independent verification and production caching remain pending.
 
 ## Human decision and sample identity
 
