@@ -81,7 +81,7 @@ def test_review_and_locked_comparison(tmp_path, monkeypatch, extended):
         {"id": "case" + str(i), "role": role, "raw_sha256": "sha" + str(i), "joint": 0}
         for i, role in enumerate(("tune", "verify"))
     ]
-    pool = {c["id"]: {"sha256": c["raw_sha256"]} for c in cases}
+    pool = {c["id"]: {"sha256": c["raw_sha256"], "width": 80, "height": 64} for c in cases}
     index = {"cases": cases, "fingerprint": "fixture"}
     monkeypatch.setattr(benchmark, "cohort", lambda root: (pool, index, root))
     monkeypatch.setattr(benchmark, "recipe", lambda: "version")
@@ -108,7 +108,10 @@ def test_review_and_locked_comparison(tmp_path, monkeypatch, extended):
             p = work / (m + ".png")
             b = work / (m + "-bg.png")
             save_mask(p, mask)
-            save_mask(b, np.zeros_like(mask))
+            bg = np.zeros_like(mask)
+            if c["role"] == "tune":
+                bg[:16, 64:] = True
+            save_mask(b, bg)
             methods[m] = {"mask_sha": benchmark.file_hash(p), "bg_sha": benchmark.file_hash(b)}
         (work / "meta.json").write_text(
             json.dumps(
@@ -143,6 +146,7 @@ def test_review_and_locked_comparison(tmp_path, monkeypatch, extended):
     with pytest.raises(ValueError, match="lock"):
         benchmark.evaluate(tmp_path, "verify")
     selected = benchmark.select(tmp_path)
+    assert benchmark.evaluate(tmp_path, "tune")["summary"][selected["method"]]["eligible"]
     if extended:
         candidates.generate(tmp_path, "verify", "cpu")
     report = benchmark.evaluate(tmp_path, "verify")
@@ -150,6 +154,7 @@ def test_review_and_locked_comparison(tmp_path, monkeypatch, extended):
         assert report["summary"]["synthetic_grid"]["routes"] == {"no_admissible_specimen": 1}
         assert report["summary"]["synthetic_grid"]["catastrophic_rate"] == 1
     assert selected["method"] == report["selected_on_tune"] and not report["verified"]
+    assert not report["summary"][selected["method"]]["gates"]["background"]
     assert json.loads(next((tmp_path / "scores").glob("verify-*.json")).read_text()) == report
     monkeypatch.setattr(benchmark, "oriented", lambda root, row: Image.new("RGB", (80, 64)))
     result = benchmark.failure_report(tmp_path, "verify")

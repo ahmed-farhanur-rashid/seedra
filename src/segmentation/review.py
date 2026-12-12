@@ -9,7 +9,6 @@ import tempfile
 from datetime import UTC, datetime
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from random import Random
 from urllib.parse import parse_qs, urlsplit
 
@@ -156,7 +155,7 @@ def serve(root, port):
         [
             version,
             [extra[name].model_dump() for name in sorted(extra)],
-            file_hash(Path(candidates.__file__)),
+            candidates.implementation(),
         ]
     )
 

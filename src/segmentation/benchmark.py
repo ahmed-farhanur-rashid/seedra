@@ -9,13 +9,14 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
+from ..data import native
 from ..data.evidence import padded, srgb
 from ..data.manifest import bundle
 from ..data.native import make_views
 from ..schema import canonical, file_hash, fingerprint, publish_json
 from . import candidates
 from .cohort import GRID, KNOWN, cohort, comparison_image, oriented
-from .methods import METHODS, SamPredictor, background_region, predict
+from .methods import METHODS, SamPredictor, background_region, predict, resize_mask
 
 
 def recipe():
@@ -223,6 +224,33 @@ def scores(pred, ref, bg):
     }
 
 
+def evaluation_id():
+    return fingerprint([file_hash(Path(__file__)), file_hash(Path(native.__file__))])
+
+
+def acceptance(result, criteria):
+    """All floors are on image means except containment, which applies to every crop."""
+    return {
+        "iou": result["iou"] >= criteria.min_iou,
+        "dice": result["dice"] >= criteria.min_dice,
+        "recall": result["recall"] >= criteria.min_recall,
+        "boundary_f1": result["boundary_f1"] >= criteria.min_boundary_f1,
+        "catastrophic": result["catastrophic_rate"] <= criteria.max_catastrophic_rate,
+        "contamination": result["images_with_contamination"] <= criteria.max_contaminated_images,
+        "background": result["images_with_bg"] / result["n"] >= criteria.min_background_rate,
+        "crop": result["min_crop_containment"] >= criteria.min_crop_containment,
+    }
+
+
+def crop_metrics(pred, native_ref):
+    """Measure the production crop against the same nearest-neighbor reference projection."""
+    x, y, r, b = native.padded_box(resize_mask(pred, native_ref.shape))
+    return {
+        "crop_box": [x, y, r, b],
+        "crop_containment": int(native_ref[y:b, x:r].sum()) / int(native_ref.sum()),
+    }
+
+
 def evaluate(root, role):
     from .review import reference
 
@@ -240,9 +268,11 @@ def evaluate(root, role):
                 "complete tuning reference review and lock the method before verification"
             )
         frozen = json.loads(lock.read_text())
-        if frozen.get("plan") != plan.model_dump() or frozen.get(
-            "candidate_implementation"
-        ) != file_hash(Path(candidates.__file__)):
+        if (
+            frozen.get("plan") != plan.model_dump()
+            or frozen.get("candidate_implementation") != candidates.implementation()
+            or frozen.get("evaluation_implementation") != evaluation_id()
+        ):
             raise ValueError("parameters or acceptance criteria changed after tuning lock")
         if frozen["recipe"] != version or frozen["cohort"] != index["fingerprint"]:
             raise ValueError("tuning selection does not match verification recipe")
@@ -260,6 +290,10 @@ def evaluate(root, role):
             raise ValueError("prediction does not belong to the reviewed cohort")
         ref, digest = reference(refroot / sid, c, index["fingerprint"], meta["size"])
         refs[sid] = digest
+        row = pool[sid]
+        shape = int(row["height"]), int(row["width"])
+        native_ref = resize_mask(ref, shape)
+        damaged = c["joint"] % 2 == 1  # last vocabulary axis is good/bad, scoring only
         for m in names:
             fg, bg = mp / (m + ".png"), mp / (m + "-bg.png")
             if m in extras:
@@ -268,7 +302,9 @@ def evaluate(root, role):
                 fg, bg = target / "mask.png", target / "bg.png"
             else:
                 route = meta["methods"][m].get("reason") or m
-            s = scores(read_mask(fg), ref, read_mask(bg))
+            pred = read_mask(fg)
+            s = scores(pred, ref, read_mask(bg))
+            s.update(crop_metrics(pred, native_ref), damaged=damaged)
             per_case.append(dict(id=sid, joint=c["joint"], method=m, route=route, **s))
     summary = {}
     for m in names:
@@ -282,6 +318,7 @@ def evaluate(root, role):
                 "recall",
                 "boundary_f1",
                 "contained",
+                "crop_containment",
                 "bg_coverage",
             )
         }
@@ -300,6 +337,14 @@ def evaluate(root, role):
             **values,
             **sums,
             n=len(rows),
+            min_crop_containment=min(r["crop_containment"] for r in rows),
+            crop_failures=sum(
+                r["crop_containment"] < plan.criteria.min_crop_containment for r in rows
+            ),
+            severe_loss=sum(r["recall"] < 0.8 for r in rows),
+            damaged_recall=float(np.mean([r["recall"] for r in rows if r["damaged"]]))
+            if any(r["damaged"] for r in rows)
+            else None,
             routes=dict(Counter(r["route"] for r in rows)),
             catastrophic_rate=sums["catastrophic"] / len(rows),
             per_class={
@@ -313,6 +358,7 @@ def evaluate(root, role):
                         "boundary_f1",
                         "catastrophic",
                         "contained",
+                        "crop_containment",
                         "bg_contaminated",
                     )
                 }
@@ -332,6 +378,8 @@ def evaluate(root, role):
             if sums["bg_tiles"]
             else None,
         )
+        summary[m]["gates"] = acceptance(summary[m], plan.criteria)
+        summary[m]["eligible"] = all(summary[m]["gates"].values())
     report = {
         "role": role,
         "recipe": version,
@@ -340,22 +388,14 @@ def evaluate(root, role):
         "summary": summary,
         "cases": per_case,
         "plan": plan.model_dump(),
-        "candidate_implementation": file_hash(Path(candidates.__file__)),
+        "candidate_implementation": candidates.implementation(),
+        "evaluation_implementation": evaluation_id(),
         "ranking": sorted(summary, key=lambda m: rank(summary[m], m)),
     }
     if role == "verify":
         recommendation = frozen["method"]
-        result = summary[recommendation]
         report["selected_on_tune"] = recommendation
-        # Explicit engineering criteria set prior to verification. All fallbacks
-        # count as catastrophic here even though classification retains them.
-        report["verified"] = (
-            result["catastrophic"] / len(cases) <= plan.criteria.max_catastrophic_rate
-            and result["recall"] >= plan.criteria.min_recall
-            and result["boundary_f1"] >= plan.criteria.min_boundary_f1
-            and result["images_with_contamination"] <= plan.criteria.max_contaminated_images
-            and result["images_with_bg"] / len(cases) >= plan.criteria.min_background_rate
-        )
+        report["verified"] = summary[recommendation]["eligible"]
     out = base / "scores" / (role + "-" + fingerprint(report)[:16] + ".json")
     out.parent.mkdir(exist_ok=True)
     publish_json(out, report)
@@ -368,13 +408,20 @@ def evaluate(root, role):
 
 
 def rank(s, m):
+    """Gate first, then avoid tissue loss, retain crops and prioritize damaged specimens."""
     return (
+        not s["eligible"],
+        s["severe_loss"],
+        s["crop_failures"],
         s["catastrophic"],
-        s["images_with_contamination"],
-        -s["images_with_bg"],
+        -s["min_crop_containment"],
+        -(s["damaged_recall"] if s["damaged_recall"] is not None else s["recall"]),
         -s["recall"],
         -s["boundary_f1"],
         -s["iou"],
+        -s["dice"],
+        s["images_with_contamination"],
+        -s["images_with_bg"],
         m,
     )
 
@@ -383,7 +430,10 @@ def select(root):
     report = evaluate(root, "tune")
     _pool, index, base = cohort(root)
 
+    if not report["summary"][report["ranking"][0]]["eligible"]:
+        raise ValueError("no tuning candidate satisfies every acceptance criterion")
     record = {
+        "evaluation_implementation": report["evaluation_implementation"],
         "method": report["ranking"][0],
         "plan": report["plan"],
         "candidate_implementation": report["candidate_implementation"],

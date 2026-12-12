@@ -2,7 +2,7 @@
 
 [Current candidate generation, tuning, verification and freeze commands](research_runbook.md#2-generate-development-candidates-and-review-tuning-cases)
 
-**Tuning is complete.** The five original methods and seven additional configurations were evaluated on the 80 human-reviewed tuning cases. [Results and failure analysis](segmentation_tuning.md) include the proposed acceptance criteria. Approval is pending before selection and independent verification.
+**Targeted tuning is complete.** The [four-method investigation](segmentation_targeted.md) extends the [historical 12-candidate study](segmentation_tuning.md). The production choice is awaiting approval.
 
 ## Annotation workstation
 
@@ -65,7 +65,7 @@ After approval of the tuning result and criteria, lock the method before indepen
 - **Boundary accuracy** is boundary F1 using a two-grid-pixel Euclidean tolerance. The catastrophic criterion is IoU below 0.25 or foreground recall below 0.50.
 - **Background contamination** counts reviewed foreground pixels in the sampled background and 16×16 tiles containing any reviewed foreground. Reports include absolute counts, rates, image coverage and contamination of the proposed foreground. Missing background contributes no invented clean pixels.
 - **Conservative background** comprises complete, low-gradient tiles with plausible background color, beyond a margin-expanded specimen box and clear of the outer image edge. A failed detection yields empty foreground and background supports and preserves the full-frame color image.
-- **Tuning selection** minimizes catastrophic cases, then contaminated-background cases, then prefers more cases with background, higher foreground recall, boundary F1 and IoU. Verification measures the configured candidate set once against that locked choice. The descriptive engineering screen checks catastrophic rate ≤5%, mean recall ≥0.95, mean boundary F1 ≥0.80, zero images with sampled foreground contamination and background coverage on ≥90% of cases. These are prospective study choices. Production requires a successful screen and an immutable preprocessing protocol.
+- **Tuning selection** requires all eight [acceptance criteria](segmentation_targeted.md#acceptance-and-selection) on tuning. The ranking then prioritizes severe loss, crop retention and damaged-specimen recall. Verification evaluates the locked method against the same gates. Failure requires a new independent protocol before a revised method can enter production.
 
 [Follow the locked tuning and verification sequence](research_runbook.md#3-select-on-80-cases-verify-once-on-120)
 

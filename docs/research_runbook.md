@@ -1,6 +1,6 @@
 # Manual research runbook
 
-**Current status, 13 December 2026.** All 80 tuning annotations and 12 candidate evaluations are complete. [Review the results](segmentation_tuning.md) before approving selection and independent verification. The commands below document the full workflow. The tuning cases need no further annotation.
+**Current status, 13 December 2026.** All 80 tuning annotations and 16 candidate evaluations are complete. [Review the results](segmentation_targeted.md) before approving selection and independent verification. The commands below document the full workflow. The tuning cases need no further annotation.
 
 For a future annotation session, start the local server and open the loopback address it prints.
 
@@ -71,6 +71,10 @@ HF_HUB_OFFLINE=1 "$hsn" segment predict --root . --device cuda
 | `small_abstain` | Matched Small localization with abstention at 0.25 IoU and 0.00 proposal recall |
 | `large_fallback` | Matched Large localization with validated classical fallback at 0.25 IoU and 0.00 proposal recall |
 | `large_conservative_abstain` | Matched Large localization with abstention at 0.50 IoU and 0.85 proposal recall |
+| `small_rescue` | Small then Large on rejection, validated classical proposal last |
+| `fragment_retain` | Rescue control plus an independently screened classical companion |
+| `fragment_joint` | Joint box with distinct SAM regions matched to both anchors |
+| `fragment_individual` | Separate prompts with validated disjoint union and Large rescue |
 
 Configure named alternatives in `configs/segmentation.yaml`. Entries declare the SAM size and prompt, with optional refinement agreement, proposal recall and fallback settings. To investigate another threshold pair, give it a distinct name and rerun tuning candidate generation. The finite list is the search space. For localization the underlying SAM proposal filter sets an IoU floor of 0.25. Point-grid candidates have no localization fallback or proposal filters. Restart the review server after changing the search plan. The five original slots retain their order. Adding entries after the tuning lock requires a new independent protocol. Setting `candidates: []` before tuning selects the original five-method study. Candidate artifacts include device, route, recipe/configuration identity and checksums. Rerun with the same device to recover an interrupted generation.
 
@@ -95,7 +99,7 @@ Tuning uses ten training specimens per joint class. Verification uses fifteen va
 "$hsn" segment failures --root . --role tune
 ```
 
-Stop for approval of the method and acceptance criteria. The proposed IoU and Dice floors are documented in the tuning report and have not been enabled. Only after approval and any agreed gate updates, proceed with selection and independent verification.
+Stop for approval of the method and acceptance criteria. The eight criteria are enabled. Proceed with method selection and independent verification only after approval.
 
 ```bash
 "$hsn" segment select --root .
@@ -103,7 +107,7 @@ Stop for approval of the method and acceptance criteria. The proposed IoU and Di
 HF_HUB_OFFLINE=1 "$hsn" segment candidates --root . --role verify --device cuda
 ```
 
-The optimizer publishes the paired tuning report and ranks every configured candidate. The per-method routes distinguish a validated classical fallback from an empty detection. Inspect per-class and per-case IoU, Dice, foreground precision/recall, complete reference containment, boundary F1 at two comparison pixels, catastrophic failures and background contamination. Catastrophic means IoU below 0.25 or recall below 0.50. The gallery includes best IoU and worst IoU, recall, boundary F1 and contaminated-tile cases. The selector ranks catastrophic count, contaminated images, availability of background, recall, boundary F1 and IoU in that order. It records plan, implementation, ranking winner and tuning report identity.
+The optimizer publishes the paired tuning report and ranks every configured candidate. The per-method routes distinguish a validated classical fallback from an empty detection. Inspect per-class and per-case IoU, Dice, foreground precision/recall, complete reference containment, boundary F1 at two comparison pixels, catastrophic failures and background contamination. Catastrophic means IoU below 0.25 or recall below 0.50. The gallery includes best IoU and worst IoU, recall, boundary F1 and contaminated-tile cases. The selector enforces the [eight acceptance criteria and deterministic ranking](segmentation_targeted.md#acceptance-and-selection). It records plan, implementation, ranking winner and tuning report identity.
 
 Switch the reviewer to **Verification** and complete its 120 references with method identities blinded. Run the following once the queue is complete.
 
@@ -112,7 +116,7 @@ Switch the reviewer to **Verification** and complete its 120 references with met
 "$hsn" segment failures --root . --role verify
 ```
 
-Inspect `verified` for the method named in `selected_on_tune`. The supplied prospective criteria require catastrophic rate ≤5%, mean recall ≥0.95, mean boundary F1 ≥0.80, zero cases with foreground in sampled background, and at least one conservative background tile on ≥90% of cases. Empty predictions count in failure denominators. `outputs/reports/segmentation_v1/` contains the cohort, predictions, drafts, references, scores, galleries, selection and verification receipt. A failed independent screen ends this protocol before production. Revising the thresholds or choosing a runner-up after seeing verification requires a new independent design.
+Inspect `verified` for the method named in `selected_on_tune`. The criteria require mean IoU ≥0.90, mean Dice ≥0.94, crop containment ≥0.95 on every specimen, catastrophic rate ≤5%, mean recall ≥0.95, mean boundary F1 ≥0.80, zero cases with foreground in sampled background, and at least one conservative background tile on ≥90% of cases. Empty predictions count in failure denominators. `outputs/reports/segmentation_v1/` contains the cohort, predictions, drafts, references, scores, galleries, selection and verification receipt. A failed independent screen ends this protocol before production. Revising the thresholds or choosing a runner-up after seeing verification requires a new independent design.
 
 ## 4. Freeze, estimate, build, verify
 

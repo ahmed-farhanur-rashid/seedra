@@ -51,7 +51,7 @@ def implementation():
         {
             "native": file_hash(Path(native.__file__)),
             "writer": file_hash(Path(__file__)),
-            "candidate_code": file_hash(Path(candidates.__file__)),
+            "candidate_code": candidates.implementation(),
             "evidence": file_hash(Path(evidence.__file__)),
             "runtime": {
                 k: version(k) for k in ("numpy", "opencv-python-headless", "pillow", "pillow-heif")

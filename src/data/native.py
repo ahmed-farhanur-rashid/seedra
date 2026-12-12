@@ -112,6 +112,37 @@ def moments(rgb, fg, bg):
     }
 
 
+def padded_box(fg):
+    """Half-open native crop, including every component. Failure retains the frame."""
+    h, w = fg.shape
+    if not fg.any():
+        return 0, 0, w, h
+    x, y, r, b = bbox(fg)
+    margin = math.ceil(0.1 * max(r - x, b - y))
+    return max(0, x - margin), max(0, y - margin), min(w, r + margin), min(h, b + margin)
+
+
+def component_geometry(local):
+    """Scale boundary width per piece. Combine contour areas and all perimeters."""
+    binary = local.astype("uint8")
+    distance = cv2.distanceTransform(np.pad(binary, 1), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)[
+        1:-1, 1:-1
+    ]
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(binary)
+    radii = np.zeros(count, np.float32)
+    for idx in range(1, count):
+        x, y, w, h, _ = stats[idx]
+        region = np.s_[y : y + h, x : x + w]
+        radii[idx] = distance[region][labels[region] == idx].max()
+    bands = np.where(local, np.where(distance <= 0.25 * radii[labels], 1, 2), 0)
+    contours, hierarchy = cv2.findContours(binary, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    area = sum(
+        cv2.contourArea(c) * (1 if hierarchy[0, i, 3] < 0 else -1) for i, c in enumerate(contours)
+    )
+    perimeter = sum(cv2.arcLength(c, True) for c in contours)
+    return bands.astype("uint8"), area, perimeter
+
+
 def make_views(image, mask, background, reason):
     rgb = np.asarray(image)
     h, w = rgb.shape[:2]
@@ -122,29 +153,19 @@ def make_views(image, mask, background, reason):
         raise ValueError("mask validity and fallback reason disagree")
     fg = resize_mask(mask, (h, w)) if ok else np.zeros((h, w), bool)
     bg = resize_mask(background, (h, w)) if ok else np.zeros_like(fg)
-    box = (0, 0, w, h)
+    box = padded_box(fg)
     bands = np.zeros((h, w), np.uint8)
     shape = None
     if ok:
         x, y, r, b = bbox(fg)
-        margin = math.ceil(0.1 * max(r - x, b - y))
-        box = (max(0, x - margin), max(0, y - margin), min(w, r + margin), min(h, b + margin))
         local = fg[y:b, x:r]
-        distance = cv2.distanceTransform(
-            np.pad(local.astype("uint8"), 1), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
-        )[1:-1, 1:-1]
-        bands[y:b, x:r] = np.where(local, np.where(distance <= 0.25 * distance.max(), 1, 2), 0)
-        contours, _ = cv2.findContours(
-            local.astype("uint8"), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
-        )
-        contour = max(contours, key=cv2.contourArea)
-        area = cv2.contourArea(contour)
+        bands[y:b, x:r], area, perimeter = component_geometry(local)
         gray = cv2.cvtColor(rgb[y:b, x:r], cv2.COLOR_RGB2GRAY)
         shape = [
             float(fg.mean()),
             (r - x) / (b - y),
             area / local.size,
-            4 * np.pi * area / max(1, cv2.arcLength(contour, True) ** 2),
+            4 * np.pi * area / max(1, perimeter**2),
             float(gray[local].std()),
             float(cv2.Laplacian(gray, cv2.CV_32F)[local].var()),
         ]
