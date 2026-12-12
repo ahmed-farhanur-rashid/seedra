@@ -1,5 +1,6 @@
 """Loopback-only manual polygon annotation and immutable verified references."""
 
+import base64
 import io
 import json
 import os
@@ -10,7 +11,7 @@ from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from random import Random
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import cv2
 import numpy as np
@@ -26,7 +27,7 @@ from .cohort import cohort, oriented
 from .methods import METHODS
 
 
-def rasterize(regions, size, base=None):
+def rasterize(regions, size, base=None, *, preview=False):
     w, h = size
     if not isinstance(regions, list) or len(regions) > 1000 or (base is None and not regions):
         raise ValueError("draw at least one foreground contour")
@@ -48,8 +49,9 @@ def rasterize(regions, size, base=None):
         pixels = np.rint(points * [w - 1, h - 1]).astype(np.int32)
         if cv2.contourArea(pixels) < 1:
             raise ValueError("degenerate contour")
-        cv2.fillPoly(result, [pixels], int(region["mode"] == "include"))
-    if not result.any() or result.all():
+        # Assign the covered pixels in edit order. Repeated fills are idempotent.
+        cv2.fillPoly(result, [pixels], 1 if region["mode"] == "include" else 0)
+    if not preview and (not result.any() or result.all()):
         raise ValueError("reference must distinguish specimen and background")
     return result.astype(bool)
 
@@ -165,10 +167,13 @@ def serve(root, port):
         Random(sid + "-extra").shuffle(more)
         return sequence + more
 
-    def candidate_path(sid, slot):
+    def candidate_path(sid, slot, parent=None):
         if slot == "reviewed":
-            mask, _ = reference(refroot / sid, cases[sid], index["fingerprint"], size_for(sid))
-            return latest(refroot / sid) / "mask.png", int(mask.sum())
+            directory = latest(refroot / sid)
+            mask, digest = reference(directory, cases[sid], index["fingerprint"], size_for(sid))
+            if parent != digest:
+                raise ValueError("reference changed in another session; reload before editing")
+            return directory / "mask.png", int(mask.sum())
         choices = order(sid)
         if len(slot) != 1 or not 0 <= ord(slot) - 65 < len(choices):
             raise ValueError("invalid blinded candidate")
@@ -197,6 +202,7 @@ def serve(root, port):
             raise ValueError("unknown annotation case")
         return srgb(oriented(root, pool[sid]))
 
+    @lru_cache(maxsize=200)
     def size_for(sid):
         image = photo(sid)
         thumb = image.copy()
@@ -304,7 +310,8 @@ def serve(root, port):
                 if len(parts) != 4 or parts[2] not in cases:
                     self.send_error(404)
                     return
-                path, _ = candidate_path(parts[2], parts[3])
+                query = parse_qs(urlsplit(self.path).query)
+                path, _ = candidate_path(parts[2], parts[3], query.get("revision", [None])[0])
                 if not path.exists():
                     self.send_error(404)
                     return
@@ -319,7 +326,7 @@ def serve(root, port):
 
         def do_POST(self):
             if (
-                self.path not in ("/confirm", "/draft")
+                self.path not in ("/confirm", "/draft", "/preview")
                 or self.headers.get("Host") != self.server.authority
                 or self.headers.get("Origin") != "http://" + self.server.authority
                 or self.headers.get("X-Review-Token") != nonce
@@ -334,6 +341,30 @@ def serve(root, port):
                 c = cases[payload["id"]]
                 if payload.get("cohort") != index["fingerprint"]:
                     raise ValueError("incompatible annotation session")
+                if self.path == "/preview":
+                    sid = c["id"]
+                    slot = payload.get("slot")
+                    path, _ = (
+                        candidate_path(sid, slot, payload.get("parent")) if slot else (None, 0)
+                    )
+                    mask = rasterize(
+                        payload["regions"],
+                        size_for(sid),
+                        read_mask(path) if path else None,
+                        preview=True,
+                    )
+                    out = io.BytesIO()
+                    Image.fromarray(mask).save(out, format="PNG")
+                    self.reply(
+                        canonical(
+                            {
+                                "png": base64.b64encode(out.getvalue()).decode("ascii"),
+                                "pixels": int(mask.sum()),
+                                "total": mask.size,
+                            }
+                        ).encode()
+                    )
+                    return
                 if self.path == "/draft":
                     # Ignore stale autosaves from overlapping browser requests.
                     dest = drafts / (c["id"] + ".json")
@@ -347,7 +378,9 @@ def serve(root, port):
                             os.replace(f.name, dest)
                 else:
                     slot = payload.get("slot")
-                    path, pixels = candidate_path(c["id"], slot) if slot else (None, 0)
+                    path, pixels = (
+                        candidate_path(c["id"], slot, payload.get("parent")) if slot else (None, 0)
+                    )
                     if slot in payload.get("rejected", []) and not payload["regions"]:
                         raise ValueError("rejected candidate requires correction")
                     if path and not pixels:

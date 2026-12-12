@@ -1,6 +1,8 @@
 """Headless Chrome interaction test. Writes only to a temporary synthetic collection."""
 
 import argparse
+import base64
+import io
 import json
 import shutil
 import subprocess
@@ -170,6 +172,19 @@ def browser(profile):
                         },
                     )
 
+            def press(key):
+                code = "Key" + key.upper() if len(key) == 1 else key
+                virtual = {"Home": 36, "End": 35, "Enter": 13}.get(key, ord(key[0].upper()))
+                for event in ("rawKeyDown", "keyUp"):
+                    command(
+                        "Input.dispatchKeyEvent",
+                        {"type": event, "key": key, "code": code, "windowsVirtualKeyCode": virtual},
+                    )
+
+            def screenshot():
+                data = command("Page.captureScreenshot", {"format": "png"})["data"]
+                return np.asarray(Image.open(io.BytesIO(base64.b64decode(data))).convert("RGB"))
+
             def pan(x, y):
                 for event, shift in (
                     ("mousePressed", 0),
@@ -190,6 +205,12 @@ def browser(profile):
 
             evaluate.pan = pan
             evaluate.click = click
+            evaluate.press = press
+            evaluate.screenshot = screenshot
+            command(
+                "Emulation.setDeviceMetricsOverride",
+                {"width": 1280, "height": 900, "deviceScaleFactor": 1, "mobile": False},
+            )
             yield evaluate
             ws.close()
         finally:
@@ -210,9 +231,126 @@ def navigate(ev, url):
     until(ev, "typeof ready!=='undefined' && ready && proposalReady")
 
 
+def overlay_pixels(ev):
+    """Read the binary image actually used by the browser's overlay."""
+    rows = ev("""(async()=>{
+        const img = new Image();
+        img.src = el("base").getAttribute("href");
+        await img.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0);
+        const pixels = ctx.getImageData(0,0,canvas.width,canvas.height).data;
+        return Array.from({length:canvas.height}, (_,y) =>
+            Array.from({length:canvas.width}, (_,x) => pixels[4*(y*canvas.width+x)]));
+    })()""")
+    pixels = np.array(rows)
+    assert np.isin(pixels, [0, 255]).all()
+    return pixels == 255
+
+
+def check_corrections(ev, fixtures):
+    """Exercise both the rendered result and the saved reference using native input events."""
+
+    def screen(x, y):
+        return ev(f"""(()=>{{
+            const p=new DOMPoint({x}*w/89,{y}*h/139).matrixTransform(el('svg').getScreenCTM());
+            return [p.x,p.y]
+        }})()""")
+
+    def select_mode(mode):
+        ev("el('mode').focus({preventScroll:true})")
+        ev.press("End" if mode == "exclude" else "Home")
+        assert ev("el('mode').value") == mode
+
+    def close(mode, *, button=False, change_before_close=False):
+        count = ev("state.regions.length")
+        select_mode("include" if change_before_close else mode)
+        for point in ((34, 47), (46, 47), (46, 56), (34, 56)):
+            ev.click(*screen(*point))
+        assert ev("state.points.length") == 4
+        if change_before_close:
+            select_mode(mode)
+        if button:
+            ev.click(
+                *ev("(()=>{let r=el('close').getBoundingClientRect();return [r.x+8,r.y+8]})()")
+            )
+        else:
+            ev.press("c")
+        until(ev, f"proposalReady && state.regions.length==={count + 1}")
+        assert ev("state.regions.at(-1).mode") == mode
+        assert ev("state.points.length===0")
+
+    def undo(expected):
+        ev.press("z")
+        until(ev, "proposalReady && !state.points.length")
+        np.testing.assert_array_equal(overlay_pixels(ev), expected)
+
+    def save_and_reopen():
+        ev.click(*ev("(()=>{let r=el('save').getBoundingClientRect();return [r.x+8,r.y+8]})()"))
+        until(ev, "ready && current.id==='sample1'")
+        ev("el('jump').value='sample0';el('jump').onchange()")
+        until(ev, "ready && current.id==='sample0' && proposalReady && state.slot==='reviewed'")
+
+    original = overlay_pixels(ev)
+    patch_mask = np.zeros_like(original)
+    patch_mask[47:57, 34:47] = True
+    added, erased = original | patch_mask, original & ~patch_mask
+    assert erased.sum() < original.sum() < added.sum()
+    ev("el('who').value='synthetic reviewer'")
+    save_and_reopen()
+    reference = fixtures / "references/sample0"
+    original_sha = file_hash(reference / "mask.png")
+    for zoom in (1, 2, 4, 8):
+        ev(f"el('zoom').value={zoom};zoom()")
+        ev("""(()=>{
+            const stage=el("stage"), bounds=stage.getBoundingClientRect();
+            const p=new DOMPoint(40,52).matrixTransform(el("svg").getScreenCTM());
+            stage.scrollBy(p.x-bounds.x-bounds.width/2, p.y-bounds.y-bounds.height/2);
+        })()""")
+        before = ev.screenshot()
+        for mode, expected, x in (("exclude", erased, 43), ("include", added, 37)):
+            close(mode)
+            np.testing.assert_array_equal(overlay_pixels(ev), expected)
+            after = ev.screenshot()
+            px, py = map(round, screen(x, 52))
+            green_delta = int(after[py, px, 1]) - int(before[py, px, 1])
+            assert green_delta < -40 if mode == "exclude" else green_delta > 40
+            undo(original)
+        print(f"Zoom {zoom}x: add, erase, rendered pixels and undo passed")
+
+    # Closing with the selector focused must use its latest value.
+    close("exclude", change_before_close=True)
+    np.testing.assert_array_equal(overlay_pixels(ev), erased)
+    close("include", button=True)
+    np.testing.assert_array_equal(overlay_pixels(ev), added)
+    undo(erased)
+    undo(original)
+    close("exclude")
+    save_and_reopen()
+    first = reference / "revisions/00000001/mask.png"
+    np.testing.assert_array_equal(np.asarray(Image.open(first)), erased)
+    np.testing.assert_array_equal(overlay_pixels(ev), erased)
+    ev("el('zoom').value=1;zoom()")
+    close("include", button=True)
+    save_and_reopen()
+    second = reference / "revisions/00000002/mask.png"
+    np.testing.assert_array_equal(np.asarray(Image.open(second)), added)
+    np.testing.assert_array_equal(overlay_pixels(ev), added)
+    np.testing.assert_array_equal(np.asarray(Image.open(first)), erased)
+    assert file_hash(reference / "mask.png") == original_sha
+
+
 def test(root, development):
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
+        corrections = tmp / "corrections"
+        corrections.mkdir()
+        with server(corrections) as url, browser(tmp / "correction-browser") as ev:
+            navigate(ev, url)
+            check_corrections(ev, corrections)
         fixtures = tmp / "fixture"
         fixtures.mkdir()
         with server(fixtures) as url, browser(tmp / "browser") as ev:

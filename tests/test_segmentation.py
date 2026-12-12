@@ -7,7 +7,33 @@ from PIL import Image
 from src.segmentation import benchmark
 from src.segmentation.benchmark import export_views, read_mask, save_mask, scores
 from src.segmentation.methods import background_region
-from src.segmentation.review import confirm, reference
+from src.segmentation.review import confirm, rasterize, reference
+
+
+def test_binary_correction_order_and_preview():
+    size = (21, 11)
+    base = np.zeros((11, 21), bool)
+    base[1:9, 4:12] = True
+    original = base.copy()
+    polygon = [[0.4, 0.3], [0.8, 0.3], [0.8, 0.7], [0.4, 0.7]]
+    patch = np.zeros_like(base)
+    patch[3:8, 8:17] = True
+    add = {"mode": "include", "points": polygon}
+    erase = {"mode": "exclude", "points": polygon}
+    for regions, expected in (
+        ([add], original | patch),
+        ([erase], original & ~patch),
+        ([erase, add], original | patch),
+        ([add, erase], original & ~patch),
+        ([erase, erase], original & ~patch),
+    ):
+        for preview in (True, False):
+            actual = rasterize(regions, size, base, preview=preview)
+            np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(base, original)
+    assert not rasterize([add, erase], size, preview=True).any()
+    with pytest.raises(ValueError, match="specimen and background"):
+        rasterize([add, erase], size)
 
 
 def test_scores_and_background():

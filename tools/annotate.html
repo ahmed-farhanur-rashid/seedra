@@ -8,15 +8,15 @@ button{cursor:pointer}.primary{background:#185c3e;color:white;border:1px solid #
 <header><h1>Seed mask review</h1><span id="progress"></span><progress id="meter" max="200"></progress><label>Cohort <select id="role"><option value="tune">Tuning</option><option value="verify">Verification</option></select></label></header>
 <main><div class="bar"><strong id="case"></strong><label>Candidate <select id="candidate"></select></label>
 <label>Case <select id="jump"></select></label><button id="reject">Reject candidate <kbd>R</kbd></button><button id="next">Skip image <kbd>N</kbd></button><label>Zoom <select id="zoom"><option value="1">Fit</option><option>2</option><option>4</option><option>8</option></select></label><label><input id="visible" type="checkbox" checked> Overlay <kbd>V</kbd></label><label>Opacity <input type="range" id="opacity" min="0.1" max="1" step=".05" value=".45"></label><label><input type="checkbox" id="boundary"> Boundary only</label></div>
-<div id="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg"><defs><filter id="edge" x="-10%" y="-10%" width="120%" height="120%"><feMorphology in="SourceGraphic" operator="erode" radius="4" result="inside"/><feComposite in="SourceGraphic" in2="inside" operator="out"/></filter><mask id="alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="100%" height="100%"><image id="base" preserveAspectRatio="none"/><g id="edits"></g></mask></defs><image id="photo"/><g id="overlay"><g id="paint" opacity=".45"><rect id="tint" mask="url(#alpha)" fill="#32f297"/></g><polyline id="line" fill="none" stroke="#ff3865" stroke-width="2.5" vector-effect="non-scaling-stroke"/></g></svg></div>
+<div id="stage"><svg id="svg" xmlns="http://www.w3.org/2000/svg"><defs><filter id="edge" x="-10%" y="-10%" width="120%" height="120%"><feMorphology in="SourceGraphic" operator="erode" radius="4" result="inside"/><feComposite in="SourceGraphic" in2="inside" operator="out"/></filter><mask id="alpha" style="mask-type:luminance" maskUnits="userSpaceOnUse" x="0" y="0" width="100%" height="100%"><image id="base" preserveAspectRatio="none" style="image-rendering:pixelated"/></mask></defs><image id="photo"/><g id="overlay"><g id="paint" opacity=".45"><rect id="tint" mask="url(#alpha)" fill="#32f297"/></g><polyline id="line" fill="none" stroke="#ff3865" stroke-width="2.5" vector-effect="non-scaling-stroke"/></g></svg></div>
 <div class="bar"><label>Correction <select id="mode"><option value="include">Add foreground</option><option value="exclude">Erase foreground</option></select></label><button id="close">Close contour <kbd>C</kbd></button><button id="undo">Undo <kbd>Z</kbd></button><span id="draft"></span></div>
 <p>Click vertices or drag to trace. Shift-drag to pan. Include the seed surface, damage and attached fragments. Exclude frames, shadows and visible background through holes. Toggle the overlay to inspect the original. Skip unresolved cases for adjudication.</p></main>
 <footer><label>Reviewer <input id="who" maxlength="100" autocomplete="name"></label>
 <button class="primary" id="save">Accept as human-verified <kbd>Enter</kbd></button><span id="status" role="status"></span></footer>
 <script>
 "use strict";
-const el=id=>document.getElementById(id), ns="http://www.w3.org/2000/svg";
-let parentReview=null, pan=null;
+const el=id=>document.getElementById(id);
+let parentReview=null, pan=null, maskValid=false;
 let queue, current, choices=[], w=1,h=1,ready=false,drag=false,timer,generation=0,revision=0,proposalReady=false,proposalRequest=0;
 let state={slot:"",regions:[],points:[],rejected:[],mode:"include"}, history=[];
 const key=id=>"seg-v1:"+queue.cohort+":"+id;
@@ -36,16 +36,46 @@ function syncSelect(){
  const select=el("candidate");select.replaceChildren();
  for(const s of [...choices,""]){let opt=new Option(s==="reviewed"?"Current reference":s?"Candidate "+s+(state.rejected.includes(s)?" · rejected":""):"Manual outline",s);select.add(opt)}
  select.value=state.slot;el("mode").value=state.mode;
- const base=el("base"),seq=++proposalRequest;base.removeAttribute("href");proposalReady=!state.slot;
- if(state.slot){
-  const img=new Image();img.onload=()=>{if(seq!==proposalRequest)return;base.setAttribute("href",img.src);proposalReady=true};
-  img.onerror=()=>{if(seq===proposalRequest)message("Candidate failed to load. Re-select it or draw a manual outline.")};
-  img.src="/mask/"+current.id+"/"+state.slot
+ refreshMask();
+}
+async function refreshMask(){
+ const seq=++proposalRequest, base=el("base");
+ proposalReady=false;
+ maskValid=false;
+ base.removeAttribute("href");
+ if(!state.slot && !state.regions.length){
+  proposalReady=true;
+  return;
+ }
+ try{
+  let src="/mask/"+current.id+"/"+state.slot;
+  if(state.slot==="reviewed")src+="?revision="+parentReview;
+  let preview=null;
+  if(state.regions.length){
+   // Use the saved-reference rasterizer on the comparison grid at every zoom.
+   preview=await request("/preview",{
+    id:current.id,cohort:queue.cohort,parent:parentReview,slot:state.slot,regions:state.regions
+   });
+   if(seq!==proposalRequest)return;
+   src="data:image/png;base64,"+preview.png;
+  }
+  const img=new Image();
+  img.src=src;
+  await img.decode();
+  if(seq!==proposalRequest)return;
+  base.setAttribute("href",src);
+  maskValid=!preview || (preview.pixels>0 && preview.pixels<preview.total);
+  proposalReady=true;
+  if(preview){
+   const action=state.regions.at(-1).mode==="exclude"?"Erase":"Add";
+   message(maskValid?action+" · "+preview.pixels.toLocaleString()+" foreground pixels":"Mask must contain both foreground and background. Correct it or undo.");
+  }
+ }catch(error){
+  if(seq===proposalRequest)message("Mask preview unavailable. "+error.message+" Undo or select another mask.");
  }
 }
 function draw(){
- const g=el("edits");g.replaceChildren();
- for(const r of state.regions){const p=document.createElementNS(ns,"polygon");p.setAttribute("points",r.points.map(([x,y])=>x*w+","+y*h).join(" "));p.setAttribute("fill",r.mode==="include"?"white":"black");g.append(p)}
+ el("line").setAttribute("stroke",state.mode==="exclude"?"#ff3865":"#32f297");
  el("line").setAttribute("points",state.points.map(([x,y])=>x*w+","+y*h).join(" "));
  el("overlay").style.display=el("visible").checked?"":"none"
 }
@@ -75,7 +105,7 @@ async function openCase(id){
  ready=true;syncSelect();draw();zoom();message(stale?"Candidate plan changed. The earlier draft is incompatible. Inspect this case again.":meta.unavailable?.length?"Unavailable candidate slots "+meta.unavailable.join(", ")+". Other proposals and manual outline remain available.":!meta.ready?"Predictions pending; manual tracing is available.":choices.length?"":"All proposals failed; trace manually or skip.");
 }
 function next(){if(!current)return Promise.resolve();const list=queue.cases.filter(x=>x.role===el("role").value&&!x.done);let i=list.findIndex(x=>x.id===current.id);return openCase(list[(i+1)%list.length]?.id)}
-function changeSlot(s){state.slot=s;state.regions=[];state.points=[];syncSelect();draw();store()}
+function changeSlot(s){message("");state.slot=s;state.regions=[];state.points=[];syncSelect();draw();store()}
 el("candidate").onchange=()=>{if(ready){snapshot();changeSlot(el("candidate").value)}};
 el("reject").onclick=()=>{if(!ready||!state.slot)return;snapshot();if(!state.rejected.includes(state.slot))state.rejected.push(state.slot);changeSlot(choices.find(s=>!state.rejected.includes(s))||"")};
 el("next").onclick=()=>next().catch(e=>message(e.message));el("role").onchange=()=>openCase(localStorage.getItem("seg-current:"+queue.cohort+":"+el("role").value)).catch(e=>message(e.message));
@@ -84,9 +114,47 @@ function point(e){let p=new DOMPoint(e.clientX,e.clientY).matrixTransform(el("sv
  if(!last||Math.hypot((last[0]-v[0])*w,(last[1]-v[1])*h)>2){state.points.push(v);draw()}}
 el("svg").onpointerdown=e=>{if(!ready||e.button!==0)return;if(e.shiftKey){pan=[e.clientX,e.clientY,el("stage").scrollLeft,el("stage").scrollTop];el("svg").setPointerCapture(e.pointerId);return}snapshot();drag=true;el("svg").setPointerCapture(e.pointerId);point(e)};
 el("svg").onpointermove=e=>{if(pan){el("stage").scrollTo(pan[2]+pan[0]-e.clientX,pan[3]+pan[1]-e.clientY)}else if(drag)point(e)};el("svg").onpointerup=el("svg").onpointercancel=()=>{pan=null;if(drag){drag=false;store()}};
-el("close").onclick=()=>{if(ready&&state.points.length>=3){snapshot();state.regions.push({mode:state.mode,points:state.points});state.points=[];draw();store()}};
-el("undo").onclick=()=>{if(ready&&history.length){state=JSON.parse(history.pop());syncSelect();draw();store()}};
-el("mode").onchange=()=>{if(ready){snapshot();state.mode=el("mode").value;store()}};
+function closeContour(){
+ if(!ready || state.points.length<3)return;
+ const mode=el("mode").value;
+ if(mode!=="include" && mode!=="exclude")return;
+ state.mode=mode;
+ // Undo a closed contour in one step, keeping per-stroke undo while drawing.
+ const points=state.points;
+ state.points=[];
+ // The first pointer-down snapshot is the starting mask for this contour.
+ while(history.length){
+  const before=JSON.parse(history.at(-1));
+  if(before.slot!==state.slot || before.regions.length!==state.regions.length)break;
+  history.pop();
+  if(!before.points.length)break;
+ }
+ snapshot();
+ state.regions.push({mode,points});
+ message("Updating mask…");
+ refreshMask();
+ draw();
+ store();
+}
+el("close").onclick=closeContour;
+el("undo").onclick=()=>{
+ if(!ready || !history.length)return;
+ const previous=JSON.parse(history.pop());
+ // Older drafts stored the open polygon immediately before a close.
+ if(previous.regions.length<state.regions.length && !state.points.length)previous.points=[];
+ state=previous;
+ message("");
+ syncSelect();
+ draw();
+ store();
+};
+el("mode").oninput=el("mode").onchange=()=>{
+ if(ready && state.mode!==el("mode").value){
+  state.mode=el("mode").value;
+  draw();
+  store();
+ }
+};
 el("zoom").onchange=zoom;window.onresize=zoom;el("visible").onchange=draw;
 el("jump").onchange=()=>openCase(el("jump").value).catch(e=>message(e.message));
 el("opacity").oninput=()=>el("paint").setAttribute("opacity",el("opacity").value);
@@ -95,14 +163,19 @@ el("who").oninput=()=>localStorage.setItem("seg-reviewer",el("who").value.trim()
 el("save").onclick=async()=>{
  if(!proposalReady){message("Wait for the candidate overlay to load before accepting.");return}
  if(!ready||state.points.length||(!state.regions.length&&!state.slot)||!el("who").value.trim()){message("Enter your name and close any unfinished contours.");return}
+ if(!maskValid){message("Mask must contain both foreground and background.");return}
  if(state.rejected.includes(state.slot)&&!state.regions.length){message("Undo the rejection or correct the candidate before accepting.");return}
  const id=current.id;el("save").disabled=true;ready=false;
  try{await request("/confirm",{id,parent:parentReview,cohort:queue.cohort,slot:state.slot,regions:state.regions,rejected:state.rejected,reviewer:el("who").value.trim(),verified:true});
  queue.cases.find(x=>x.id===id).done=true;localStorage.removeItem(key(id));localStorage.setItem("seg-reviewer",el("who").value.trim());await next()
  }catch(e){ready=true;message(e.message)}finally{el("save").disabled=false}
 };
-document.onkeydown=e=>{if(e.target.matches("input,select,textarea")||e.repeat||!ready)return;
- const k=e.key.toLowerCase();const action=({r:"reject",n:"next",z:"undo",c:"close",v:"visible",enter:"save"})[k];
+document.onkeydown=e=>{
+ if(e.repeat || !ready || e.ctrlKey || e.metaKey || e.altKey)return;
+ const k=e.key.toLowerCase();
+ const correctionKey=e.target===el("mode") && (k==="c" || k==="z");
+ if(!correctionKey && e.target.matches("input,select,textarea"))return;
+ const action=({r:"reject",n:"next",z:"undo",c:"close",v:"visible",enter:"save"})[k];
  if(action){e.preventDefault();el(action).click()}else if(k==="["||k==="]"){let j=choices.indexOf(state.slot);if(choices.length){snapshot();changeSlot(choices[(j+(k==="]"?1:-1)+choices.length)%choices.length])}}};
 request("/queue").then(q=>{queue=q;el("who").value=localStorage.getItem("seg-reviewer")||"";return openCase(localStorage.getItem("seg-current:"+q.cohort+":tune"))}).catch(e=>message(e.message))
 </script></html>
