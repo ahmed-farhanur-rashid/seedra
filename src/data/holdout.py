@@ -215,3 +215,32 @@ def record_access(root, rid, checkpoint, split, holdout):
             stream.flush()
             os.fsync(stream.fileno())
     return TestAccess(holdout)
+
+
+def allow_checkpoint(root, rid, role, authorize=False):
+    """Preview or explicitly register one operator-selected checkpoint."""
+    from ..training import runs
+    from .splits import read_split
+
+    run, meta, cfg = runs.get(root, rid)
+    if json.loads((run / "state.json").read_text())["status"] != "completed":
+        raise ValueError("final access requires a completed run")
+    _, mapping, _, split = read_split(root, cfg)
+    if split != meta["identity"]["split"]:
+        raise ValueError("checkpoint and current partition differ")
+    entry = {
+        "run_id": rid,
+        "checkpoint_sha256": file_hash(runs.verified_checkpoint(root, meta, role)),
+        "split": split,
+        "holdout": fingerprint(sorted(i for i, p in mapping.items() if p == "test")),
+        "intent": "final_evaluation",
+    }
+    if authorize:
+        base = confined(root, "outputs/confirmatory")
+        base.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(base / "allowlist.lock")):
+            p = base / "allowlist.json"
+            entries = json.loads(p.read_text()) if p.is_file() else []
+            if entry not in entries:
+                runs.put_json(p, [*entries, entry])
+    return {"authorized": authorize, "intent": entry}

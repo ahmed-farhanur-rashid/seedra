@@ -2,21 +2,7 @@
 
 The active package uses standard timm 1.0.30 encoders and newly implemented pooling-output adapters, heads and objectives. Registry entries specify the upstream initialized-weight identifier, output dimension, supported square sizes, RGB normalization and supported CNN attribution layer. All Phase 1 tests used random initialization.
 
-| CLI model name | Pooled width | Supported sizes |
-|---|---:|---|
-| convnext_dino | 1024 | 224, 384, 512 |
-| convnext_v2 | 1024 | 224, 384, 512 |
-| swinv2_base | 1024 | 384 |
-| maxvit_base | 768 | 384 |
-| resnet18 | 512 | 64, 224, 384 |
-| mobilenetv2_100 | 1280 | 64, 224, 384 |
-| mobilenetv3_large_100 | 1280 | 64, 224, 384 |
-| tf_efficientnetv2_s | 1280 | 224, 300, 384 |
-| convnext_tiny | 768 | 64, 224, 384 |
-| deit_small_patch16_224 | 384 | 224 |
-| swin_tiny_patch4_window7_224 | 768 | 224 |
-| mobilevit_s | 640 | 224, 256, 384 |
-| maxvit_tiny_tf_224 | 512 | 224 |
+The runbook lists all 16 registry entries, their exact upstream revisions, preset SHA-256 pins, normalization, weight licenses and supported sizes. The installed profiler runs a synthetic forward pass at the specified resolution. [Encoder registry and profiler](research_runbook.md#5-encoders-checkpoints-and-transforms)
 
 ## SEEDRA and matched controls
 

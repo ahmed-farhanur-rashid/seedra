@@ -187,3 +187,40 @@ def test_rotated_corner_support_and_photometry(size, monkeypatch):
     assert np.allclose(sample["color_abs"], rec["color_abs"])
     assert np.allclose(sample["color_rel"], rec["color_rel"]) and sample["color_valid"].all()
     assert (support[0] == 0).all() and (support[:, 0] == 0).all()
+
+
+def test_frozen_extra_candidate_storage_sample_and_full_build(project, monkeypatch):
+    from src.segmentation import candidates
+
+    root, cfg = project
+    audit(root, cfg)
+    make_split(root, cfg)
+    c = candidates.Candidate(name="test_grid", model="large", prompt="point_grid")
+    protocol = {
+        "method": c.name,
+        "candidate": c.model_dump(),
+        "inference_device": "cpu",
+        "recipe": "test_recipe",
+        "cohort": "test_cohort",
+    }
+    monkeypatch.setattr(offline, "protocol_for", lambda *args: protocol)
+    records = offline.record_dir(root, cfg.data.cache_version)
+    records.mkdir(parents=True)
+
+    class Predictor:
+        def image(self, view):
+            self.size = view.size
+
+        def segment(self):
+            w, h = self.size
+            mask = np.zeros((h, w), bool)
+            mask[6:27, 8:38] = True
+            return mask
+
+    monkeypatch.setattr(candidates, "model_for", lambda *args: Predictor())
+    assert offline.process(root, cfg, "build", sample_per_class=1)["training_sample"] == 8
+    built = offline.process(root, cfg, "build")
+    assert built["images"] == 40 and built["fallbacks"] == 0
+    assert offline.process(root, cfg, "verify") == built
+    sid = next(iter(json.loads((records / "index.json").read_text())["records"]))
+    assert json.loads((records / (sid + ".json")).read_text())["method_route"] == "sam_grid"

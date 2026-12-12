@@ -100,6 +100,33 @@ def figures(dest, metrics, names):
     ax.set(xlim=(0, 1), ylim=(0, 1), xlabel="Mean maximum probability", ylabel="Observed accuracy")
     fig.savefig(dest / "reliability.svg")
     plt.close(fig)
+    curve = np.asarray(metrics["joint"]["calibration"]["risk_coverage"])
+    fig, ax = plt.subplots(figsize=(4, 4), layout="constrained")
+    ax.step(curve[:, 0], curve[:, 1], where="pre", color="black")
+    ax.set(xlabel="Coverage", ylabel="Error rate", xlim=(0, 1), ylim=(0, 1))
+    fig.savefig(dest / "risk-coverage.svg")
+    plt.close(fig)
+
+    def calibration_figures(values, suffix):
+        fig, axes = plt.subplots(1, 2, figsize=(7, 3.3), layout="constrained")
+        bins = values["bins"]
+        axes[0].plot([0, 1], [0, 1], "--", color="0.6")
+        axes[0].plot([b["confidence"] for b in bins], [b["accuracy"] for b in bins], "ko")
+        axes[0].set(xlim=(0, 1), ylim=(0, 1), xlabel="Mean confidence", ylabel="Observed accuracy")
+        curve = np.asarray(values["risk_coverage"])
+        axes[1].step(curve[:, 0], curve[:, 1], where="pre", color="black")
+        axes[1].set(xlabel="Coverage", ylabel="Error rate", xlim=(0, 1), ylim=(0, 1))
+        for ext in ("pdf", "svg"):
+            fig.savefig(dest / f"calibration-{suffix}.{ext}")
+        plt.close(fig)
+
+    for attr, task in metrics["attributes"].items():
+        calibration_figures(task["marginal_calibration"], attr + "-marginal")
+        if (
+            task.get("head_calibration")
+            and task["head_calibration"] != task["marginal_calibration"]
+        ):
+            calibration_figures(task["head_calibration"], attr + "-head")
 
 
 def profile(model, x, cfg, batch=None):
@@ -175,12 +202,29 @@ def evaluate(root, rid, partition="val", authorize_test=False, checkpoint="best"
                     )
                 )
     seconds = time.perf_counter() - started
+    from ..data.splits import validation_roles
+
+    roles = validation_roles(root, cfg, m) if partition == "val" else {}
+    for row in records:
+        row["analysis_role"] = roles.get(row["sample_id"], partition)
     coverage([i for i, p in m.items() if p == partition], records)
-    metrics = summarize(records, cfg)
+    scoring = [r for r in records if r["analysis_role"] in ("selection", "test")]
+    metrics = summarize(scoring, cfg)
+    from ..data.splits import split_dir
+    from .metrics import group_interval
+
+    groups = json.loads((split_dir(root, cfg) / "split.json").read_text()).get("groups", {})
+    metrics["group_interval"] = group_interval(
+        {r["sample_id"]: r for r in scoring},
+        None,
+        groups,
+        2 ** len(cfg.model.attributes),
+        cfg.training.seed,
+    )
     labels = vocabulary(cfg.model.attributes)
     names = ["/".join(v) for v in labels["joint"]]
     strata = {}
-    for r in records:
+    for r in scoring:
         strata.setdefault("mask_failed" if r["fallback"] else "mask_passed", []).append(r)
     metrics["mask_strata"] = {
         k: dict(samples=len(rs), **summarize(rs, cfg)) for k, rs in strata.items()
@@ -330,21 +374,89 @@ def compare(root, left, right, vary=()):
     for seed in sorted(a):
         if a[seed][:2] != b[seed][:2] or a[seed][:2] != next(iter(a.values()))[:2]:
             raise ValueError("incomparable protocol or partition")
-        aa = {r["sample_id"]: r for r in a[seed][2]}
-        bb = {r["sample_id"]: r for r in b[seed][2]}
+        aa = {
+            r["sample_id"]: r
+            for r in a[seed][2]
+            if r.get("analysis_role", "selection") == "selection"
+        }
+        bb = {
+            r["sample_id"]: r
+            for r in b[seed][2]
+            if r.get("analysis_role", "selection") == "selection"
+        }
         if aa.keys() != bb.keys() or any(r["truth"] != bb[i]["truth"] for i, r in aa.items()):
             raise ValueError("unmatched paired samples")
         from .metrics import paired_interval
 
+        def arm_scores(arm, n=a[seed][4]):
+            from .metrics import classification
+
+            scores = classification(
+                [r["truth"] for r in arm.values()], [r["prediction"] for r in arm.values()], n
+            )
+            return {"accuracy": scores["accuracy"], "macro_f1": scores["macro_f1_all"]}
+
+        class_rows = []
+        for label in range(a[seed][4]):
+            ids = [sid for sid, r in aa.items() if r["truth"] == label]
+
+            def accuracy(arm, ids=ids):
+                return (
+                    float(np.mean([arm[sid]["truth"] == arm[sid]["prediction"] for sid in ids]))
+                    if ids
+                    else None
+                )
+
+            class_rows.append(
+                {
+                    "class": label,
+                    "n": len(ids),
+                    "left_accuracy": accuracy(aa),
+                    "right_accuracy": accuracy(bb),
+                }
+            )
+        attrs = next(iter(aa.values()))["target_attributes"]
+        attribute_rows = {}
+        for attr in attrs:
+            attribute_rows[attr] = {
+                name: float(
+                    np.mean(
+                        [
+                            r["derived_attributes"][attr] == r["target_attributes"][attr]
+                            for r in arm.values()
+                        ]
+                    )
+                )
+                for name, arm in (("left", aa), ("right", bb))
+            }
         deltas.append(
             dict(
-                seed=seed, samples=len(aa), **paired_interval(aa, bb, a[seed][3], a[seed][4], seed)
+                seed=seed,
+                samples=len(aa),
+                left=arm_scores(aa),
+                right=arm_scores(bb),
+                per_class=class_rows,
+                per_attribute=attribute_rows,
+                **paired_interval(aa, bb, a[seed][3], a[seed][4], seed),
             )
         )
+    arms = {"left": {}, "right": {}}
+    for side, stats in arms.items():
+        for metric in ("accuracy", "macro_f1"):
+            samples = [row[side][metric] for row in deltas]
+            stats[metric] = {
+                "mean": float(np.mean(samples)),
+                "sd": float(np.std(samples, ddof=1)) if len(samples) > 1 else None,
+            }
     values = [r["accuracy_delta"] for r in deltas]
     return {
         "direction": "right minus left",
+        "arms": arms,
         "allowed_preprocessing_differences": list(vary),
+        "macro_f1_mean_delta": float(np.mean([d["macro_f1_delta"] for d in deltas])),
+        "macro_f1_across_seed_sd": float(np.std([d["macro_f1_delta"] for d in deltas], ddof=1))
+        if len(deltas) > 1
+        else None,
         "paired": deltas,
         "mean_delta": float(np.mean(values)),
         "across_seed_sd": float(np.std(values, ddof=1)) if len(values) > 1 else None,

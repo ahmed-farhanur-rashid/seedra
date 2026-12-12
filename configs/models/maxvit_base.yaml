@@ -1,3 +1,5 @@
+data:
+  size: 384
 model:
   name: maxvit_base
   mode: multi_task

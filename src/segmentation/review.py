@@ -8,17 +8,20 @@ import tempfile
 from datetime import UTC, datetime
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from random import Random
 from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
+from filelock import FileLock
 from PIL import Image
 
 from ..data.evidence import srgb
 from ..data.manifest import bundle
 from ..schema import canonical, file_hash, fingerprint
-from .benchmark import checked_prediction, read_mask, recipe
+from . import candidates
+from .benchmark import read_mask, recipe
 from .cohort import cohort, oriented
 from .methods import METHODS
 
@@ -51,6 +54,11 @@ def rasterize(regions, size, base=None):
     return result.astype(bool)
 
 
+def latest(directory):
+    revisions = sorted((directory / "revisions").glob("[0-9]" * 8))
+    return revisions[-1] if revisions else directory
+
+
 def confirm(directory, case, cohort_id, size, payload, candidate=None):
     reviewer = payload["reviewer"].strip()
     if not reviewer or len(reviewer) > 100 or payload.get("verified") is not True:
@@ -61,12 +69,28 @@ def confirm(directory, case, cohort_id, size, payload, candidate=None):
     if bool(payload.get("candidate")) != (candidate is not None):
         raise ValueError("candidate provenance is required")
 
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(directory.parent / (directory.name + ".lock"))):
+        current = latest(directory)
+        old = current / "review.json"
+        parent = fingerprint(json.loads(old.read_text())) if old.is_file() else None
+        if payload.get("parent") != parent:
+            raise ValueError("reference changed in another session; reload before editing")
+        dest = directory
+        if parent:
+            number = 1 if current == directory else int(current.name) + 1
+            dest = directory / "revisions" / f"{number:08d}"
+        write_reference(dest, mask, candidate, case, cohort_id, size, payload, reviewer, parent)
+
+
+def write_reference(directory, mask, candidate, case, cohort_id, size, payload, reviewer, parent):
     with bundle(directory) as tmp:
         Image.fromarray(mask).save(tmp / "mask.png")
         if candidate is not None:
             (tmp / "base.png").write_bytes(candidate.read_bytes())
         record = {
             "schema": 1,
+            "parent": parent,
             "source": "human_reviewed_candidate" if candidate else "manual_polygon",
             "candidate": payload.get("candidate"),
             "candidate_sha256": file_hash(tmp / "base.png") if candidate else None,
@@ -86,6 +110,7 @@ def confirm(directory, case, cohort_id, size, payload, candidate=None):
 
 
 def reference(directory, case, cohort_id, size):
+    directory = latest(directory)
     path = directory / "review.json"
     if not path.exists():
         raise ValueError("human reference outstanding: " + case["id"])
@@ -124,16 +149,47 @@ def serve(root, port):
     drafts = base / "drafts"
     drafts.mkdir(exist_ok=True)
 
+    extra = {v.name: v for v in candidates.plan(root).candidates}
+    candidate_set = fingerprint(
+        [
+            version,
+            [extra[name].model_dump() for name in sorted(extra)],
+            file_hash(Path(candidates.__file__)),
+        ]
+    )
+
     def order(sid):
         sequence = list(METHODS)
         Random(sid).shuffle(sequence)
-        return sequence
+        more = sorted(extra)
+        Random(sid + "-extra").shuffle(more)
+        return sequence + more
 
     def candidate_path(sid, slot):
+        if slot == "reviewed":
+            mask, _ = reference(refroot / sid, cases[sid], index["fingerprint"], size_for(sid))
+            return latest(refroot / sid) / "mask.png", int(mask.sum())
         choices = order(sid)
-        if slot not in list("ABCDE"):
-            raise ValueError("invalid candidate")
-        return preds / sid / (choices[ord(slot) - 65] + ".png")
+        if len(slot) != 1 or not 0 <= ord(slot) - 65 < len(choices):
+            raise ValueError("invalid blinded candidate")
+        name = choices[ord(slot) - 65]
+        if name in extra:
+            directory, info = candidates.checked(
+                base, version, extra[name], cases[sid], index["fingerprint"]
+            )
+            return directory / "mask.png", info["pixels"]
+        d = preds / sid
+        info = json.loads((d / "meta.json").read_text())
+        path = d / (name + ".png")
+        if (
+            info["id"] != sid
+            or info["sha"] != pool[sid]["sha256"]
+            or info["recipe"] != version
+            or info["cohort"] != index["fingerprint"]
+            or file_hash(path) != info["methods"][name]["mask_sha"]
+        ):
+            raise ValueError("blinded candidate provenance mismatch")
+        return path, info["methods"][name]["pixels"]
 
     @lru_cache(maxsize=1)
     def photo(sid):
@@ -162,6 +218,19 @@ def serve(root, port):
             self.wfile.write(body)
 
         def do_GET(self):
+            try:
+                self.get_resource()
+            except (FileNotFoundError, ValueError, OSError, KeyError) as exc:
+                self.reply(
+                    canonical(
+                        {
+                            "error": f"Review asset unavailable for {self.path}. Check the raw location receipt and prediction integrity ({type(exc).__name__})."
+                        }
+                    ).encode(),
+                    status=404,
+                )
+
+        def get_resource(self):
             if self.headers.get("Host") != self.server.authority:
                 self.send_error(403)
                 return
@@ -177,6 +246,7 @@ def serve(root, port):
                         {
                             "cohort": index["fingerprint"],
                             "token": nonce,
+                            "candidateSet": candidate_set,
                             "cases": [
                                 {
                                     "id": c["id"],
@@ -193,28 +263,48 @@ def serve(root, port):
                 ready = (preds / sid / "meta.json").exists()
                 draft = drafts / (sid + ".json")
                 available = []
-                if ready:
-                    info = checked_prediction(preds / sid, pool[sid]["sha256"])
-                    available = [
-                        chr(65 + j)
-                        for j, m in enumerate(order(sid))
-                        if info["methods"][m]["pixels"]
-                    ]
+                unavailable = []
+                for j, name in enumerate(order(sid)):
+                    slot = chr(65 + j)
+                    if (
+                        name in extra
+                        and not candidates.directory(base, version, extra[name], sid).exists()
+                    ):
+                        continue
+                    try:
+                        _, pixels = candidate_path(sid, slot)
+                        if pixels:
+                            available.append(slot)
+                    except (KeyError, ValueError, OSError):
+                        unavailable.append(slot)
+                reviewed = latest(refroot / sid) / "review.json"
+                saved = json.loads(reviewed.read_text()) if reviewed.is_file() else None
                 self.reply(
                     canonical(
                         {
-                            "available": available,
+                            "parent": fingerprint(saved) if saved else None,
+                            "review": {
+                                "slot": "reviewed",
+                                "regions": [],
+                                "points": [],
+                                "rejected": saved["rejected"],
+                                "mode": "include",
+                            }
+                            if saved
+                            else None,
+                            "available": [*available, "reviewed"] if saved else available,
                             "ready": ready,
+                            "unavailable": unavailable,
                             "draft": json.loads(draft.read_text()) if draft.exists() else None,
                         }
                     ).encode()
                 )
             elif route.startswith("/mask/"):
                 parts = route.split("/")
-                if len(parts) != 4 or parts[2] not in cases or parts[3] not in list("ABCDE"):
+                if len(parts) != 4 or parts[2] not in cases:
                     self.send_error(404)
                     return
-                path = candidate_path(parts[2], parts[3])
+                path, _ = candidate_path(parts[2], parts[3])
                 if not path.exists():
                     self.send_error(404)
                     return
@@ -257,10 +347,20 @@ def serve(root, port):
                             os.replace(f.name, dest)
                 else:
                     slot = payload.get("slot")
-                    path = candidate_path(c["id"], slot) if slot else None
-                    if path:
-                        checked_prediction(preds / c["id"], pool[c["id"]]["sha256"])
-                    payload["candidate"] = order(c["id"])[ord(slot) - 65] if path else None
+                    path, pixels = candidate_path(c["id"], slot) if slot else (None, 0)
+                    if slot in payload.get("rejected", []) and not payload["regions"]:
+                        raise ValueError("rejected candidate requires correction")
+                    if path and not pixels:
+                        raise ValueError("empty candidate cannot be accepted")
+                    payload["candidate"] = (
+                        (
+                            "reviewed_reference"
+                            if slot == "reviewed"
+                            else order(c["id"])[ord(slot) - 65]
+                        )
+                        if path
+                        else None
+                    )
                     confirm(
                         refroot / c["id"], c, index["fingerprint"], size_for(c["id"]), payload, path
                     )

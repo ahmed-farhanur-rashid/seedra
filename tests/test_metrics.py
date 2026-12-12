@@ -43,7 +43,7 @@ def test_classical_train_only(project, kind):
     expected = []
     for r in rows:
         if m[r["sample_id"]] == "train":
-            img, _ = decode(root / "data" / r["relative_path"])
+            img, _ = decode(root / "data/raw" / r["relative_path"])
             expected.append(features(img, kind)[0])
     assert np.allclose(report["scaler_mean"], np.mean(expected, axis=0))
     assert {m[i] for i in report["val_ids"]} == {"val"}
@@ -85,7 +85,7 @@ def test_cli_to_report(project, capsys):
     def fixture_image(partition):
         return str(
             root
-            / "data"
+            / "data/raw"
             / next(r["relative_path"] for r in rows if mapping.get(r["sample_id"]) == partition)
         )
 

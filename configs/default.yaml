@@ -1,6 +1,7 @@
 # Remaining validated defaults appear in each resolved configuration.
 data:
-  raw: data
+  raw: data/raw
+  catalog: data/dataset.csv
   version: primary_v1
   size: 224
 model:

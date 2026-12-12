@@ -1,0 +1,8 @@
+data:
+  size: 384
+model:
+  mode: multi_task
+  name: swin_tiny_patch4_window7_224
+  pretrained: true
+  weights_revision: 4cc3a7275b50b53a7bec45f32c236ebe64227cff
+  weights_sha256: fb01861f793143135fa0d6cd97b1631e4b33eaa3ee162bbea9e62de1c76ebac1

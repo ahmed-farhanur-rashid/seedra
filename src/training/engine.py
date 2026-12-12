@@ -42,6 +42,8 @@ def initialize(cfg):
 
 def epoch_pass(model, batches, cfg, weights, optimizer=None, deadline=None, scheduler=None):
     t = cfg.training
+    if t.device == "cuda":
+        torch.cuda.reset_peak_memory_stats()
     training = optimizer is not None
     model.train(training)
     started = time.monotonic()
@@ -59,7 +61,13 @@ def epoch_pass(model, batches, cfg, weights, optimizer=None, deadline=None, sche
             x = batch["image"].to(t.device)
             with torch.autocast(t.device, dtype=torch.bfloat16, enabled=t.precision == "bf16"):
                 out = model(x, batch) if cfg.model.variant != "A0" else model(x)
-                loss = objective(out, batch, cfg.model, weights)
+                loss = objective(
+                    out,
+                    batch,
+                    cfg.model,
+                    weights,
+                    cfg.training.label_smoothing if training else 0.0,
+                )
             if not torch.isfinite(loss):
                 raise ValueError("nonfinite loss")
             if training:
@@ -98,6 +106,7 @@ def epoch_pass(model, batches, cfg, weights, optimizer=None, deadline=None, sche
             f1_score(targets, preds, labels=list(labels), average="macro", zero_division=0)
         ),
         "samples": len(targets),
+        "peak_cuda_bytes": torch.cuda.max_memory_allocated() if t.device == "cuda" else None,
         "optimizer_steps": steps,
         "batches": len(batches),
         "samples_per_second": len(targets) / (time.monotonic() - started),
@@ -106,13 +115,25 @@ def epoch_pass(model, batches, cfg, weights, optimizer=None, deadline=None, sche
 
 
 def train(
-    root, cfg, *, dry=False, resume=None, allow_weights=False, stop_after=None, deadline=None
+    root,
+    cfg,
+    *,
+    dry=False,
+    resume=None,
+    allow_weights=False,
+    stop_after=None,
+    deadline=None,
+    on_epoch=None,
 ):
     rows, mapping, manifest, split = read_split(root, cfg)
     from ..data.native import VIEWS
 
     if cfg.split.kind == "frozen" and cfg.data.view not in VIEWS:
         raise ValueError("frozen primary study requires a native offline representation")
+    from ..data.splits import validation_roles
+
+    roles = validation_roles(root, cfg, mapping)
+    selection = [r for r in rows if roles.get(r["sample_id"]) == "selection"]
     ident = runs.identity(cfg, manifest, split, root, dry)
     if stop_after is not None and not 1 <= stop_after <= cfg.training.epochs:
         raise ValueError("stop-after outside configured epochs")
@@ -211,7 +232,11 @@ def train(
                 )
                 tr = epoch_pass(model, batches, cfg, weights, opt, deadline, sched)
                 val = epoch_pass(
-                    model, loader(root, cfg, rows, mapping, "val"), cfg, weights, deadline=deadline
+                    model,
+                    loader(root, cfg, selection, mapping, "val"),
+                    cfg,
+                    weights,
+                    deadline=deadline,
                 )
                 epoch = index + 1
                 history.append(
@@ -252,6 +277,9 @@ def train(
                     file=sys.stderr,
                     flush=True,
                 )
+                if on_epoch is not None and on_epoch(epoch, val["macro_f1"], meta["id"]):
+                    runs.state(run, "pruned", epoch=epoch)
+                    return {"id": meta["id"], "status": "pruned"}
                 if stop_after == epoch and epoch < cfg.training.epochs:
                     runs.state(run, "interrupted", reason="requested epoch boundary")
                     return {"id": meta["id"], "status": "interrupted"}
@@ -259,6 +287,11 @@ def train(
         except (KeyboardInterrupt, TimeoutError) as exc:
             runs.state(run, "interrupted", reason=type(exc).__name__)
             raise
+        except torch.OutOfMemoryError as exc:
+            runs.state(run, "failed", reason=str(exc))
+            raise RuntimeError(
+                f"Out of memory on {cfg.training.device} at {cfg.data.size}px, batch {cfg.training.batch}. Reduce the microbatch and adjust accumulation in a new configuration."
+            ) from exc
         except Exception as exc:
             runs.state(run, "failed", reason=str(exc))
             raise

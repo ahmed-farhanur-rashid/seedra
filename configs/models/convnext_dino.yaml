@@ -1,0 +1,8 @@
+data:
+  size: 384
+model:
+  mode: multi_task
+  name: convnext_dino
+  pretrained: true
+  weights_revision: 8e953102486d832f58e073cb4080f04001bb71ca
+  weights_sha256: afa69ae6094b5b04a48810de78c52c92d4cbb6d9436462f07bf36defb09e26c1

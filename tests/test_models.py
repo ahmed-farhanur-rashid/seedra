@@ -8,12 +8,14 @@ from src.models.registry import ENCODERS
 
 @pytest.mark.parametrize("name", list(ENCODERS))
 def test_encoder(name):
-    size = 224 if 224 in ENCODERS[name].sizes else 384
-    cfg = Config.model_validate({"model": {"name": name}, "data": {"size": size}})
+    size = 224 if 224 in ENCODERS[name].sizes else ENCODERS[name].sizes[0]
+    cfg = Config.model_validate(
+        {"model": {"name": name, "mode": "multi_task"}, "data": {"size": size}}
+    )
     model = Classifier(cfg)
     out = model(torch.randn(2, 3, size, size))
-    assert out["joint"].shape == (2, 8)
-    out["joint"].mean().backward()
+    assert all(out[a].shape == (2, 2) for a in cfg.model.attributes)
+    sum(v.mean() for v in out.values()).backward()
     assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters())
 
 

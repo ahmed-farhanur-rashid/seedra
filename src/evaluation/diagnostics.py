@@ -14,7 +14,7 @@ from sklearn.preprocessing import StandardScaler
 from ..data.datasets import Samples
 from ..data.images import decode, foreground, letterbox
 from ..data.manifest import bundle, write_csv
-from ..data.splits import read_split, train_subset
+from ..data.splits import read_split, train_subset, validation_roles
 from ..models.registry import ENCODERS
 from ..schema import canonical, confined, file_hash, joint_id
 from .metrics import classification
@@ -62,7 +62,8 @@ def classical(root, cfg, kind):
         cfg.training.train_fraction,
         cfg.split.seed,
     )
-    val = [r for r in rows if m.get(r["sample_id"]) == "val"]
+    roles = validation_roles(root, cfg, m)
+    val = [r for r in rows if roles.get(r["sample_id"]) == "selection"]
     failures = {}
 
     def extract(records):
@@ -147,8 +148,9 @@ def inspect_errors(root, rid, limit=8, cam=False):
     dest = confined(run, "diagnostics/" + uuid.uuid4().hex[:12])
     selected = []
     tiles = []
+    roles = validation_roles(root, cfg, m)
     candidates = sorted(
-        (r for r in rows if m.get(r["sample_id"]) == "val"), key=lambda r: r["sample_id"]
+        (r for r in rows if roles.get(r["sample_id"]) == "selection"), key=lambda r: r["sample_id"]
     )
     from torch.utils.data import default_collate
 

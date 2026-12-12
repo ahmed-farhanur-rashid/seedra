@@ -19,6 +19,8 @@ The team's earlier exclusion of 190 zero-byte files and three missing Wave 1 ent
 
 ## Audit contract
 
+The catalog at `data/dataset.csv` contains keys relative to `data/raw/`. The verified location receipt accompanies the original primary audit. All 5,190 hashes reconciled after relocation. [Receipt and audit commands](research_runbook.md#1-environment-and-data-identity)
+
 Versioned audit bundles under `data/manifests/<version>/` contain a byte-preserved source CSV, a canonical CSV, JSON metadata and unique near-pair CSV. UUIDv5 uses a fixed namespace and original relative key. IDs survive migration of the configured raw root, representation changes and content verification. Renaming the source-relative file requires an explicit identity crosswalk. Missing and extra entries, contradictory folder/CSV labels, decode errors and content conflicts receive exclusion reasons. A matching extension alone does not establish decodability. All members of a contradictory byte or oriented RGB pixel family are quarantined in the derived eligible view. The first eligible path in canonical order represents a same-label family. Text annotation or raw label changes require team review. No primary eligible manifest was written in Phase 1.
 
 The schema stores original path, byte digest, RGB pixel digest including dimensions, detected format, dimensions, three string labels, joint index, eligibility, reason and optional wave/capture/lot/specimen identifiers. Supplied identifiers require an evidence field. IDs used for grouping should be globally meaningful within each field. pHash uses a 32 × 32 luminance DCT, an 8 × 8 low-frequency block and a Hamming threshold of four. Each unordered pair is considered once with bounded vector memory. A near match is a review lead.

@@ -191,3 +191,14 @@ Final verification passed 61 CPU tests with 28 Python fork deprecation warnings 
 - [ ] Human review, tuning selection, independent comparative scores and development-wide selected-method cache. Zero human references were present at handover. The test fixture used separate temporary storage.
 
 [Reviewer instructions, example overlays and benchmark results](segmentation.md)
+
+## Research readiness · 12 December 2026
+
+- [x] Verified the relocated 5,190 sources, preserved the 5,050 frozen assignments and reconciled all 1,000 benchmark mask/background pairs.
+- [x] Verified EXIF alignment, draft recovery, revision history and missing-asset handling in Chrome. Loaded one development photo in each queue with read-only requests.
+- [x] Added configurable Small and Large candidates, explicit fallback routes, tuning rankings, verification criteria and native production dispatch. Tested a selected extra candidate using a synthetic predictor.
+- [x] Verified all 16 encoder interfaces and preserved the SEEDRA design. Prepared the training, search, calibration, comparison and final-access workflows.
+- [x] Passed 80 offline tests in 71.28 seconds without multiprocessing warnings, plus bounded CPU and CUDA smoke tests. Ruff, editable CLI installation, project dependency requirement validation, lock and whitespace checks passed. The shared environment has two separately documented metadata conflicts.
+- [ ] Operator actions include prediction of additional candidates, human reference review, selection and independent verification. Real-data preprocessing, training budgets, calibration and evaluation remain under operator control.
+
+[Consolidated runbook, exact commands, test record and file inventory](research_runbook.md)

@@ -1,3 +1,5 @@
+data:
+  size: 384
 model:
   name: convnext_v2
   mode: multi_task

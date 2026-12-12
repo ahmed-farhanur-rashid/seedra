@@ -2,14 +2,20 @@
 
 This package supports a primary-image study of recorded seed source category, crop and visible condition. The SEEDRA candidate and its matched baselines are implemented. Development controls exposed a foreground mask that selected a frame edge and treated the seed as background. The neural pilot stopped before training. The frozen cohort has 3,031 training, 757 validation and 1,262 confirmatory images. [Phase-two handover and reproduction](docs/phase_two.md)
 
-**Current workflow.** Review the 80 tuning and 120 verification masks, freeze a method that passes independent verification, then build the three native PNG views. The operator runs all real-data preprocessing, training and evaluation. The proposed 38-run matrix awaits approval. [Ordered commands, storage estimates and methodology](docs/preprocessing.md) · [Exact experiment matrix](docs/experiment_matrix.md) · [Annotation instructions](docs/segmentation.md)
+**Start annotation** from the repository root. Open the local address the tool prints and begin with the 80 tuning images.
+
+```bash
+.venv/bin/python tools/annotate.py --root . --port 8765
+```
+
+The consolidated manual runbook covers the nine candidate configurations, independent 120-image verification, native PNG caching, all 16 encoders, SEEDRA controls, optional Optuna, calibration and final evaluation. The 38-run reference and expanded subsets await approval. [Manual research runbook](docs/research_runbook.md) · [Cache methodology](docs/preprocessing.md) · [38-row reference](docs/experiment_matrix.md)
 
 ## Quickstart
 
 From this checkout on Linux with Python 3.12 and uv, create a dedicated environment with the locked CUDA 13.0 builds. CPU execution also works with these builds. A fresh sync downloads the ML stack. The existing local checkout already has an installed CLI under `.venv/bin/hsn`.
 
 ```bash
-uv sync --locked --extra dev
+uv sync --locked --extra dev --extra search --extra segmentation
 .venv/bin/hsn --help
 .venv/bin/hsn config --root . --model-preset configs/models/mobilenet.yaml --config configs/experiments/smoke.yaml --dry-run
 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 HF_HUB_OFFLINE=1 .venv/bin/python -m pytest -q
@@ -26,14 +32,14 @@ OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 HF_HUB_OFFLINE=1 .venv/bin/python scripts/sy
 
 ## Inspect the local primary data
 
-Run both commands from the checkout. The second previews destination collisions and available space. Both leave the source and the research split untouched.
+Run both commands from the checkout. The second previews the location receipt for the existing audit bundle. Both leave the source and the research split untouched.
 
 ```bash
 .venv/bin/hsn data audit --root . --dry-run --exact-bytes
 .venv/bin/hsn data migration --root . --dry-run
 ```
 
-The input manifest is `data/dataset.csv`, with relative paths under `data/licensed/` and `data/unlicensed/`. Configure `data.raw: data/raw` only for a separately prepared layout. All config, manifest, model and run paths resolve against the explicitly passed root. Training and evaluation require audited data and a versioned split.
+The default catalog is `data/dataset.csv`. Each source key resolves against `data.raw`, currently `data/raw`, with `licensed/` and `unlicensed/` subtrees. The verified location receipt preserves the original audit and split identities. All configuration and artifact paths resolve against the explicit project root.
 
 ## Working tree
 
@@ -43,8 +49,9 @@ src/
   cli.py config.py schema.py
   data/                  audit, image representations, partitions and datasets
   models/                encoder registry, native heads and SEEDRA evidence readout
-  training/              shared engine, run records, checkpointing and matrix
-  evaluation/            metrics, reports, comparison and diagnostics
+  segmentation/          development cohort, candidates, benchmark and human review
+  training/              shared engine, optional search, checkpointing and matrix
+  evaluation/            calibration, metrics, reports, comparison and diagnostics
 scripts/                 manual audit, segmentation, preparation, verification and experiment entry points
 tools/                   local mask-review launcher and browser interface
 tests/                   offline fixtures and integration checks

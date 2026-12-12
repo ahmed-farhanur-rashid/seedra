@@ -17,6 +17,8 @@ class Classifier(nn.Module):
         if pretrained and not allow_weights:
             raise ValueError("pretrained initialization requires explicit weight authorization")
         kwargs = {}
+        if spec.weights.startswith(("swin", "deit", "vit_", "maxvit")):
+            kwargs["img_size"] = cfg.data.size
         if pretrained:
             import json
 
@@ -38,6 +40,9 @@ class Classifier(nn.Module):
         )
         if getattr(self.encoder, "head_hidden_size", self.encoder.num_features) != spec.features:
             raise ValueError("encoder feature width differs from registry")
+        self.dropout = (
+            nn.Dropout(cfg.model.baseline_dropout) if cfg.model.variant == "A0" else nn.Identity()
+        )
         self.evidence = None
         if cfg.model.variant != "A0":
             from .seedra import EvidenceReadout
@@ -58,6 +63,7 @@ class Classifier(nn.Module):
             final, stages = self.encoder.forward_intermediates(x)
             return self.evidence(stages, self.encoder.forward_head(final, pre_logits=True), batch)
         features = self.encoder(x)
+        features = self.dropout(features)
         return {name: head(features) for name, head in self.heads.items()}
 
 
@@ -74,7 +80,7 @@ def class_weights(rows, attrs):
     return weights
 
 
-def objective(outputs, batch, model, weights=None):
+def objective(outputs, batch, model, weights=None, smoothing=0.0):
     def loss(k, target):
         # Inverse-frequency multiplier has mean one on the training cohort;
         # sample mean per head permits exact sample-weighted epoch aggregation.
@@ -83,6 +89,7 @@ def objective(outputs, batch, model, weights=None):
             target.to(outputs[k].device),
             weight=weights[k].to(outputs[k].device) if weights else None,
             reduction="none",
+            label_smoothing=smoothing,
         ).mean()
 
     total = loss("joint", batch["joint"]) if "joint" in outputs else 0

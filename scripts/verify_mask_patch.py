@@ -25,7 +25,7 @@ def inspect(root, sample, x, y):
     if len(selected) != 1:
         raise ValueError("one unambiguous validation sample is required")
     row = selected[0]
-    image, _ = decode(confined(root / cfg.data.raw, row["relative_path"]))
+    image, _ = decode(confined(confined(root, cfg.data.raw), row["relative_path"]))
     mask, reason = edge_mask(image)
     if mask is None:
         raise ValueError("the outside-mask grid requires a passed mask: " + reason)

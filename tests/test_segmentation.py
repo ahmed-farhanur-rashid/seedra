@@ -47,7 +47,10 @@ def test_original_crop_and_failure(tmp_path):
             assert (np.asarray(Image.open(dest / "isolated.png")) == 128).all()
 
 
-def test_review_and_locked_comparison(tmp_path, monkeypatch):
+@pytest.mark.parametrize("extended", [False, True])
+def test_review_and_locked_comparison(tmp_path, monkeypatch, extended):
+    from src.segmentation import candidates
+
     cases = [
         {"id": "case" + str(i), "role": role, "raw_sha256": "sha" + str(i), "joint": 0}
         for i, role in enumerate(("tune", "verify"))
@@ -56,6 +59,18 @@ def test_review_and_locked_comparison(tmp_path, monkeypatch):
     index = {"cases": cases, "fingerprint": "fixture"}
     monkeypatch.setattr(benchmark, "cohort", lambda root: (pool, index, root))
     monkeypatch.setattr(benchmark, "recipe", lambda: "version")
+    if extended:
+        (tmp_path / "configs").mkdir()
+        (tmp_path / "configs/segmentation.yaml").write_text(
+            "candidates: [{name: synthetic_grid, model: large, prompt: point_grid}]"
+        )
+        monkeypatch.setattr(candidates, "cohort", benchmark.cohort)
+        monkeypatch.setattr(candidates, "oriented", lambda root, row: Image.new("RGB", (80, 64)))
+        monkeypatch.setattr(candidates, "model_for", lambda *args: None)
+        monkeypatch.setattr(candidates, "calculate", lambda *args: (None, "no_admissible_specimen"))
+        candidates.generate(tmp_path, "tune", "cpu")
+        with pytest.raises(ValueError, match="lock the tuning selection"):
+            candidates.generate(tmp_path, "verify", "cpu")
     for c in cases:
         sid = c["id"]
         work = tmp_path / "predictions/version" / sid
@@ -102,7 +117,12 @@ def test_review_and_locked_comparison(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="lock"):
         benchmark.evaluate(tmp_path, "verify")
     selected = benchmark.select(tmp_path)
+    if extended:
+        candidates.generate(tmp_path, "verify", "cpu")
     report = benchmark.evaluate(tmp_path, "verify")
+    if extended:
+        assert report["summary"]["synthetic_grid"]["routes"] == {"no_admissible_specimen": 1}
+        assert report["summary"]["synthetic_grid"]["catastrophic_rate"] == 1
     assert selected["method"] == report["selected_on_tune"] and not report["verified"]
     assert json.loads(next((tmp_path / "scores").glob("verify-*.json")).read_text()) == report
     monkeypatch.setattr(benchmark, "oriented", lambda root, row: Image.new("RGB", (80, 64)))
@@ -110,8 +130,40 @@ def test_review_and_locked_comparison(tmp_path, monkeypatch):
     import pathlib
 
     examples = pathlib.Path(result["directory"])
-    assert len(json.loads((examples / "examples.json").read_text())) == 25
-    assert len(list(examples.glob("*.jpg"))) == 25
+    expected = 5 * len(report["summary"])
+    assert len(json.loads((examples / "examples.json").read_text())) == expected
+    assert len(list(examples.glob("*.jpg"))) == expected
+    if extended:
+        (tmp_path / "configs/segmentation.yaml").write_text("candidates: []")
+        with pytest.raises(ValueError, match="after tuning lock"):
+            benchmark.evaluate(tmp_path, "verify")
     (dest / "base.png").write_bytes(b"changed")
     with pytest.raises(ValueError, match="starting mask"):
         reference(dest, c, "fixture", (80, 64))
+
+
+def test_refinement_fallback(monkeypatch):
+    from src.segmentation import candidates
+
+    mask = np.zeros((80, 80), bool)
+    mask[23:55, 24:49] = True
+    monkeypatch.setattr(
+        candidates, "predict", lambda *a: {"lab": (mask, ""), "sobel": (None, "missing")}
+    )
+
+    class Reject:
+        def image(self, view):
+            pass
+
+        def segment(self, proposal):
+            return None
+
+    cfg = candidates.Candidate(
+        name="trial", model="small", prompt="localization", fallback="validated_proposal"
+    )
+    chosen, route = candidates.calculate(None, None, cfg, Reject())
+    assert np.array_equal(mask, chosen) and route == "validated_classical_fallback"
+    chosen, route = candidates.calculate(
+        None, None, cfg.model_copy(update={"fallback": "abstain"}), Reject()
+    )
+    assert chosen is None and route == "refinement_rejected"

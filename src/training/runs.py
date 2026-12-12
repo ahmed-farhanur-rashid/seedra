@@ -183,7 +183,8 @@ def identity(cfg, manifest, split, root=None, dry=False):
                 list(ENCODERS[cfg.model.name].mean),
                 list(ENCODERS[cfg.model.name].std),
             ],
-            "geometry": "native_png_neutral_v1"
+            "interpolation": ENCODERS[cfg.model.name].interpolation,
+            "geometry": "native_png_neutral_v2"
             if cfg.data.view in VIEWS
             else "raw_fixture_neutral_v1",
         },

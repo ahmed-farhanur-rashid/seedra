@@ -54,24 +54,39 @@ def status(root):
                 "epochs": len(hist),
                 "status": state["status"],
                 "fingerprint": meta["fingerprint"],
-                "resumable": confined(root, meta["checkpoints"]["last"]).is_file(),
+                "resumable": state["status"] in {"running", "interrupted", "failed"}
+                and confined(root, meta["checkpoints"]["last"]).is_file(),
             }
         )
     return entries
 
 
-def matrix(root, path, execute=False, allow_weights=False, stage=None):
+def matrix(
+    root,
+    path,
+    execute=False,
+    allow_weights=False,
+    stage=None,
+    labels=(),
+    exclude_completed=False,
+    overrides=(),
+):
     spec = Matrix.model_validate(yaml.safe_load(confined(root, path).read_text()), strict=True)
+    if any(key.partition("=")[0] == "training.seed" for key in overrides):
+        raise ValueError("set suite seeds in the specification's seeds list")
     if sum(len(e.seeds or spec.seeds) for e in spec.entries) > spec.max_runs:
         raise ValueError("matrix exceeds run cap")
     jobs = []
     seen = set()
     for entry in spec.entries:
-        if stage and entry.stage != stage:
+        if (stage and entry.stage != stage) or (labels and entry.label not in labels):
             continue
         for seed in entry.seeds or spec.seeds:
             cfg = load(
-                root, entry.model_preset, entry.config, [*entry.overrides, f"training.seed={seed}"]
+                root,
+                entry.model_preset,
+                entry.config,
+                [*entry.overrides, *overrides, f"training.seed={seed}"],
             )
             preview = train(root, cfg, dry=True)
             if preview["fingerprint"] in seen:
@@ -90,13 +105,26 @@ def matrix(root, path, execute=False, allow_weights=False, stage=None):
                         view=cfg.data.view,
                         batch=cfg.training.batch,
                         resolution=cfg.data.size,
+                        configuration=cfg.model_dump(),
                     ),
                 )
             )
     if not jobs:
         raise ValueError("no matching suite entries")
     if not execute:
-        return {"max_seconds": spec.max_seconds, "runs": [p for _, p in jobs]}
+        completed = (
+            {r["fingerprint"] for r in status(root) if r["status"] == "completed"}
+            if exclude_completed
+            else set()
+        )
+        planned = [p for _, p in jobs if p["fingerprint"] not in completed]
+        return {
+            "max_seconds": spec.max_seconds,
+            "full_training_runs": len(planned),
+            "optimization_trials": 0,
+            "skipped_completed": len(jobs) - len(planned),
+            "runs": planned,
+        }
     lockdir = confined(root, "outputs/suites")
     lockdir.mkdir(parents=True, exist_ok=True)
     results = []

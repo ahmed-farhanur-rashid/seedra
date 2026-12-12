@@ -1,0 +1,8 @@
+data:
+  size: 384
+model:
+  mode: multi_task
+  name: maxvit_tiny_tf_224
+  pretrained: true
+  weights_revision: 041f2cce4d74c7539d63aa9fb85786e78072d487
+  weights_sha256: e3998ec8e5f70ad5fa7682a1fa211b76d4adcb775f809b976b1a60506be113e6

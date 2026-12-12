@@ -110,6 +110,7 @@ def loader(root, cfg, rows, mapping, partition, epoch=0, *, checkpoint_access=No
         shuffle=train and sampler is None,
         sampler=sampler,
         num_workers=cfg.training.workers,
+        multiprocessing_context="spawn" if cfg.training.workers else None,
         pin_memory=cfg.training.device == "cuda",
         worker_init_fn=worker_seed,
         generator=gen,

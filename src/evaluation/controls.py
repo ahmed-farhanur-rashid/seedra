@@ -13,7 +13,7 @@ from sklearn.preprocessing import StandardScaler
 
 from ..data.manifest import bundle, write_csv
 from ..data.offline import load_index, record_dir
-from ..data.splits import read_split
+from ..data.splits import read_split, validation_roles
 from ..schema import ATTRS, canonical, confined, file_hash, fingerprint
 from .metrics import classification
 
@@ -23,7 +23,12 @@ def controls(root, cfg):
         raise ValueError("shortcut controls require all three recorded attributes")
     started = time.monotonic()
     rows, m, manifest, split = read_split(root, cfg)
-    cohort = [r for r in rows if m.get(r["sample_id"]) in ("train", "val")]
+    roles = validation_roles(root, cfg, m)
+    cohort = [
+        r
+        for r in rows
+        if m.get(r["sample_id"]) == "train" or roles.get(r["sample_id"]) == "selection"
+    ]
     features = {
         k: []
         for k in (

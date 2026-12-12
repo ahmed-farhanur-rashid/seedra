@@ -15,7 +15,7 @@ def fixture_project(root, per_class=5):
     for j, (lic, crop, quality) in enumerate(vocabulary()["joint"]):
         for i in range(per_class):
             rel = f"{lic}/{crop}/{quality}/{i}.png"
-            path = root / "data" / rel
+            path = root / "data/raw" / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             pixels = np.full((32, 48, 3), 25, dtype=np.uint8)
             pixels[6:27, 8:38] = [(220 if v == "unlicensed" else 50) for v in (lic,)] + [

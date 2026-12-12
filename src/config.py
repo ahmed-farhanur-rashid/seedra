@@ -21,7 +21,8 @@ class Options(BaseModel):
 
 
 class Data(Options):
-    raw: Literal["data", "data/raw"] = "data"
+    raw: str = "data/raw"
+    catalog: str = "data/dataset.csv"
     version: Token = "primary_v1"
     split_version: Token = "development_v1"
     view: Literal[
@@ -85,6 +86,7 @@ class Model(Options):
     width: Annotated[int, Field(ge=4, multiple_of=4)] = 192
     tau: Annotated[float, Field(ge=0.5, le=16)] = 4
     dropout: Probability = 0.1
+    baseline_dropout: Probability = 0.0
     remove: list[Literal["D", "M", "P"]] = Field(default_factory=list)
     reference: Literal["local", "global"] = "local"
     tail: Literal["lse", "mean", "magnitude"] = "lse"
@@ -129,6 +131,8 @@ class Training(Options):
     deterministic: bool = True
     class_weights: bool = False
     balanced_sampler: bool = False
+    label_smoothing: Probability = 0
+    calibration_fraction: Annotated[float, Field(ge=0, lt=0.5)] = 0
 
     @model_validator(mode="after")
     def compatible(self):

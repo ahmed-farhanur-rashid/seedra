@@ -7,7 +7,7 @@ Python 3.12.16, torch 2.12.0+cu130, torchvision 0.27.0+cu130 and timm 1.0.30 wer
 From a clean checkout with uv on PATH, use a dedicated environment. To preserve this checkout's existing local environment when testing another sync, set UV_PROJECT_ENVIRONMENT to a new path. The commands below assume the normal .venv path.
 
 ```bash
-uv sync --locked --extra dev
+uv sync --locked --extra dev --extra search --extra segmentation
 .venv/bin/hsn --help
 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 HF_HUB_OFFLINE=1 .venv/bin/python -m pytest -q
 .venv/bin/python -m ruff check src tests scripts
@@ -23,14 +23,14 @@ smoke_root="$smoke_parent/project"
 rid=$(basename "$smoke_root"/outputs/runs/*)
 .venv/bin/hsn data audit --root "$smoke_root" --dry-run
 .venv/bin/hsn train --root "$smoke_root" --dry-run
-OMP_NUM_THREADS=2 .venv/bin/hsn predict --root "$smoke_root" --run-id "$rid" --image "$smoke_root/data/licensed/kumra/good/0.png"
+OMP_NUM_THREADS=2 .venv/bin/hsn predict --root "$smoke_root" --run-id "$rid" --image "$smoke_root/data/raw/licensed/kumra/good/0.png"
 OMP_NUM_THREADS=2 .venv/bin/hsn evaluate --root "$smoke_root" --run-id "$rid" --partition val
 .venv/bin/hsn classical --root "$smoke_root" --kind color
 ```
 
 For comparison, pass one or more root-relative evaluation directories to each of `hsn compare --root ROOT --left ... --right ...`. Each side must represent one model configuration with one evaluation per common training seed. Optional CNN error sheets use `hsn errors --root ROOT --run-id ID --limit 8 --cam`. Scans inspect at most eight times the output limit. Unsupported attribution layers fail explicitly.
 
-The native study has a separate ordered manual runbook. [Preprocessing and experiments](preprocessing.md)
+The native study has a separate ordered manual runbook. [Preprocessing and experiments](research_runbook.md)
 
 ## Primary-data dry runs
 
@@ -39,7 +39,7 @@ The native study has a separate ordered manual runbook. [Preprocessing and exper
 .venv/bin/hsn data migration --root . --dry-run
 ```
 
-Audit and split materialization are separate operations. The dry run reports destination and counts without freezing the primary split. The source-directory migration command provides a map only. The phase-two freeze verifies the supplied partition and reproduces the existing development assignments. The migration preview only describes a possible layout. [Primary protocol and exact commands](phase_two.md)
+The migration preview shows the expected receipt. The manual migration operation reconciles every original source digest, preserves the original metadata, then publishes the verified location under the manifest version. The frozen primary assignments are already present. [Current inventory and execution procedure](research_runbook.md#1-environment-and-data-identity)
 
 ## Checkpoint and data identity
 

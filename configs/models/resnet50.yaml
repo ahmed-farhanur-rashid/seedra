@@ -1,0 +1,8 @@
+data:
+  size: 384
+model:
+  mode: multi_task
+  name: resnet50
+  pretrained: true
+  weights_revision: 767268603ca0cb0bfe326fa87277f19c419566ef
+  weights_sha256: 773525d5821de224f8f30c33377b7a795d7863e08522698200d3217d3f2a41bb

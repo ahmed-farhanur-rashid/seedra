@@ -1,5 +1,7 @@
 # Foreground isolation and human review
 
+[Current candidate generation, tuning, verification and freeze commands](research_runbook.md#2-generate-development-candidates-and-review-tuning-cases)
+
 **The review queue is ready.** All five methods were run on all 200 benchmark images. A separate three-image challenge set reproduces the previously inspected successes and failures. Human review is the remaining dependency for comparing segmentation accuracy and selecting a production preprocessing method.
 
 ## Annotation workstation
@@ -11,11 +13,11 @@ From the checkout, launch the local tool and open the address it prints. Use the
 .venv/bin/hsn segment status --root .
 ```
 
-Enter a reviewer name. Inspect the green foreground overlay against the original, EXIF-oriented, full-resolution photo. Use zoom and scrolling for fine defects. Include blemishes, damaged tissue and attached fragments. Exclude the photographic frame, shadows, unrelated objects and actual background visible through a hole. Skip a case for adjudication when the boundary remains unclear. It remains in the queue and denominator.
+Enter a reviewer name. Inspect the green foreground overlay against the original, EXIF-oriented, full-resolution photo. Use zoom, Shift-drag panning, boundary view and adjustable opacity for fine defects. The case selector reopens an accepted mask, and corrections append a new revision. Include blemishes, damaged tissue and attached fragments. Exclude the photographic frame, shadows, unrelated objects and actual background visible through a hole. Skip a case for adjudication when the boundary remains unclear. It remains in the queue and denominator.
 
 | Action | Control |
 |---|---|
-| Compare available candidates | Selector or `[` and `]`. A–E are randomized per image. Empty proposals are omitted. |
+| Compare available candidates | Selector or `[` and `]`. A–E are randomized per image. Additional proposals use separate blinded slots. Empty proposals are omitted. |
 | Inspect source without overlay | `V` |
 | Reject and advance to another candidate | `R` |
 | Correct an outline | Choose **Add foreground** or **Erase foreground**, click vertices or drag freehand, then press `C`. Multiple contours and holes are supported. **Manual outline** starts blank. |
@@ -53,7 +55,7 @@ The SAM runs used public SAM 2.1 Hiera Small weights, revision `ee5bba1d82bb8749
 
 These counts measure availability. GrabCut produced a mask on every tuning image, yet on the known frame challenge it selected a large patch of the photographic surface. Sobel selected the frame itself. Lab, point-prompted SAM and hybrid refinement outlined the visible yellow seed in that example. On the rough red seed, Sobel and GrabCut included the lower cast shadow; the point-prompted SAM proposal showed internal gaps near the pale surface patch. The hybrid visibly retained that patch. On the folded pale specimen, Sobel abstained and all four alternatives returned an outline.
 
-**Provisional recommendation.** Compare the hybrid against adaptive CIELAB first during human review. Lab is the simpler alternative and returned one additional tuning proposal. The hybrid corrected the known frame case and preserved the pale patch on the rough specimen. The shortlist is based on visual examples and coverage. It cannot settle overall boundary accuracy, missed defects, or background contamination. No method has been promoted to classification. All experiment launches are manual. The staged native protocol supersedes the pilot.
+**Review bias.** Inspect each bare photograph before comparing proposals. Shared failure modes and the starting contour can bias candidate-assisted review. Human-verified masks and corrections are required to measure accuracy and choose a production method.
 
 ## Scoring and selection
 
@@ -63,28 +65,11 @@ After human review, score the 80 tuning cases, lock the method, then score the 1
 - **Boundary accuracy** is boundary F1 using a two-grid-pixel Euclidean tolerance. The catastrophic criterion is IoU below 0.25 or foreground recall below 0.50.
 - **Background contamination** counts reviewed foreground pixels in the sampled background and 16×16 tiles containing any reviewed foreground. Reports include absolute counts, rates, image coverage and contamination of the proposed foreground. Missing background contributes no invented clean pixels.
 - **Conservative background** comprises complete, low-gradient tiles with plausible background color, beyond a margin-expanded specimen box and clear of the outer image edge. A failed detection yields empty foreground and background supports and preserves the full-frame color image.
-- **Tuning selection** minimizes catastrophic cases, then contaminated-background cases, then prefers more cases with background, higher foreground recall, boundary F1 and IoU. Verification measures all five methods once against that locked choice. The descriptive engineering screen checks catastrophic rate ≤5%, mean recall ≥0.95, mean boundary F1 ≥0.80, zero images with sampled foreground contamination and background coverage on ≥90% of cases. These are prospective study choices. Production requires a successful screen and an immutable preprocessing protocol.
+- **Tuning selection** minimizes catastrophic cases, then contaminated-background cases, then prefers more cases with background, higher foreground recall, boundary F1 and IoU. Verification measures the configured candidate set once against that locked choice. The descriptive engineering screen checks catastrophic rate ≤5%, mean recall ≥0.95, mean boundary F1 ≥0.80, zero images with sampled foreground contamination and background coverage on ≥90% of cases. These are prospective study choices. Production requires a successful screen and an immutable preprocessing protocol.
 
-```bash
-.venv/bin/hsn segment score --root . --role tune
-.venv/bin/hsn segment select --root .
-.venv/bin/hsn segment score --root . --role verify
-.venv/bin/hsn segment failures --root . --role verify
-.venv/bin/hsn offline freeze --root . --config configs/experiments/development.yaml --device cuda
-```
+[Follow the locked tuning and verification sequence](research_runbook.md#3-select-on-80-cases-verify-once-on-120)
 
 ## Reproduction and artifacts
-
-For a clean environment install the project and optional segmentation runtime, then fetch the pinned public model. The current checkout already has verified model and prediction caches.
-
-```bash
-uv sync --locked --extra dev
-uv pip install --python .venv/bin/python 'transformers==5.17.0'
-.venv/bin/hsn segment prepare --root .
-.venv/bin/hsn segment fetch-sam --root .
-OMP_NUM_THREADS=2 HF_HUB_OFFLINE=1 .venv/bin/hsn segment predict --root . --device cuda
-.venv/bin/hsn segment preview --root .
-```
 
 Private files live under `outputs/reports/segmentation_v1/`. The cohort fingerprint is `6b6633c96afe8b5e8cdbc82ca2d9b78e95161e8f86c1239a7451cf5d57794688`. The recipe fingerprint is `f1808c7f18f07963e3209008ebccc0200be9c013434f618cba62f7a9c4242a39`.
 
@@ -94,7 +79,8 @@ Private files live under `outputs/reports/segmentation_v1/`. The cohort fingerpr
 | `predictions/<recipe>/<id>/` | All five foreground and conservative-background PNG pairs, fallback reasons and checksums. Named comparison overlays are generated for tuning and challenge cases. |
 | `preview/<recipe>/` | Tuning coverage and four example images × five methods with native crop, padded RGB, isolated RGB, aligned support, background region and crop coordinates |
 | `drafts/`, `references/<id>/` | Autosaved work and separately confirmed references |
-| `scores/`, `selection.json` | Human-reference reports and tuning method lock once review is complete |
+| `candidates/` | Additional proposals grouped by candidate name, immutable recipe and case |
+| `scores/`, `selection.json`, `verification-lock.json` | Reports and prospective tuning and verification receipts |
 | `failures/<role>-<score-digest>/` | Per-method reference comparisons with best overlap, worst segmentation metrics and background contamination examples |
 | `data/preprocessed/{uncropped,cropped,segmented,masks,records}/native_v1/` | Production artifacts for every frozen ID, after independent verification and manual preprocessing. [Native coordinates and fallback rules](preprocessing.md) |
 

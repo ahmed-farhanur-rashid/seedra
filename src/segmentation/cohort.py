@@ -26,7 +26,12 @@ def development(root):
     rows, mapping, _, split = read_split(root, cfg)
     groups = json.loads((split_dir(root, cfg) / "split.json").read_text())["groups"]
     pool = {
-        r["sample_id"]: dict(r, partition=mapping[r["sample_id"]], group=groups[r["sample_id"]])
+        r["sample_id"]: dict(
+            r,
+            raw_root=cfg.data.raw,
+            partition=mapping[r["sample_id"]],
+            group=groups[r["sample_id"]],
+        )
         for r in rows
         if mapping.get(r["sample_id"]) in ("train", "val")
     }
@@ -100,7 +105,7 @@ def cohort(root):
 
 
 def oriented(root, row):
-    path = confined(root / "data", row["relative_path"])
+    path = confined(confined(root, row["raw_root"]), row["relative_path"])
     if file_hash(path) != row["sha256"]:
         raise ValueError("audited source changed")
     return decode(path)[0]

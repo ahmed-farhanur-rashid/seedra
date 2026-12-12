@@ -1,0 +1,11 @@
+criteria:
+  max_catastrophic_rate: 0.05
+  min_recall: 0.95
+  min_boundary_f1: 0.80
+  max_contaminated_images: 0
+  min_background_rate: 0.90
+candidates:
+  - {name: small_fallback, model: small, prompt: localization, fallback: validated_proposal}
+  - {name: large_grid, model: large, prompt: point_grid}
+  - {name: large_hybrid, model: large, prompt: localization}
+  - {name: large_conservative, model: large, prompt: localization, fallback: validated_proposal, agreement: 0.5, min_proposal_recall: 0.85}

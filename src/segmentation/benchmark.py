@@ -2,6 +2,7 @@
 
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 import cv2
@@ -12,6 +13,7 @@ from ..data.evidence import padded, srgb
 from ..data.manifest import bundle
 from ..data.native import make_views
 from ..schema import canonical, file_hash, fingerprint, publish_json
+from . import candidates
 from .cohort import GRID, KNOWN, cohort, comparison_image, oriented
 from .methods import METHODS, SamPredictor, background_region, predict
 
@@ -205,6 +207,8 @@ def scores(pred, ref, bg):
         "iou": iou,
         "dice": 2 * intersection / int(pred.sum() + ref.sum()),
         "recall": recall,
+        "precision": intersection / int(pred.sum()) if pred.any() else 0.0,
+        "contained": intersection == int(ref.sum()),
         "background_in_foreground": (int(pred.sum()) - intersection) / int(pred.sum())
         if pred.any()
         else None,
@@ -226,6 +230,9 @@ def evaluate(root, role):
     version = recipe()
     dest = base / "predictions" / version
     refroot = base / "references"
+    plan = candidates.plan(root)
+    extras = {v.name: v for v in plan.candidates}
+    names = [*METHODS, *extras]
     lock = base / "selection.json"
     if role == "verify":
         if not lock.is_file():
@@ -233,8 +240,15 @@ def evaluate(root, role):
                 "complete tuning reference review and lock the method before verification"
             )
         frozen = json.loads(lock.read_text())
+        if frozen.get("plan") != plan.model_dump() or frozen.get(
+            "candidate_implementation"
+        ) != file_hash(Path(candidates.__file__)):
+            raise ValueError("parameters or acceptance criteria changed after tuning lock")
         if frozen["recipe"] != version or frozen["cohort"] != index["fingerprint"]:
             raise ValueError("tuning selection does not match verification recipe")
+        tuned = evaluate(root, "tune")
+        if fingerprint(tuned) != frozen["tune_sha256"] or tuned["ranking"][0] != frozen["method"]:
+            raise ValueError("tuning evidence or winner changed after selection")
     cases = [c for c in index["cases"] if c["role"] == role]
     per_case = []
     refs = {}
@@ -246,15 +260,30 @@ def evaluate(root, role):
             raise ValueError("prediction does not belong to the reviewed cohort")
         ref, digest = reference(refroot / sid, c, index["fingerprint"], meta["size"])
         refs[sid] = digest
-        for m in METHODS:
-            s = scores(read_mask(mp / (m + ".png")), ref, read_mask(mp / (m + "-bg.png")))
-            per_case.append(dict(id=sid, joint=c["joint"], method=m, **s))
+        for m in names:
+            fg, bg = mp / (m + ".png"), mp / (m + "-bg.png")
+            if m in extras:
+                target, info = candidates.checked(base, version, extras[m], c, index["fingerprint"])
+                route = info["route"]
+                fg, bg = target / "mask.png", target / "bg.png"
+            else:
+                route = meta["methods"][m].get("reason") or m
+            s = scores(read_mask(fg), ref, read_mask(bg))
+            per_case.append(dict(id=sid, joint=c["joint"], method=m, route=route, **s))
     summary = {}
-    for m in METHODS:
+    for m in names:
         rows = [r for r in per_case if r["method"] == m]
         values = {
             k: float(np.mean([r[k] for r in rows]))
-            for k in ("iou", "dice", "recall", "boundary_f1", "bg_coverage")
+            for k in (
+                "iou",
+                "dice",
+                "precision",
+                "recall",
+                "boundary_f1",
+                "contained",
+                "bg_coverage",
+            )
         }
         sums = {
             k: sum(r[k] for r in rows)
@@ -271,6 +300,24 @@ def evaluate(root, role):
             **values,
             **sums,
             n=len(rows),
+            routes=dict(Counter(r["route"] for r in rows)),
+            catastrophic_rate=sums["catastrophic"] / len(rows),
+            per_class={
+                str(k): {
+                    metric: float(np.mean([v[metric] for v in rows if v["joint"] == k]))
+                    for metric in (
+                        "iou",
+                        "dice",
+                        "precision",
+                        "recall",
+                        "boundary_f1",
+                        "catastrophic",
+                        "contained",
+                        "bg_contaminated",
+                    )
+                }
+                for k in sorted({v["joint"] for v in rows})
+            },
             background_in_foreground=float(
                 np.mean([r["background_in_foreground"] for r in rows if not r["fallback"]])
             )
@@ -292,6 +339,9 @@ def evaluate(root, role):
         "references": refs,
         "summary": summary,
         "cases": per_case,
+        "plan": plan.model_dump(),
+        "candidate_implementation": file_hash(Path(candidates.__file__)),
+        "ranking": sorted(summary, key=lambda m: rank(summary[m], m)),
     }
     if role == "verify":
         recommendation = frozen["method"]
@@ -300,37 +350,43 @@ def evaluate(root, role):
         # Explicit engineering criteria set prior to verification. All fallbacks
         # count as catastrophic here even though classification retains them.
         report["verified"] = (
-            result["catastrophic"] / len(cases) <= 0.05
-            and result["recall"] >= 0.95
-            and result["boundary_f1"] >= 0.80
-            and result["images_with_contamination"] == 0
-            and result["images_with_bg"] / len(cases) >= 0.9
+            result["catastrophic"] / len(cases) <= plan.criteria.max_catastrophic_rate
+            and result["recall"] >= plan.criteria.min_recall
+            and result["boundary_f1"] >= plan.criteria.min_boundary_f1
+            and result["images_with_contamination"] <= plan.criteria.max_contaminated_images
+            and result["images_with_bg"] / len(cases) >= plan.criteria.min_background_rate
         )
     out = base / "scores" / (role + "-" + fingerprint(report)[:16] + ".json")
     out.parent.mkdir(exist_ok=True)
     publish_json(out, report)
+    if role == "verify":
+        publish_json(
+            base / "verification-lock.json",
+            {"report_sha256": fingerprint(report), "selection_sha256": fingerprint(frozen)},
+        )
     return report
+
+
+def rank(s, m):
+    return (
+        s["catastrophic"],
+        s["images_with_contamination"],
+        -s["images_with_bg"],
+        -s["recall"],
+        -s["boundary_f1"],
+        -s["iou"],
+        m,
+    )
 
 
 def select(root):
     report = evaluate(root, "tune")
     _pool, index, base = cohort(root)
-    summary = report["summary"]
-
-    def rank(m):
-        s = summary[m]
-        return (
-            s["catastrophic"],
-            s["images_with_contamination"],
-            -s["images_with_bg"],
-            -s["recall"],
-            -s["boundary_f1"],
-            -s["iou"],
-            m,
-        )
 
     record = {
-        "method": min(METHODS, key=rank),
+        "method": report["ranking"][0],
+        "plan": report["plan"],
+        "candidate_implementation": report["candidate_implementation"],
         "recipe": report["recipe"],
         "cohort": index["fingerprint"],
         "tune_sha256": fingerprint(report),
@@ -422,7 +478,7 @@ def failure_report(root, role):
     if not dest.exists():
         with bundle(dest) as stage:
             examples = []
-            for method in METHODS:
+            for method in report["summary"]:
                 rows = [r for r in report["cases"] if r["method"] == method]
                 for metric in ("iou", "recall", "boundary_f1", "contaminated_tiles", "highest_iou"):
                     row = min(
@@ -440,6 +496,13 @@ def failure_report(root, role):
                     )
                     sid = row["id"]
                     mp = base / "predictions" / report["recipe"] / sid
+                    fg, bg = mp / (method + ".png"), mp / (method + "-bg.png")
+                    if method not in METHODS:
+                        cfg = next(v for v in candidates.plan(root).candidates if v.name == method)
+                        d, _ = candidates.checked(
+                            base, report["recipe"], cfg, cases[sid], index["fingerprint"]
+                        )
+                        fg, bg = d / "mask.png", d / "bg.png"
                     image = comparison_image(oriented(root, pool[sid]))
                     ref, _ = reference(
                         base / "references" / sid, cases[sid], index["fingerprint"], image.size
@@ -448,8 +511,8 @@ def failure_report(root, role):
                         image,
                         [
                             ("Human reference", ref),
-                            (method, read_mask(mp / (method + ".png"))),
-                            ("Conservative background", read_mask(mp / (method + "-bg.png"))),
+                            (method, read_mask(fg)),
+                            ("Conservative background", read_mask(bg)),
                         ],
                     )
                     name = method + "-" + metric + ".jpg"

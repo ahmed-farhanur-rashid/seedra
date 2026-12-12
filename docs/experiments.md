@@ -1,6 +1,6 @@
 # Development experiments
 
-The current approval proposal contains 38 operator-launched runs. [Run-by-run matrix](experiment_matrix.md) · [Commands and prerequisites](preprocessing.md)
+The 38-run proposal is the reference. The additional 23-row menu includes overlapping controls. Both require operator approval. [Run-by-run matrix](experiment_matrix.md) · [Commands and prerequisites](research_runbook.md)
 
 The fixed development run order, measured controls and stop decision are recorded in the [phase-two experimental handover](phase_two.md). All twelve neural positions are unstarted. A new isolation decision is needed before a matched neural screen can answer the intended question.
 

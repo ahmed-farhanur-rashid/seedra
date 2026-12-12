@@ -2,15 +2,15 @@ import pytest
 from PIL import Image
 
 from src.data.images import decode, representation
-from src.data.manifest import audit, inventory, migration, near_pairs, read_manifest
+from src.data.manifest import audit, inventory, near_pairs, read_manifest
 from src.schema import file_hash
 
 
 def test_integrity(project):
     root, c = project
-    raw = root / "data"
+    raw = root / "data/raw"
     folder = raw / "licensed/kumra/good"
-    listed = raw / "dataset.csv"
+    listed = root / "data/dataset.csv"
     original = file_hash(listed)
     (folder / "0.png").write_bytes(b"")
     (folder / "1.png").unlink()
@@ -18,7 +18,6 @@ def test_integrity(project):
     (folder / "3.png").write_bytes((folder / "4.png").read_bytes())
     Image.new("RGB", (5, 10)).save(folder / "extra.dng", "JPEG", exif=Image.Exif())
     assert decode(folder / "extra.dng")[1] == "JPEG"
-    assert migration(root, c)["files"] == 40
     audit(root, c)
     rows, meta = read_manifest(root, c)
     assert meta["missing"] and meta["extra"] and file_hash(listed) == original
@@ -54,7 +53,7 @@ def test_views(project):
 @pytest.mark.parametrize("bad", ["../escape", "/outside", "case", "symlink"])
 def test_paths(project, bad):
     root, c = project
-    path = root / "data/licensed/kumra/good/0.png"
+    path = root / "data/raw/licensed/kumra/good/0.png"
     if bad == "case":
         path.with_suffix(".PNG").write_bytes(path.read_bytes())
     elif bad == "symlink":
@@ -89,7 +88,7 @@ def test_pixel_conflicts_and_stable_ids(project):
 
 def test_unlisted_top_level_and_split_export(project):
     root, cfg = project
-    img = root / "data" / "unknown.bmp"
+    img = root / "data/raw" / "unknown.bmp"
     Image.new("RGB", (10, 15)).save(img)
     assert inventory(root, cfg)["extra"] == ["unknown.bmp"]
     audit(root, cfg)

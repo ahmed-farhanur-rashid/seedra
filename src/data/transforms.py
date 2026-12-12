@@ -31,7 +31,12 @@ def tensors(image, regions, record, cfg, train=False):
 
     def project(plane, rgb=False):
         fill = (NEUTRAL,) * 3 if rgb else 0
-        out = plane.resize(dims, Image.Resampling.LANCZOS if rgb else Image.Resampling.BOX)
+        out = plane.resize(
+            dims,
+            Image.Resampling[ENCODERS[cfg.model.name].interpolation.upper()]
+            if rgb
+            else Image.Resampling.BOX,
+        )
         if horizontal:
             out = ImageOps.mirror(out)
         if vertical:

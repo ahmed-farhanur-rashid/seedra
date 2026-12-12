@@ -5,6 +5,7 @@ from sklearn.metrics import (
     accuracy_score,
     average_precision_score,
     confusion_matrix,
+    matthews_corrcoef,
     precision_recall_fscore_support,
     roc_auc_score,
 )
@@ -18,6 +19,12 @@ def classification(y, pred, n):
     present = s > 0
     return {
         "accuracy": float(accuracy_score(y, pred)),
+        "mcc": float(matthews_corrcoef(y, pred)) if len({*y, *pred}) > 1 else 0.0,
+        "macro_precision": float(p.mean()),
+        "macro_recall": float(r.mean()),
+        "weighted_precision": float(np.average(p, weights=s)),
+        "weighted_recall": float(np.average(r, weights=s)),
+        "weighted_f1": float(np.average(f, weights=s)),
         "macro_f1_all": float(f.mean()),
         "macro_f1_present": float(f[present].mean()),
         "balanced_accuracy": float(r[present].mean()),
@@ -61,7 +68,15 @@ def calibration(y, p):
             bins.append(
                 {"bin": k, "count": int(selected.sum()), "accuracy": acc, "confidence": avg}
             )
+    # Include tied confidences together so coverage and area do not depend on row order.
+    order = np.argsort(-conf, kind="stable")
+    ends = np.r_[np.flatnonzero(np.diff(conf[order]) != 0), len(y) - 1]
+    cov = (ends + 1) / len(y)
+    risks = np.cumsum(~correct[order])[ends] / (ends + 1)
     return {
+        "mean_predictive_entropy": float(-(p * np.log(p.clip(1e-15, 1))).sum(1).mean()),
+        "risk_coverage": [[float(c), float(r)] for c, r in zip(cov, risks)],
+        "aurc": float(np.dot(np.diff(np.r_[0, cov]), risks)),
         "nll": float(-np.log(p[np.arange(len(y)), y].clip(1e-15, 1)).mean()),
         "brier": float(((np.eye(p.shape[1])[y] - p) ** 2).sum(1).mean()),
         "ece": float(ece),
@@ -85,6 +100,16 @@ def summarize(records, cfg):
     p = [r["prediction"] for r in records]
     joint = classification(y, p, 2 ** len(attrs))
     joint["calibration"] = calibration(y, [r["probability"] for r in records])
+    probabilities = np.array([r["probability"] for r in records])
+    curves = [
+        binary([int(v == i) for v in y], [int(v == i) for v in p], probabilities[:, i])
+        for i in range(2 ** len(attrs))
+    ]
+    for metric in ("auroc", "auprc"):
+        values = [c[metric] for c in curves if c[metric] is not None]
+        joint[metric + "_macro_present"] = float(np.mean(values)) if values else None
+        for row, one in zip(joint["per_class"], curves):
+            row[metric] = one[metric]
     tasks = {}
     for i, a in enumerate(attrs):
         shift = len(attrs) - 1 - i
@@ -99,6 +124,7 @@ def summarize(records, cfg):
         }
         if cfg.model.mode != "joint":
             heads = [r["heads"][a] for r in records]
+            task["head_calibration"] = calibration(truth, heads)
             task["auxiliary" if cfg.model.mode == "joint_aux" else "binary_head"] = binary(
                 truth, [int(np.argmax(v)) for v in heads], [v[1] for v in heads]
             )
@@ -106,7 +132,7 @@ def summarize(records, cfg):
     return {"joint": joint, "attributes": tasks}
 
 
-def paired_interval(left, right, groups, n, seed):
+def group_interval(left, right, groups, n, seed):
     """Paired percentile interval, resampling whole fixed near-pair components."""
     groupids = {}
     tables = []
@@ -114,9 +140,9 @@ def paired_interval(left, right, groups, n, seed):
         group = groups.get(i, i)
         if group not in groupids:
             groupids[group] = len(tables)
-            tables.append(np.zeros((2, n, n), int))
+            tables.append(np.zeros((2 if right is not None else 1, n, n), int))
         cells = tables[groupids[group]]
-        for k, p in enumerate((row, right[i])):
+        for k, p in enumerate((row, right[i]) if right is not None else (row,)):
             cells[k, row["truth"], p["prediction"]] += 1
     tables = np.array(tables)
 
@@ -125,6 +151,8 @@ def paired_interval(left, right, groups, n, seed):
         accuracy = tp.sum(-1) / cm.sum((-1, -2))
         denominator = cm.sum(-1) + cm.sum(-2)
         f1 = (2 * tp / np.maximum(denominator, 1)).mean(-1)
+        if right is None:
+            return np.array([accuracy[0], f1[0]])
         return np.stack((accuracy[..., 1] - accuracy[..., 0], f1[..., 1] - f1[..., 0]), axis=-1)
 
     rng = np.random.default_rng(seed)
@@ -132,10 +160,14 @@ def paired_interval(left, right, groups, n, seed):
     draws = [delta(tables[rng.integers(len(tables), size=len(tables))].sum(0)) for _ in range(1000)]
     ci = np.quantile(draws, [0.025, 0.975], axis=0).T
     return {
-        "accuracy_delta": float(obs[0]),
-        "macro_f1_delta": float(obs[1]),
+        ("accuracy" if right is None else "accuracy_delta"): float(obs[0]),
+        ("macro_f1" if right is None else "macro_f1_delta"): float(obs[1]),
         "accuracy_ci95": ci[0].tolist(),
         "macro_f1_ci95": ci[1].tolist(),
         "resampling_groups": len(tables),
         "replicates": 1000,
     }
+
+
+def paired_interval(left, right, groups, n, seed):
+    return group_interval(left, right, groups, n, seed)

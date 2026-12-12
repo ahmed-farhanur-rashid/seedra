@@ -1,6 +1,6 @@
 # Phase-two implementation and experimental handover
 
-Historical record. The native preprocessing runbook supersedes the master-cache and pilot commands below. [Current manual workflow](preprocessing.md)
+Historical record. The native preprocessing runbook supersedes the master-cache and pilot commands below. [Current manual workflow](research_runbook.md)
 
 11 December 2026 · `rebuild/phase-one` · starting revision `f09a87418855d5508baa185944b67c17bcd0aa70`
 

@@ -21,6 +21,9 @@ def parser():
     for name in (
         "prepare",
         "fetch-sam",
+        "fetch-large",
+        "candidates",
+        "optimize",
         "preview",
         "predict",
         "annotate",
@@ -32,11 +35,11 @@ def parser():
         item = segment.add_parser(name)
         item.add_argument("--root", required=True, type=Path)
         item.add_argument("--dry-run", action="store_true")
-        if name == "predict":
+        if name in ("predict", "candidates"):
             item.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
         if name == "annotate":
             item.add_argument("--port", type=int, default=8765)
-        if name in ("score", "failures"):
+        if name in ("score", "failures", "candidates"):
             item.add_argument("--role", choices=("tune", "verify"), required=True)
     offline = cmds.add_parser("offline", help="Native PNG cache").add_subparsers(
         dest="operation", required=True
@@ -53,6 +56,28 @@ def parser():
                 type=int,
                 help="Prepare a training-only storage sample without publishing a dataset index",
             )
+    cur = cmds.add_parser("curves")
+    cur.add_argument("--root", type=Path, required=True)
+    cur.add_argument("--run-id", required=True)
+    intent = cmds.add_parser("final-checkpoint")
+    intent.add_argument("--root", type=Path, required=True)
+    intent.add_argument("--run-id", required=True)
+    intent.add_argument("--checkpoint", choices=("best", "last"), default="best")
+    intent.add_argument("--authorize-test", action="store_true")
+    post = cmds.add_parser("postprocess")
+    post.add_argument("--root", type=Path, required=True)
+    post.add_argument("--spec", required=True)
+    post.add_argument("--run-id", action="append", default=[])
+    mode = post.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true")
+    mode.add_argument("--execute-approved-spec", action="store_true")
+    post.add_argument("--authorize-test", action="store_true")
+    prof = cmds.add_parser("profile")
+    options(prof)
+    cal = cmds.add_parser("calibrate")
+    cal.add_argument("--root", type=Path, required=True)
+    cal.add_argument("--validation", required=True)
+    cal.add_argument("--apply-to")
     status = cmds.add_parser("status")
     status.add_argument("--root", required=True, type=Path)
     opts = cmds.add_parser("config", help="Validate and print the resolved configuration")
@@ -73,6 +98,13 @@ def parser():
             op.add_argument(
                 "--exact-bytes", action="store_true", help="Hash size collisions during dry run"
             )
+    op = cmds.add_parser("tune")
+    options(op)
+    op.add_argument("--spec", required=True)
+    op.add_argument("--allow-weights", action="store_true")
+    mode = op.add_mutually_exclusive_group()
+    mode.add_argument("--execute-approved-spec", action="store_true")
+    mode.add_argument("--dry-run", action="store_true")
     op = cmds.add_parser("train")
     options(op)
     op.add_argument("--dry-run", action="store_true")
@@ -88,6 +120,9 @@ def parser():
     op.add_argument("--root", type=Path, required=True)
     op.add_argument("--spec", required=True)
     op.add_argument("--allow-weights", action="store_true")
+    op.add_argument("--set", action="append", default=[], metavar="PATH=VALUE")
+    op.add_argument("--label", action="append", default=[])
+    op.add_argument("--exclude-completed", action="store_true")
     op.add_argument("--stage", help="Only run the named suite stage")
     mode = op.add_mutually_exclusive_group()
     mode.add_argument("--execute-approved-spec", action="store_true")
@@ -131,6 +166,22 @@ def parser():
 
 def dispatch(a):
     root = a.root.resolve(strict=True)
+    if a.command == "postprocess":
+        from .evaluation.suite import schedule
+
+        return schedule(root, a.spec, a.run_id, a.execute_approved_spec, a.authorize_test)
+    if a.command == "final-checkpoint":
+        from .data.holdout import allow_checkpoint
+
+        return allow_checkpoint(root, a.run_id, a.checkpoint, a.authorize_test)
+    if a.command == "curves":
+        from .evaluation.curves import curves
+
+        return curves(root, a.run_id)
+    if a.command == "calibrate":
+        from .evaluation.temperature import calibration_job
+
+        return calibration_job(root, a.validation, a.apply_to)
     if a.command == "resume":
         from .training import runs
         from .training.engine import train
@@ -152,8 +203,16 @@ def dispatch(a):
     if a.command == "segment":
         from .segmentation.cohort import cohort, fetch_sam
 
+        if a.operation == "candidates":
+            from .segmentation.candidates import generate
+
+            return generate(root, a.role, a.device, a.dry_run)
         if a.dry_run:
             return {"operation": a.operation, "tuning": 80, "verification": 120, "writes": False}
+        if a.operation == "fetch-large":
+            from .segmentation.candidates import fetch_large
+
+            return fetch_large(root)
         if a.operation == "fetch-sam":
             return fetch_sam(root)
         if a.operation == "annotate":
@@ -181,6 +240,9 @@ def dispatch(a):
             return run(root, a.device)
         if a.operation == "preview":
             return preview(root)
+        if a.operation == "optimize":
+            score = evaluate(root, "tune")
+            return {k: score[k] for k in ("plan", "ranking", "summary")}
         if a.operation == "score":
             return {
                 k: v for k, v in evaluate(root, a.role).items() if k not in ("cases", "references")
@@ -217,8 +279,25 @@ def dispatch(a):
     if a.command == "matrix":
         from .training.matrix import matrix
 
-        return matrix(root, a.spec, a.execute_approved_spec, a.allow_weights, a.stage)
+        return matrix(
+            root,
+            a.spec,
+            a.execute_approved_spec,
+            a.allow_weights,
+            a.stage,
+            a.label,
+            a.exclude_completed,
+            a.set,
+        )
     cfg = load(root, a.model_preset, a.config, a.set)
+    if a.command == "profile":
+        from .models.profile import synthetic_profile
+
+        return synthetic_profile(cfg)
+    if a.command == "tune":
+        from .training.search import study
+
+        return study(root, cfg, a.spec, not a.execute_approved_spec, a.allow_weights)
     if a.command == "offline":
         from .data.offline import freeze, process
 
@@ -266,7 +345,7 @@ def dispatch(a):
 
             return make_split(root, cfg, a.dry_run)
         if a.operation == "migration":
-            return manifest.migration(root, cfg)
+            return manifest.migration(root, cfg, a.dry_run)
         if a.operation == "audit":
             if a.dry_run:
                 return dict(
@@ -285,7 +364,7 @@ def dispatch(a):
             from .data.holdout import SOURCE
             from .schema import file_hash
 
-            if file_hash(root / cfg.data.raw / "dataset.csv") == SOURCE:
+            if file_hash(confined(root, cfg.data.catalog)) == SOURCE:
                 raise ValueError("use development-only diagnostic sheets for primary data")
             return manifest.contact_sheet(root, cfg, target)
     values = cfg.model_dump()

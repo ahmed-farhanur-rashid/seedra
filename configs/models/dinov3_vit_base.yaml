@@ -1,0 +1,8 @@
+data:
+  size: 384
+model:
+  mode: multi_task
+  name: dinov3_vit_base
+  pretrained: true
+  weights_revision: c6a5fb7d12bbd3cf3b0079253141c3332aaed7da
+  weights_sha256: 1f9ed8a2378d65e24bb710ba522ac9fa7be4e036d7aefb4384ce022833926332

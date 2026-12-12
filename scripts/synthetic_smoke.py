@@ -27,7 +27,7 @@ def main():
     for label_id, (lic, crop, quality) in enumerate(vocabulary()["joint"]):
         for index in range(5):
             rel = f"{lic}/{crop}/{quality}/{index}.png"
-            path = root / "data" / rel
+            path = root / "data/raw" / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             img = Image.new("RGB", (48, 32), (28, 28, 28))
             draw = ImageDraw.Draw(img)

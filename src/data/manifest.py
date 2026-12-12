@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import json
+import multiprocessing
 import os
 import shutil
 import sys
@@ -17,7 +18,16 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from ..schema import ATTRS, VOCAB, canonical, confined, file_hash, joint_id, vocabulary
+from ..schema import (
+    ATTRS,
+    VOCAB,
+    canonical,
+    confined,
+    file_hash,
+    joint_id,
+    publish_json,
+    vocabulary,
+)
 from .images import decode, letterbox, phash
 
 META = ("wave", "capture_id", "lot_id", "specimen_id")
@@ -52,7 +62,7 @@ def write_csv(path, rows, columns=None):
 
 def source(root, cfg):
     raw = confined(root, cfg.data.raw)
-    csvpath = confined(raw, "dataset.csv")
+    csvpath = confined(root, cfg.data.catalog)
     with csvpath.open(newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
         required = {"relative_path", "license_type", "crop_type", "quality"}
@@ -74,7 +84,7 @@ def source(root, cfg):
         parent = Path(directory)
         if parent == raw:
             dirs[:] = [d for d in dirs if d not in derived]
-            names = [n for n in names if n != "dataset.csv"]
+            names = [n for n in names if raw / n != csvpath]
         for subdir in dirs:
             confined(raw, (parent / subdir).relative_to(raw).as_posix())
         for name in names:
@@ -137,15 +147,15 @@ def inventory(root, cfg, exact=False):
     }
 
 
-def verify_existing(root, cfg, workers=1):
+def verify_existing(root, cfg, workers=1, *, relocating=False):
     """Check the frozen inventory and source bytes without decoding images."""
     raw, listed, actual = source(root, cfg)
-    rows, meta = read_manifest(root, cfg)
+    rows, meta = read_manifest(root, cfg, relocating=relocating)
     if (
         set(listed) - actual != set(meta["missing"])
         or actual - set(listed) != set(meta["extra"])
         or actual | set(listed) != {r["relative_path"] for r in rows}
-        or file_hash(raw / "dataset.csv") != meta["source_sha256"]
+        or file_hash(confined(root, cfg.data.catalog)) != meta["source_sha256"]
     ):
         raise ValueError("audited inventory differs from the source collection")
     if not 1 <= workers <= 16:
@@ -169,24 +179,24 @@ def verify_existing(root, cfg, workers=1):
     }
 
 
-def migration(root, cfg):
-    info = inventory(root, cfg)
-    if cfg.data.raw == "data/raw":
-        raise ValueError("already configured for data/raw")
-    pairs = []
-    for name in (*VOCAB["license_status"], "dataset.csv"):
-        src, dst = confined(root, f"data/{name}"), confined(root, f"data/raw/{name}")
-        if not src.exists():
-            raise FileNotFoundError(src)
-        if dst.exists():
-            raise FileExistsError(dst)
-        pairs.append([str(src), str(dst)])
-    return dict(
-        info,
-        rename_map=pairs,
-        available_bytes=shutil.disk_usage(root).free,
-        strategy="preview only; same-filesystem rename",
-    )
+def location(root, cfg, meta):
+    return {
+        "original_raw": meta["raw"],
+        "raw": cfg.data.raw,
+        "catalog": cfg.data.catalog,
+        "source_sha256": meta["source_sha256"],
+        "manifest_sha256": meta["sha256"],
+        "original_metadata_sha256": file_hash(manifest_dir(root, cfg) / "metadata.json"),
+    }
+
+
+def migration(root, cfg, dry=False):
+    rows, meta = read_manifest(root, cfg, relocating=True)
+    receipt = location(root, cfg, meta)
+    if not dry:
+        verify_existing(root, cfg, workers=4, relocating=True)
+        publish_json(manifest_dir(root, cfg) / "location.json", receipt)
+    return dict(receipt, rows=len(rows), dry_run=dry)
 
 
 def inspect_row(raw, rel, record, exists):
@@ -298,12 +308,14 @@ def audit(root, cfg, workers=0):
     with bundle(target) as dest:
         if not listed:
             raise ValueError("empty source CSV")
-        shutil.copyfile(raw / "dataset.csv", dest / "source.csv")
+        shutil.copyfile(confined(root, cfg.data.catalog), dest / "source.csv")
         paths = sorted(actual | set(listed))
         if workers:
             if workers not in range(1, 17):
                 raise ValueError("audit workers must be between zero and sixteen")
-            with ProcessPoolExecutor(workers) as pool:
+            with ProcessPoolExecutor(
+                workers, mp_context=multiprocessing.get_context("spawn")
+            ) as pool:
                 rows = list(
                     pool.map(
                         inspect_row,
@@ -342,19 +354,25 @@ def audit(root, cfg, workers=0):
     return {"manifest": str(target), "sha256": metadata["sha256"], "counts": metadata["counts"]}
 
 
-def read_manifest(root, cfg):
+def read_manifest(root, cfg, *, relocating=False):
     base = manifest_dir(root, cfg)
     meta = json.loads(confined(base, "metadata.json").read_text())
     path = confined(base, "manifest.csv")
     if (
         meta["schema"] != 1
         or meta["version"] != cfg.data.version
-        or meta["raw"] != cfg.data.raw
         or meta["labels"] != vocabulary()
+        or file_hash(confined(root, cfg.data.catalog)) != meta["source_sha256"]
         or file_hash(confined(base, "source.csv")) != meta["source_sha256"]
         or file_hash(path) != meta["sha256"]
     ):
         raise ValueError("manifest identity mismatch")
+    if meta["raw"] != cfg.data.raw and not relocating:
+        receipt = base / "location.json"
+        if not receipt.is_file() or json.loads(receipt.read_text()) != location(root, cfg, meta):
+            raise ValueError(
+                "raw root changed: run hsn data migration --root . to verify source bytes"
+            )
     with path.open(newline="") as f:
         rows = list(csv.DictReader(f))
     for r in rows:

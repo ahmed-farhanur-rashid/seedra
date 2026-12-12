@@ -210,3 +210,30 @@ def train_subset(rows, fraction, seed):
         rng.shuffle(group)
         subset.extend(group[: max(1, round(len(group) * fraction))])
     return subset
+
+
+def validation_roles(root, cfg, mapping):
+    """Assign whole validation components to selection, temperature fitting and assessment."""
+    ids = [sid for sid, part in mapping.items() if part == "val"]
+    fraction = cfg.training.calibration_fraction
+    if not fraction:
+        return dict.fromkeys(ids, "selection")
+    groups = json.loads((split_dir(root, cfg) / "split.json").read_text()).get("groups")
+    if cfg.split.kind == "frozen" and not groups:
+        raise ValueError("frozen calibration requires the recorded near-duplicate groups")
+    if not groups:
+        rows, _ = read_manifest(root, cfg)
+        groups = {
+            r["sample_id"]: min(v["sample_id"] for v in group)
+            for group in components([r for r in rows if r["eligible"]])
+            for r in group
+        }
+    roles = {}
+    for sid in ids:
+        u = int(fingerprint(["calibration-v1", cfg.split.seed, groups[sid]])[:16], 16) / 2**64
+        roles[sid] = (
+            "calibration" if u < fraction else "assessment" if u < 2 * fraction else "selection"
+        )
+    if set(roles.values()) != {"selection", "calibration", "assessment"}:
+        raise ValueError("too few independent validation groups for the configured allocation")
+    return roles

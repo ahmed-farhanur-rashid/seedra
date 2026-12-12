@@ -18,7 +18,7 @@ from filelock import FileLock
 from PIL import Image, PngImagePlugin
 
 from ..schema import confined, file_hash, fingerprint, publish, publish_json
-from ..segmentation import benchmark
+from ..segmentation import benchmark, candidates
 from ..segmentation.cohort import BASE, comparison_image
 from ..segmentation.methods import SamPredictor, background_region, predict
 from . import native
@@ -51,6 +51,7 @@ def implementation():
         {
             "native": file_hash(Path(native.__file__)),
             "writer": file_hash(Path(__file__)),
+            "candidate_code": file_hash(Path(candidates.__file__)),
             "evidence": file_hash(Path(evidence.__file__)),
             "runtime": {
                 k: version(k) for k in ("numpy", "opencv-python-headless", "pillow", "pillow-heif")
@@ -72,6 +73,20 @@ def freeze(root, cfg, dry=False, device="cpu"):
         raise ValueError(
             "preprocessing cannot freeze: method failed the independent verification screen"
         )
+    variant = next(
+        (v for v in candidates.plan(root).candidates if v.name == selection["method"]), None
+    )
+    if variant:
+        _pool, index, base = benchmark.cohort(root)
+        devices = {
+            candidates.checked(base, selection["recipe"], variant, c, index["fingerprint"])[1][
+                "device"
+            ]
+            for c in index["cases"]
+            if c["role"] == "verify"
+        }
+        if devices != {device}:
+            raise ValueError("freeze must use the verified candidate device")
     if selection["method"] in ("sam21", "hybrid"):
         # Historical benchmark receipts predate the device field. Only the documented
         # December GPU cohort is eligible for that provenance inference.
@@ -96,7 +111,11 @@ def freeze(root, cfg, dry=False, device="cpu"):
         "manifest": manifest,
         "split": split,
         "method": selection["method"],
-        "inference_device": device if selection["method"] in ("sam21", "hybrid") else "cpu",
+        "selection_identity": fingerprint(selection),
+        "candidate": variant.model_dump() if variant else None,
+        "inference_device": device
+        if variant or selection["method"] in ("sam21", "hybrid")
+        else "cpu",
         "recipe": selection["recipe"],
         "cohort": selection["cohort"],
         "tune": selection["tune_sha256"],
@@ -122,13 +141,14 @@ def protocol_for(root, cfg, manifest, split):
         raise ValueError("frozen preprocessing identity mismatch")
     evidence = confined(root, BASE)
     selection = json.loads((evidence / "selection.json").read_text())
-    if selection != {
-        "method": p["method"],
-        "recipe": p["recipe"],
-        "cohort": p["cohort"],
-        "tune_sha256": p["tune"],
-    }:
+    if fingerprint(selection) != p["selection_identity"] or selection["method"] != p["method"]:
         raise ValueError("production protocol differs from the tuning selection")
+    approved = next(
+        (c for c in selection.get("plan", {}).get("candidates", []) if c["name"] == p["method"]),
+        None,
+    )
+    if p["candidate"] != approved:
+        raise ValueError("production candidate parameters differ from the tuning selection")
     report = evidence / "scores" / ("verify-" + p["verification"][:16] + ".json")
     verified = json.loads(report.read_text())
     if (
@@ -248,10 +268,10 @@ def process(root, cfg, operation, workers=1, device="cpu", dry=False, sample_per
         rng = random.Random(cfg.split.seed)
         rows = []
         for label in sorted(strata):
-            candidates = sorted(strata[label], key=lambda r: r["sample_id"])
-            if len(candidates) < sample_per_class:
+            stratum = sorted(strata[label], key=lambda r: r["sample_id"])
+            if len(stratum) < sample_per_class:
                 raise ValueError("storage sample exceeds training class size")
-            rows.extend(rng.sample(candidates, sample_per_class))
+            rows.extend(rng.sample(stratum, sample_per_class))
     if dry:
         return dict(
             estimate(rows),
@@ -268,16 +288,17 @@ def process(root, cfg, operation, workers=1, device="cpu", dry=False, sample_per
     net = None
     inference_lock = Lock()
     cv2.setNumThreads(1)
-    if operation == "build" and p["method"] in ("sam21", "hybrid"):
+    variant = candidates.Candidate.model_validate(p["candidate"]) if p["candidate"] else None
+    if operation == "build" and (variant or p["method"] in ("sam21", "hybrid")):
         if device != p["inference_device"]:
             raise ValueError("SAM device differs from the frozen preprocessing protocol")
-        net = SamPredictor(root, device)
+        net = candidates.model_for(root, device, variant) if variant else SamPredictor(root, device)
 
     def handle(row):
         sid = row["sample_id"]
         meta = records / (sid + ".json")
         part = m[sid]
-        path = confined(root / cfg.data.raw, row["relative_path"])
+        path = confined(confined(root, cfg.data.raw), row["relative_path"])
         if file_hash(path) != row["sha256"]:
             raise ValueError(f"raw identity mismatch: {sid}")
         if operation == "build" and not meta.exists():
@@ -285,7 +306,31 @@ def process(root, cfg, operation, workers=1, device="cpu", dry=False, sample_per
             view = comparison_image(raw)
             cached = confined(root, BASE) / "predictions" / p["recipe"] / sid
             method = p["method"]
-            if part != "test" and cached.exists():
+            route = None
+            if (
+                variant
+                and part != "test"
+                and candidates.directory(confined(root, BASE), p["recipe"], variant, sid).is_dir()
+            ):
+                target, info = candidates.checked(
+                    confined(root, BASE),
+                    p["recipe"],
+                    variant,
+                    {"id": sid, "raw_sha256": row["sha256"]},
+                    p["cohort"],
+                )
+                if info["device"] != device:
+                    raise ValueError("cached candidate device differs")
+                mask = benchmark.read_mask(target / "mask.png") if info["pixels"] else None
+                bg = benchmark.read_mask(target / "bg.png")
+                route = info["route"]
+                reason = route if mask is None else ""
+            elif variant:
+                with inference_lock:
+                    mask, route = candidates.calculate(raw, view, variant, net)
+                reason = route if mask is None else ""
+                bg = background_region(np.asarray(view), mask)
+            elif part != "test" and cached.exists():
                 info = benchmark.checked_prediction(cached, row["sha256"])
                 if (
                     info["id"] != sid
@@ -326,6 +371,7 @@ def process(root, cfg, operation, workers=1, device="cpu", dry=False, sample_per
                     partition=part,
                     protocol=protocol_sha,
                     color_profile=profile,
+                    method_route=route or reason or method,
                     files=files,
                 ),
             )
