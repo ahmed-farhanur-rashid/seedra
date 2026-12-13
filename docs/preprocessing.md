@@ -2,7 +2,7 @@
 
 [Manual execution from annotation to final evaluation](research_runbook.md)
 
-The approved choice `fragment_individual` is locked for [verification annotation](verification_annotation.md). All 80 human-reviewed tuning references were used for the [targeted comparison](segmentation_targeted.md). Drafts and prior revisions are preserved. Independent verification and production caching remain pending.
+The locked method `fragment_individual` failed the [independent verification](segmentation_verification.md) on minimum crop containment. Production caching remains blocked. All 80 tuning references and 120 verification references have been archived with their histories.
 
 ## Human decision and sample identity
 

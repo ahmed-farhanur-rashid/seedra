@@ -2,7 +2,7 @@
 
 [Current candidate generation, tuning, verification and freeze commands](research_runbook.md#2-generate-development-candidates-and-review-tuning-cases)
 
-**Targeted tuning is complete.** The [four-method investigation](segmentation_targeted.md) extends the [historical 12-candidate study](segmentation_tuning.md). The approved choice `fragment_individual` is locked for [verification annotation](verification_annotation.md).
+The [independent verification](segmentation_verification.md) is complete. The locked method `fragment_individual` failed minimum crop containment. The [four-method tuning investigation](segmentation_targeted.md) and [historical 12-candidate study](segmentation_tuning.md) are preserved. The annotation instructions below describe the completed study.
 
 ## Annotation workstation
 

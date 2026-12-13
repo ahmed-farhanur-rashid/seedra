@@ -1,8 +1,8 @@
 # Manual research runbook
 
-**Current status, 13 December 2026.** All 80 tuning annotations and 16 candidate evaluations are complete. The approved method `fragment_individual` is locked. Start with the [verification annotation guide](verification_annotation.md). The commands below document the full workflow. The tuning cases need no further annotation.
+**Current status, 14 December 2026.** All 200 annotations and the [locked independent verification](segmentation_verification.md) are complete. The minimum crop criterion failed. Production preprocessing remains blocked. The commands below preserve the workflow for reference.
 
-For verification, start the local server and open the loopback address it prints.
+The following command documents the completed verification workstation. Preserve the scored references and their histories.
 
 ```bash
 .venv/bin/python tools/annotate.py --root . --verification --port 8765
