@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Independent specimen boxes</title>
+<style>
+*{box-sizing:border-box}body{background:#102431;color:#e9f4f6;font:16px system-ui;margin:0;display:flex;flex-direction:column;height:100dvh}
+header,footer,section{display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:12px 18px}
+header{background:#193746}strong{font-size:19px}progress{accent-color:#64e6cd}section{color:#c5dbe1}
+input,button,select{font:inherit;border:1px solid #54707f;border-radius:6px;background:#163341;color:white;padding:7px}
+button{cursor:pointer}button:disabled{opacity:.5}#save{background:#75ebca;color:#10303a;font-weight:bold}
+main{min-height:140px;flex:1;overflow:auto;background:#07171e}svg{display:block;margin:auto;touch-action:none;cursor:crosshair;user-select:none}
+#status{color:#ffe0a1}#box{fill:#ffcc3712;stroke:#ffcd44;stroke-width:2;vector-effect:non-scaling-stroke}
+</style>
+<header><strong>Independent specimen boxes</strong><span id="count"></span><progress id="progress"></progress>
+<label>Case <select id="jump"></select></label><label>Zoom <select id="zoom"><option value="1">Fit</option><option value="2">2×</option><option value="4">4×</option></select></label></header>
+<section>Drag one tight rectangle around all visible specimen tissue, including every fragment. Exclude shadows and frames. Add no margin. Drag again to replace. Shift-drag to pan.</section>
+<main id="stage"><svg id="canvas" xmlns="http://www.w3.org/2000/svg"><image id="photo"/><rect id="box" visibility="hidden"/></svg></main>
+<footer><label>Reviewer <input id="name" maxlength="100" size="16"></label>
+<button id="undo">Undo (Z)</button><button id="skip">Skip (N)</button>
+<button id="save" disabled>Confirm box (Enter)</button><span role="status" id="status"></span></footer>
+<script>
+const el=id=>document.getElementById(id),svg=el('canvas'),stage=el('stage');
+let items=[],token,current,box,ready=false,saving=false,undo=[],start,pan,generation=0,w,h;
+const status=text=>el('status').textContent=text;
+function render(){
+ el('save').disabled=!ready||!box||saving||!!start;
+ el('undo').disabled=!ready||!undo.length||saving;
+ el('jump').disabled=el('skip').disabled=saving;
+ el('box').setAttribute('visibility',box?'visible':'hidden');
+ if(box){
+  const [x,y,r,b]=box;
+  for(const [k,v] of Object.entries({x,y,width:r-x,height:b-y}))el('box').setAttribute(k,v);
+ }
+}
+function resize(){
+ if(!ready)return;
+ const scale=Math.min(stage.clientWidth/w,stage.clientHeight/h)*Number(el('zoom').value);
+ svg.style.width=w*scale+'px';svg.style.height=h*scale+'px';
+}
+async function openCase(item){
+ if(saving)return;
+ const gen=++generation;
+ current=item??null;ready=false;box=start=pan=null;undo=[];el('photo').removeAttribute('href');render();
+ el('jump').selectedIndex=item?items.indexOf(item):-1;
+ if(!item){status('All boxes confirmed. Reopen a case to review it before sealing.');return}
+ status('Loading…');
+ try{
+  const im=new Image();im.src='/image/'+item.id;await im.decode();if(gen!==generation)return;
+  w=im.naturalWidth;h=im.naturalHeight;
+  svg.setAttribute('viewBox','0 0 '+w+' '+h);
+  for(const [k,v] of Object.entries({href:im.src,width:w,height:h}))el('photo').setAttribute(k,v);
+  box=item.box;ready=true;resize();stage.scrollTo(0,0);render();status(box?'Saved human rectangle':'Draw a rectangle.');
+ }catch(e){if(gen===generation)status('Photograph could not load. Check the source.')}
+}
+async function refresh(){
+ const response=await fetch('/queue');if(!response.ok)throw Error('Queue unavailable');
+ const q=await response.json();items=q.cases;token=q.token;
+ const n=items.filter(i=>i.box).length;
+ el('count').textContent=n+' / '+items.length+' confirmed';el('progress').max=items.length;el('progress').value=n;
+ el('jump').replaceChildren(...items.map((i,k)=>new Option((k+1)+' · '+i.id.slice(0,8)+(i.box?' ✓':''),i.id)));
+ return openCase(items.find(i=>!i.box));
+}
+function point(e){
+ const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+ return [Math.max(0,Math.min(w,p.x)),Math.max(0,Math.min(h,p.y))];
+}
+function draw(e){
+ const [x,y]=point(e),[a,b]=start;
+ box=[Math.floor(Math.min(a,x)),Math.floor(Math.min(b,y)),Math.ceil(Math.max(a,x)),Math.ceil(Math.max(b,y))];render();
+}
+svg.onpointerdown=e=>{
+ if(!ready||saving||e.button!==0||start||pan)return;
+ svg.setPointerCapture(e.pointerId);
+ if(e.shiftKey){pan=[e.clientX,e.clientY,stage.scrollLeft,stage.scrollTop];return}
+ undo.push(box);start=point(e);draw(e);
+};
+svg.onpointermove=e=>{
+ if(pan)stage.scrollTo(pan[2]+pan[0]-e.clientX,pan[3]+pan[1]-e.clientY);
+ else if(start)draw(e)
+};
+svg.onpointerup=e=>{
+ pan=null;if(!start)return;
+ draw(e);const [x,y]=point(e);
+ if(Math.abs(x-start[0])<1||Math.abs(y-start[1])<1)box=undo.pop();
+ start=null;render();status(box?'Check all four edges before confirming.':'Draw a rectangle.');
+};
+svg.onpointercancel=()=>{if(start)box=undo.pop();start=pan=null;render()};
+el('zoom').onchange=resize;window.onresize=resize;
+el('jump').onchange=()=>openCase(items[el('jump').selectedIndex]);
+el('undo').onclick=()=>{if(!start&&undo.length){box=undo.pop();render()}};
+el('skip').onclick=()=>{
+ const ix=items.indexOf(current)+1;
+ openCase(items.slice(ix).concat(items.slice(0,ix)).find(i=>!i.box));
+};
+el('save').onclick=async()=>{
+ const reviewer=el('name').value.trim();
+ if(!reviewer){status('Enter your name first.');return}
+ if(!ready||!box||saving||start)return;
+ saving=true;render();
+ try{
+  const res=await fetch('/confirm',{method:'POST',headers:{'Content-Type':'application/json','X-Review-Token':token},
+    body:JSON.stringify({id:current.id,box,reviewer,parent:current.parent,verified:true})});
+  if(!res.ok)throw Error('Save rejected. Reload to check the latest saved box.');
+  saving=false;await refresh();
+ }catch(e){saving=false;ready=false;render();status(e.message)}
+};
+document.onkeydown=e=>{
+ if(e.repeat||e.ctrlKey||e.metaKey||e.altKey||e.target.matches('input,select,button'))return;
+ const action={z:'undo',n:'skip',enter:'save'}[e.key.toLowerCase()];
+ if(action){e.preventDefault();el(action).click()}
+};
+refresh().catch(e=>status(e.message));
+</script></html>

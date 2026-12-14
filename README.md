@@ -4,6 +4,8 @@ This package supports a primary-image study of recorded seed source category, cr
 
 **Independent verification failed.** The frozen method `fragment_individual` passed seven of eight criteria. One of 120 crops retained 69.9974% of the reference foreground. Production preprocessing remains blocked. [Verification report](docs/segmentation_verification.md) · [Interactive report](outputs/reports/segmentation_v1/verification-2026-12-14/report.html) · [Tuning study](docs/segmentation_targeted.md)
 
+The [conservative crop regression and proposed blind box study](docs/crop_localization.md) are separate from the failed verification. The fresh 64-case cohort awaits protocol approval.
+
 The consolidated manual runbook covers the 16 candidate configurations, independent 120-image verification, native PNG caching, all 16 encoders, SEEDRA controls, optional Optuna, calibration and final evaluation. The 38-run reference and expanded subsets await approval. [Manual research runbook](docs/research_runbook.md) · [Cache methodology](docs/preprocessing.md) · [38-row reference](docs/experiment_matrix.md)
 
 ## Quickstart
