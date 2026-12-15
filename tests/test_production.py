@@ -49,7 +49,7 @@ def test_authorization_scope_and_live_sources(tmp_path):
             published={"cached_predictions": {}},
         )
     seg["decision"] = "PASS"
-    publish_json(tmp_path / "configs/production/research_v1.json", record)
+    publish_json(tmp_path / "configs/production/research_v2.json", record)
     with pytest.raises(ValueError, match="authorization"):
         production.approval(tmp_path)
 
@@ -90,7 +90,7 @@ def test_approved_builder_interrupt_resume_and_verify(project, monkeypatch):
     bound["dataset"].update(manifest=manifest, split=split)
     bound["segmentation"]["predictions"] = fingerprint({})
     monkeypatch.setattr(production, "APPROVAL", fingerprint(record))
-    publish_json(root / "configs/production/research_v1.json", record)
+    publish_json(root / "configs/production/research_v2.json", record)
     publish_json(root / offline.BASE / "selection.json", {})
     monkeypatch.setattr(production, "prediction_receipts", lambda *_: {})
     monkeypatch.setattr(production, "bindings", lambda *_: bound)

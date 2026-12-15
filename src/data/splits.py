@@ -165,23 +165,36 @@ def read_split(root, cfg):
     from .holdout import PARTITION, SOURCE, VERSION
 
     primary = meta["source_sha256"] == SOURCE
-    if primary and (
-        cfg.split.kind != "frozen"
-        or cfg.data.split_version != VERSION
-        or split.get("partition_sha256") != PARTITION
-    ):
-        raise ValueError("primary dataset requires verified frozen partition")
-    if primary and (
-        fingerprint(sorted(i for i, p in split["mapping"].items() if p == "test"))
-        != "aab93147f2f4a286002c1a063fd1db50492ec0391d61fa787c3bbedce95af98e"
-        or split.get("fingerprint")
-        != "c2c9f8f7999f3386e4de81e03f8eb20eb8dc695618c459a708f96384b445e918"
-    ):
-        raise ValueError("fixed primary holdout or development assignments changed")
+    algorithm = 1
+    if primary:
+        from . import classification as current
+
+        versions = {
+            VERSION: (
+                2,
+                current.PARENT,
+                "aab93147f2f4a286002c1a063fd1db50492ec0391d61fa787c3bbedce95af98e",
+            ),
+            current.VERSION: (3, current.IDENTITY, current.HOLDOUT),
+        }
+        if (
+            cfg.split.kind != "frozen"
+            or cfg.data.split_version not in versions
+            or split.get("partition_sha256") != PARTITION
+        ):
+            raise ValueError("primary dataset requires verified frozen partition")
+        algorithm, expected, holdout = versions[cfg.data.split_version]
+        ids = sorted(i for i, p in split["mapping"].items() if p == "test")
+        if (
+            fingerprint(ids) != holdout
+            or split.get("holdout_sha256") != holdout
+            or split.get("fingerprint") != expected
+        ):
+            raise ValueError("fixed primary holdout or development assignments changed")
     identity = split.pop("fingerprint")
     if (
         fingerprint(split) != identity
-        or split["algorithm"] != (2 if primary else 1)
+        or split["algorithm"] != algorithm
         or split["manifest"] != meta["sha256"]
         or split["protocol"] != cfg.split.model_dump()
         or split["labels"] != vocabulary()

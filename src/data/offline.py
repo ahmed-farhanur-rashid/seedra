@@ -67,7 +67,9 @@ def freeze(root, cfg, dry=False, device="cpu", authorization=None):
     _, _, manifest, split = read_split(root, cfg)
     if authorization is not None or cfg.data.cache_version == production.CACHE:
         if authorization != production.VERSION or device != "cuda":
-            raise ValueError("native_union_v1 requires --authorization research_v1 --device cuda")
+            raise ValueError(
+                f"{production.CACHE} requires --authorization {production.VERSION} --device cuda"
+            )
         p = production.protocol(root, cfg, manifest, split, implementation())
         folder = record_dir(root, cfg.data.cache_version)
         if not dry:

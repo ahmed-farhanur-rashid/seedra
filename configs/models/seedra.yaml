@@ -5,6 +5,13 @@ data:
 model:
   name: convnext_dino
   variant: A6
+  width: 192
+  tau: 4.0
+  dropout: 0.1
+  reference: local
+  tail: lse
+  regions: bands
+  photometry: both
   mode: multi_task
   pretrained: true
   weights_revision: 8e953102486d832f58e073cb4080f04001bb71ca

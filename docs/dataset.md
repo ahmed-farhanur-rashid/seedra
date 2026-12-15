@@ -1,5 +1,7 @@
 # Dataset evidence
 
+Current classification uses [classification_v2](classification_v2.json) with 3,787 training, 505 validation and 758 confirmatory images. The [allocation method](methodology.md#2-frozen-classification-split) preserves the original private assignments for historical studies.
+
 Ujjal and the project team own provenance, acquisition and agricultural label definitions. Images depict individually photographed seeds on a common surface and camera angle according to the team. The source/licensing label represents the supplied category. Visible physical condition includes breakage and dark spots. Legal certification, germination and lot-level independence require other evidence.
 
 | Source / crop / condition | Team wave 1 | Team wave 2 | Local files |

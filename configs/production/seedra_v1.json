@@ -1,0 +1,66 @@
+{
+  "attention_heads": 4,
+  "model": {
+    "attributes": [
+      "license_status",
+      "crop_type",
+      "quality"
+    ],
+    "aux_scale": 1.0,
+    "baseline_dropout": 0.0,
+    "dropout": 0.1,
+    "mode": "multi_task",
+    "name": "convnext_dino",
+    "photometry": "both",
+    "pretrained": true,
+    "reference": "local",
+    "regions": "bands",
+    "remove": [],
+    "tail": "lse",
+    "task_weights": null,
+    "tau": 4.0,
+    "variant": "A6",
+    "weights_revision": "8e953102486d832f58e073cb4080f04001bb71ca",
+    "weights_sha256": "afa69ae6094b5b04a48810de78c52c92d4cbb6d9436462f07bf36defb09e26c1",
+    "width": 192
+  },
+  "outputs": [
+    2,
+    2,
+    2
+  ],
+  "source_sha256": {
+    "configs/models/seedra.yaml": "2d1dd16d30ec41b97035d96f9caa1e160758e59543f5b2a6377614c63d41a605",
+    "src/models/classifier.py": "b236724a332c09f103f94d0f428abb72d844c97a5cb2569a905a1ce0db4d4db2",
+    "src/models/registry.py": "e5712739ddfdf53db2ae686352cf2a110843ff4dc7e5c71c632cdcca8767d3c1",
+    "src/models/seedra.py": "70d62f5a5d23cd113d1c1a855f4e55c56a4fa61d2edc1bb5883ae1a64887bc6e"
+  },
+  "stage_channels": [
+    128,
+    256,
+    512,
+    1024
+  ],
+  "strides": [
+    4,
+    8,
+    16,
+    32
+  ],
+  "tokens": [
+    "d1+",
+    "d1-",
+    "d2+",
+    "d2-",
+    "m2b",
+    "m2i",
+    "m3b",
+    "m3i",
+    "native",
+    "deep",
+    "absolute",
+    "relative"
+  ],
+  "version": "seedra_v1",
+  "width": 192
+}

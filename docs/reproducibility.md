@@ -4,10 +4,10 @@ Python 3.12.16, torch 2.12.0+cu130, torchvision 0.27.0+cu130 and timm 1.0.30 wer
 
 ## Installed CLI and tests
 
-From a clean checkout with uv on PATH, use a dedicated environment. To preserve this checkout's existing local environment when testing another sync, set UV_PROJECT_ENVIRONMENT to a new path. The commands below assume the normal .venv path.
+Use the shared environment at the SEEDRA repository root. After a move, see the [editable install repair](production.md#relocating-the-checkout).
 
 ```bash
-uv sync --locked --extra dev --extra search --extra segmentation
+uv lock --check --offline
 .venv/bin/hsn --help
 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 HF_HUB_OFFLINE=1 .venv/bin/python -m pytest -q
 .venv/bin/python -m ruff check src tests scripts

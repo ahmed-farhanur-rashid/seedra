@@ -117,7 +117,7 @@ The six sibling CSVs each contain 757 validation IDs, recorded labels, predictio
 From the repository root with its private inputs available, install in a Python 3.12 environment. For an existing environment with the locked dependencies, the editable installation also works offline.
 
 ```bash
-uv sync --locked --extra dev
+uv lock --check --offline
 .venv/bin/hsn --help
 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 HF_HUB_OFFLINE=1 .venv/bin/python -m pytest -q
 .venv/bin/ruff check src scripts tests

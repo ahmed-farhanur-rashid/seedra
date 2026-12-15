@@ -25,6 +25,10 @@ class Schedule(Options):
 
 def schedule(root, spec_path, ids, execute=False, authorize_test=False):
     spec = Schedule.model_validate(yaml.safe_load(confined(root, spec_path).read_text()))
+    return run_schedule(root, spec, ids, execute, authorize_test)
+
+
+def run_schedule(root, spec, ids, execute, authorize_test):
     ids = list(dict.fromkeys([*spec.run_ids, *ids]))
     if not ids:
         raise ValueError("supply one or more completed run IDs")
@@ -37,13 +41,13 @@ def schedule(root, spec_path, ids, execute=False, authorize_test=False):
         raise ValueError("test stage requires explicit operator authorization")
     results = []
     for rid in ids:
-        run, meta, cfg = runs.get(root, rid)
+        run, meta, _ = runs.get(root, rid)
         if json.loads((run / "state.json").read_text())["status"] != "completed":
             raise ValueError("completed run required")
-        if {"fit", "assessment", "calibrated_test"}.intersection(
-            spec.operations
-        ) and cfg.training.calibration_fraction <= 0:
-            raise ValueError("calibration groups must have been reserved before training")
+        if "fit" in spec.operations and {"test", "calibrated_test"}.intersection(spec.operations):
+            raise ValueError(
+                "complete optional validation fitting separately before final evaluation"
+            )
         digest = file_hash(runs.verified_checkpoint(root, meta, spec.checkpoint))
         with FileLock(str(run / ".analysis.lock"), timeout=0):
 

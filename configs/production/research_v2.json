@@ -1,0 +1,96 @@
+{
+  "approved_on": "2026-12-15",
+  "authority": "Project owner, explicit post-verification methodological authorization",
+  "bindings": {
+    "crop_validation": {
+      "cohort": "1fad7e8f2f0ccf79a52f3c7ae7990a494ba0a622b1b5774b63873045678e7639",
+      "criteria": {
+        "allowed_localization_fallbacks": 0,
+        "required_entire_boxes": 64
+      },
+      "decision": "FAIL",
+      "gates": {
+        "entire_boxes": false,
+        "fallbacks": true
+      },
+      "lock": "02621ddcc2b925cfbbaa767ca540afa46eed2618a0d3654d4c89d0760b5bc65d",
+      "plan": "77c91df10c8f133187567b9c763618cff0feadbaf83919a6497dcc364ad84983",
+      "results": "ff1f1bb8631b6a9c032b5ed4d8a6f1bafea3fa96231953631e71fa994c3ae893",
+      "seal": "dc4fe2267a6d4cea43790e7652e3313dfcf1273835d308f50edf6ece674cb632",
+      "study": "independent_box_v1"
+    },
+    "dataset": {
+      "catalog": "b3b3dec88f02a25a055b78cb5ceb63dbcc69f366cdba3ad05ffa51c2679550f4",
+      "manifest": "1b39103641159c9fe449891c50259498bbb2dff06e555ceb591fd6bb0c0c54ab",
+      "metadata": "4ebbe53b61541724f19f9b8e7b71e2c997344881c6588a19aca876cd995d0d97",
+      "partition_file": "9f8d2a5986485cf50fb76c99817b164539a755e47eb89907125ef93bbfb30474",
+      "raw": "data/raw",
+      "split": "23fb2b5abf290909bec218485938e75151d1e3679cdccb092dcc653f52e267e7"
+    },
+    "preprocessing": {
+      "crop_margin": 0.1,
+      "crop_strategy": "proposal_union_v1",
+      "inference_device": "cuda",
+      "localization": "3fd3accfd61867161a4af312e3c89683d9f5c1c0731c3f1eb9f6d69712c065f1",
+      "native": "4a06ffe082ab8a5e56571bad562c5085357ff9e000e4d9da3cef1bfdaa0572c9",
+      "neutral": 128,
+      "version": "native_union_v1",
+      "views": [
+        "uncropped",
+        "cropped",
+        "segmented"
+      ],
+      "writer": "2705ae21cdcbf0a1f272ab63770a7a17ac63e1a3e83f82207ed39fee650389d7"
+    },
+    "segmentation": {
+      "assignment": "c656efce59ac6b9c6a74d3cda68f166da4065d5106d66a7b3cb1d2d6b67042f7",
+      "candidate": {
+        "agreement": 0.25,
+        "fallback": "validated_proposal",
+        "min_proposal_recall": 0.0,
+        "model": "cascade",
+        "name": "fragment_individual",
+        "prompt": "individual"
+      },
+      "cohort": "6b6633c96afe8b5e8cdbc82ca2d9b78e95161e8f86c1239a7451cf5d57794688",
+      "configuration": "3d8311a42796518c0a3dd462ba1a1e5359b13284a269bfe114a04d9fc8c8f47d",
+      "decision": "FAIL",
+      "implementation": "012843ee33eef58d4fda5fc95a7f02ad077453c069ac4009fd439fa7b96e4741",
+      "large": {
+        "files": {
+          "config.json": "00446988cf4d617118d2d347eabe2c46aebed744628facdd540508be30b69ec3",
+          "model.safetensors": "dc407dce21301fd94abb395c5099b4f2c455fdc8a8f261ac3d0ea6d4cd197230",
+          "preprocessor_config.json": "6ebf229ee259368ce4a8d4f2fe893a72b053023710853e257253939e601f583d",
+          "processor_config.json": "f8a68e865cfad115c1c2763f3d93eca7b1c622da06da2a9273eb437fb2389b6d"
+        },
+        "license": "apache-2.0",
+        "repo": "facebook/sam2.1-hiera-large",
+        "revision": "665f8e2ad61cf5f53d65644ff27c8ee525124610",
+        "sha256": "dc407dce21301fd94abb395c5099b4f2c455fdc8a8f261ac3d0ea6d4cd197230",
+        "tag": null
+      },
+      "lock": "ce364d566e8cd9e0b5d092f1cbb7a0a434f9caae56df400e3585f0fc2d466d13",
+      "predictions": "e50c1803e108a10c85747217ba3edcdaec92b2585e1a86e5d43e8cd4f9379c8a",
+      "recipe": "f1808c7f18f07963e3209008ebccc0200be9c013434f618cba62f7a9c4242a39",
+      "selection": "5c4a1630657a9cbf3ccc4a82a13f1a34b165a6b4288c64cd9ea7b653641ed464",
+      "small": {
+        "files": {
+          "config.json": "97ff9f65b76d107acda4247885f0a5555d0048850ae3c5f97183df289aaecde9",
+          "model.safetensors": "0a4067b11ce1e23d5229203f11c718a823060d15a4b23fa2372a7d4b77cbbc60",
+          "preprocessor_config.json": "6ebf229ee259368ce4a8d4f2fe893a72b053023710853e257253939e601f583d",
+          "processor_config.json": "f8a68e865cfad115c1c2763f3d93eca7b1c622da06da2a9273eb437fb2389b6d"
+        },
+        "revision": "ee5bba1d82bb8749febdf90f45e84b687142ba03"
+      },
+      "tuning": "f4dadf503eab21805be208676b19adefef3993b25a4a95bea61cee4d3b51f7bd",
+      "verification": "e170bbd13adacc09ca7df62334c2d15765d43634389d8cd4df79b4eaa553088b"
+    }
+  },
+  "classification_protocol": "75:10:15 with full validation selection and optional post-selection validation temperature fitting",
+  "decision": "AUTHORIZED_FOR_RESEARCH",
+  "previous_authorization": "bf9ef697c81a6af7541c6f916d40ce4a98fc5bb032f333555e7935a889b5be24",
+  "rationale": "Seven segmentation criteria passed. The original crop failed. With conservative localization the two measured box shortfalls of 19 and 6 pixels appear to concern excess background margins. Both historical failures stand. Tissue loss and detached fragment uncertainty remain.",
+  "retrospective_pass": false,
+  "scope": "Owner-approved classification_v2 migration, retaining the frozen research preprocessing policy and both FAIL decisions. Manual execution. Separate authorization required for confirmatory classification.",
+  "version": "research_v2"
+}

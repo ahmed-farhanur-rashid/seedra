@@ -1,0 +1,105 @@
+{
+  "algorithm": 3,
+  "audit": {
+    "annotation_ids_sha256": "4dcedabfd439d382f4a962182e3b5adb34048bce001069d248d21e1924650010",
+    "annotation_partitions": {
+      "train": 240,
+      "val": 24
+    },
+    "cross_partition_groups": 0,
+    "eligible_pairs": 648,
+    "groups": {
+      "test": 484,
+      "train": 3698,
+      "val": 488
+    },
+    "groups_per_class": {
+      "test": [
+        94,
+        70,
+        47,
+        74,
+        39,
+        89,
+        83,
+        12
+      ],
+      "train": [
+        543,
+        474,
+        539,
+        384,
+        559,
+        516,
+        550,
+        135
+      ],
+      "val": [
+        73,
+        60,
+        71,
+        51,
+        74,
+        69,
+        73,
+        18
+      ]
+    },
+    "near_pairs_sha256": "7cd02224e3258b5933d4b93285e53c2dd37ad4e43ea4343dde2304d7e4f5915a",
+    "protected_groups": 264,
+    "protected_ids": 264,
+    "released": {
+      "train": 443,
+      "val": 61
+    }
+  },
+  "counts": {
+    "test": {
+      "0": 111,
+      "1": 96,
+      "2": 113,
+      "3": 77,
+      "4": 115,
+      "5": 105,
+      "6": 113,
+      "7": 28
+    },
+    "train": {
+      "0": 551,
+      "1": 480,
+      "2": 565,
+      "3": 386,
+      "4": 575,
+      "5": 524,
+      "6": 564,
+      "7": 142
+    },
+    "val": {
+      "0": 74,
+      "1": 64,
+      "2": 75,
+      "3": 51,
+      "4": 77,
+      "5": 70,
+      "6": 75,
+      "7": 19
+    }
+  },
+  "fingerprint": "23fb2b5abf290909bec218485938e75151d1e3679cdccb092dcc653f52e267e7",
+  "holdout_sha256": "91f2252fe1503a820ea0805625cd6f0e27b098dd614f0c159896dc276f7fbb90",
+  "manifest": "1b39103641159c9fe449891c50259498bbb2dff06e555ceb591fd6bb0c0c54ab",
+  "parent": "c2c9f8f7999f3386e4de81e03f8eb20eb8dc695618c459a708f96384b445e918",
+  "partition_sha256": "e9f937fd2767c162636f69d2175190faafbbec5e62c760e6f2a90bf4743ddd01",
+  "protocol": {
+    "holdout_wave": null,
+    "kind": "frozen",
+    "seed": 20261215,
+    "test": 0.15,
+    "val": 0.1
+  },
+  "samples": {
+    "test": 758,
+    "train": 3787,
+    "val": 505
+  }
+}

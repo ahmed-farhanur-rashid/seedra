@@ -1,6 +1,8 @@
 # Manual research runbook
 
-**Current status, 15 December 2026.** Follow the [production handover](production.md) for the authorized manual sequence. Both the [segmentation verification](segmentation_verification.md) and [independent box study](independent_box_validation.md) remain FAIL. The owner separately authorized `research_v1`. Steps 2 and 3 below document the completed studies and should not be repeated.
+**Historical workflow.** Use [production.md](production.md) for all current commands. The original allocation, research_v1, calibration reservation, study commands and final-analysis instructions below are superseded. The encoder inventory in section 5 remains applicable. The historical comparison and verification stages are closed.
+
+**Earlier status, 15 December 2026.** Follow the [production handover](production.md) for the authorized manual sequence. Both the [segmentation verification](segmentation_verification.md) and [independent box study](independent_box_validation.md) remain FAIL. The owner separately authorized `research_v1`. Steps 2 and 3 below document the completed studies and should not be repeated.
 
 The following command documents the completed verification workstation. Preserve the scored references and their histories.
 
@@ -26,16 +28,7 @@ search=configs/experiments/search.yaml
 export OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 CUBLAS_WORKSPACE_CONFIG=:4096:8
 ```
 
-The existing environment supports annotation immediately. For a fresh installation, use Python 3.12 and uv on PATH. The existing checkout also provides `.venv/bin/uv`. This checkout's `.venv` points to a shared environment. A separate project environment keeps its other packages intact. Set the new paths in each subsequent terminal if using this installation.
-
-```bash
-export UV_PROJECT_ENVIRONMENT="$PWD/.venv-research"
-uv sync --locked --extra dev --extra search --extra segmentation
-bin="$UV_PROJECT_ENVIRONMENT/bin"
-py="$bin/python"
-hsn="$bin/hsn"
-"$hsn" --help
-```
+Use the shared environment and the [SEEDRA relocation procedure](production.md#relocating-the-checkout) if the checkout moved. Keep all historical assignments below for reference.
 
 `configs/default.yaml` defines `data.raw=data/raw` and `data.catalog=data/dataset.csv`. Source keys start with `licensed/` or `unlicensed/`. The CSV exists at the project data root. There is no `dataset.xlsx` in the supplied collection. The relocation receipt binds the catalog, canonical manifest and original audit metadata digests to the new root. All 5,190 source entries reconciled, including 140 quarantined records. Existing IDs, labels, near-duplicate groups, source hashes and 5,050 partition assignments are retained. The frozen split fingerprint is `c2c9f8f7999f3386e4de81e03f8eb20eb8dc695618c459a708f96384b445e918`.
 
@@ -120,7 +113,7 @@ Inspect `verified` for the method named in `selected_on_tune`. The criteria requ
 
 ## 4. Freeze, estimate, build, verify
 
-The [consolidated production commands](production.md#consolidated-manual-sequence) supersede the original mask-only freeze steps. Use the explicit `research_v1` authorization with `native_union_v1` and CUDA. The operator freezes before encoding the training-only storage sample or the complete dataset. The proposal and segmentation union defines the identical cropped and segmented rectangles. The final segmentation alone supplies the region supports, photometry and foreground pixels on the neutral segmented background. [Cache layout and fidelity](preprocessing.md#on-disk-contract)
+The [consolidated production commands](production.md) supersede the original mask-only freeze steps. Use the explicit `research_v1` authorization with `native_union_v1` and CUDA. The operator freezes before encoding the training-only storage sample or the complete dataset. The proposal and segmentation union defines the identical cropped and segmented rectangles. The final segmentation alone supplies the region supports, photometry and foreground pixels on the neutral segmented background. [Cache layout and fidelity](preprocessing.md#on-disk-contract)
 
 On mask failure, uncropped and cropped both contain the full photo, segmented contains a neutral frame, and supports are empty with invalid descriptors. All classification denominators retain the ID. Report full-cohort and `mask_strata.mask_failed` results along with the strict `mask_strata.mask_passed` subset and its denominator. A passed algorithmic mask can still be inaccurate. Human references serve benchmark scoring only.
 

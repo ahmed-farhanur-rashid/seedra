@@ -1,25 +1,27 @@
-# HybridSeedNet research infrastructure
+# SEEDRA research infrastructure
 
-This package supports a primary-image study of recorded seed source category, crop and visible condition. The SEEDRA candidate and its matched baselines are implemented. Development controls exposed a foreground mask that selected a frame edge and treated the seed as background. The neural pilot stopped before training. The frozen cohort has 3,031 training, 757 validation and 1,262 confirmatory images. [Phase-two handover and reproduction](docs/phase_two.md)
+The approved SEEDRA study predicts recorded source category, crop and visible condition. The frozen `classification_v2` cohort contains 3,787 training, 505 validation and 758 confirmatory images. All training and validation examples serve fitting and selection respectively. Raw predictions are primary. Optional temperature fitting reuses validation after selection.
 
-**[Manual production handover and commands](docs/production.md)** · On 15 December 2026 the project owner authorized classification research with `fragment_individual` and `proposal_union_v1` under the separate [research_v1 decision](configs/production/research_v1.json). Both historical failures stand. Freeze, dataset generation and training remain manual.
+**[Manual production handover and commands](docs/production.md)** · [Paper methodology](docs/methodology.md) · [Figures](docs/figures/README.md) · [Partition audit](docs/classification_v2.json)
+
+The [research_v2 decision](configs/production/research_v2.json) binds `fragment_individual` and `proposal_union_v1` to the new classification assignments. Both historical failures stand. Freeze, dataset generation and training remain manual.
 
 **Independent verification failed.** The frozen method `fragment_individual` passed seven of eight criteria. One of 120 crops retained 69.9974% of the reference foreground. [Verification report](docs/segmentation_verification.md) · [Interactive report](outputs/reports/segmentation_v1/verification-2026-12-14/report.html) · [Tuning study](docs/segmentation_targeted.md)
 
 The separate [independent crop study](docs/independent_box_validation.md) also failed its strict containment criterion. The crop contained 62 of 64 submitted rectangles, with zero fallbacks. [Offline overlay gallery](outputs/reports/proposal_union_v1/independent_box_v1/review-2026-12-14/report.html) · [Original crop protocol](docs/crop_localization.md)
 
-The consolidated manual runbook covers the 16 candidate configurations, independent 120-image verification, native PNG caching, all 16 encoders, SEEDRA controls, optional Optuna, calibration and final evaluation. The 38-run reference and expanded subsets await approval. [Manual research runbook](docs/research_runbook.md) · [Cache methodology](docs/preprocessing.md) · [38-row reference](docs/experiment_matrix.md)
+The staged plan has 30 primary development runs and up to eight additional seeds. All 16 encoders are available. [Exact rows](docs/experiment_matrix.md) · [Encoder registry and historical workflow](docs/research_runbook.md) · [Native cache](docs/preprocessing.md) · [Original pilot](docs/phase_two.md)
 
 ## Quickstart
 
-From this checkout on Linux with Python 3.12 and uv, create a dedicated environment with the locked CUDA 13.0 builds. CPU execution also works with these builds. A fresh sync downloads the ML stack. The existing local checkout already has an installed CLI under `.venv/bin/hsn`.
+Run from the `seedra` repository root with the shared Python 3.12 environment active. The installed distribution is `hybridseednet`, the Python package is `src` and the CLI is `hsn`. The local `.venv` symlink points to the shared environment. Avoid dependency synchronization in this environment.
 
 ```bash
-uv sync --locked --extra dev --extra search --extra segmentation
-.venv/bin/hsn --help
-.venv/bin/hsn config --root . --model-preset configs/models/mobilenet.yaml --config configs/experiments/smoke.yaml --dry-run
-OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 HF_HUB_OFFLINE=1 .venv/bin/python -m pytest -q
+hsn --help
+hsn data freeze --root . --config configs/experiments/native.yaml --dry-run
 ```
+
+After a checkout move, follow the [editable install repair](docs/production.md#relocating-the-checkout). The model and data paths resolve relative to `--root`.
 
 ## Reproduce the synthetic workflow
 

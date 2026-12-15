@@ -1,6 +1,22 @@
-# Proposed manual experiment matrix
+# Frozen manual experiment matrix
 
-Pending approval. Each row is one training run on the fixed development assignments. Confirmation repeats predefined configurations on development with two additional seeds. Holdout evaluation requires separate authorization.
+Each row is one training run on the fixed development assignments. Confirmation repeats predefined configurations on development with two additional seeds. Holdout evaluation requires separate authorization.
+
+All entries resolve to `classification_v2` through `native.yaml`, with 3,787 training and 505 selection records and raw reporting. The 758 confirmatory records stay sealed. The numbered training rows omit the optional search between evidence and confirmation.
+
+| Stage | Core full runs | Conditional full runs | Other workload |
+|---|---:|---:|---|
+| 1. Representation | 6 | 0 | Seed 42 |
+| 2. Backbones | 10 | 0 | Seed 42 |
+| 3. Evidence | 14 | 0 | Seed 42 |
+| 4. Optional search | 0 | 0 | Up to eight five-epoch trials and four GPU-hours per selected model |
+| 5. Additional seeds | 0 | 8 | Two per selected arm |
+| 6. Final evaluation | 0 | 0 | Separately authorized inference only |
+| **Total** | **30** | **8** | **38 maximum full fits in this matrix** |
+
+The [selectable menu](../configs/experiments/available.yaml) exposes all 16 backbone presets and seven DINOv3 A0–A6 rows. Its historical settings filename `reserved.yaml` now resolves to the same full-validation settings. Eleven of 23 identities overlap the staged matrix. The remaining 12 alternatives are outside the budget. There are 50 distinct identities across both files. Do not execute both suites wholesale. The 604,800-second limit applies per matrix invocation.
+
+The configurable aggregation, photometry and A0 output-formulation controls described in the [methodology](methodology.md) have no separate rows in the original 38. They remain available by explicit substitution. Optional temperature reports and comparisons add zero training runs. Any full refit after search needs an explicit row allocation. Seed confirmation must repeat the selected configuration unchanged.
 
 | Run | Stage | Encoder | Readout | Input | Pixels | Seed | Additional override |
 |---:|---|---|---|---|---:|---:|---|
@@ -49,4 +65,4 @@ Rows 1–6 measure framing and resolution with the same global-pooling encoder. 
 
 All rows use three equal-weight binary classification losses, full fine-tuning, AdamW, microbatch 4 and eight-step accumulation. The backbone/head learning rates are 0.00005 and 0.0005, with 7.5% warmup, cosine decay, weight decay 0.03 and gradient clipping at 1. Maximum duration is 20 epochs with validation patience 6. Selection uses development validation macro-F1 across all joint classes with the recorded accuracy and epoch tie-breaks. Seeds are explicit per row. Only row 27 enables background descriptors. The effective batch and pinned weights are part of the experiment identity. Actual memory use at 512 and full-run elapsed times await manual measurements.
 
-Approve the configuration and storage budget before execution. Each stage has a separate manual launch command. Review validation reports and mask-failure outcomes between stages. Changes to approved settings generate distinct experiment identities. [Machine-readable matrix](../configs/experiments/staged.yaml) · [Shared settings](../configs/experiments/native.yaml) · [Manual commands](preprocessing.md)
+Review the storage and execution budget before execution. Each stage has a separate manual launch command. Review validation reports and mask-failure outcomes between stages. Changes to approved settings generate distinct experiment identities. [Machine-readable matrix](../configs/experiments/staged.yaml) · [Shared settings](../configs/experiments/native.yaml) · [Manual commands](production.md)

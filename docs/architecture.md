@@ -1,5 +1,7 @@
 # Encoders and task interface
 
+The [mathematical contract](methodology.md#6-seedra-mathematical-contract) and [A6 freeze](../configs/production/seedra_v1.json) define the current method.
+
 The active package uses standard timm 1.0.30 encoders and newly implemented pooling-output adapters, heads and objectives. Registry entries specify the upstream initialized-weight identifier, output dimension, supported square sizes, RGB normalization and supported CNN attribution layer. All Phase 1 tests used random initialization.
 
 The runbook lists all 16 registry entries, their exact upstream revisions, preset SHA-256 pins, normalization, weight licenses and supported sizes. The installed profiler runs a synthetic forward pass at the specified resolution. [Encoder registry and profiler](research_runbook.md#5-encoders-checkpoints-and-transforms)
@@ -17,9 +19,9 @@ A6 projects each stage to 192 channels with a 1×1 convolution and channel Layer
 | 9–10 | Projected native context and stage-4 foreground moments. A failed mask routes the latter through the nonpadding support. |
 | 11–12 | Foreground means/standard deviations of scaled Lab and HSV saturation, followed by foreground-minus-conservative-background mean differences. Each vector has its own projection. The native input policy disables the relative vector and its validity bit in background-free arms. |
 
-For positive weights, each signed tail is `[logsumexp(τr + log w) − log(sum w)]/τ`. Invalid tokens are zeroed before combination and masked from attention. The native token is always valid. Each of three learned attribute queries reads the tokens using four shared attention heads. Each binary MLP receives both the native projected context and its normalized residual query output. Equal-weight binary cross-entropy trains the three heads. Joint probabilities are products in canonical attribute order.
+For positive weights, each signed tail is `[logsumexp(τr + log w) − log(sum w)]/τ`. Invalid tokens are zeroed before combination and masked from attention. The native token is always valid. Each of three learned attribute queries reads the tokens using four shared attention heads. Each binary MLP receives both the native projected context and its normalized residual query output. The mean of three two-logit cross-entropies trains the heads. Joint probabilities are products in canonical attribute order.
 
-A1 concatenates projected stage means. A2, A3 and A4 add the local, regional and chromatic streams respectively. A5 applies a concatenation MLP sized to approximate A6 readout capacity on the same evidence. The projected native head, generic stage queries, stage means plus all three streams, final spatial queries and SimAM-like reweighting are configurable controls. Individual streams, reference region, pooling statistic and absolute/relative photometry are switchable. These controls received synthetic verification. Observed image isolation failed the prerequisite for primary neural training. [Development evidence](phase_two.md)
+A1 concatenates projected stage means. A2, A3 and A4 add the local, regional and chromatic streams respectively. A5 applies a concatenation MLP sized to approximate A6 readout capacity on the same evidence. The projected native head, generic stage queries, stage means plus all three streams, final spatial queries and SimAM-like reweighting are configurable controls. Individual streams, reference region, pooling statistic and absolute/relative photometry are switchable. These controls received synthetic verification. Image isolation failed in the original pilot. The current [research authorization](production.md) covers the subsequently developed pipeline. [Development evidence](phase_two.md)
 
 ## Historical source at a5e7675
 

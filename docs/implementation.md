@@ -202,3 +202,25 @@ Final verification passed 61 CPU tests with 28 Python fork deprecation warnings 
 - [ ] Operator actions include prediction of additional candidates, human reference review, selection and independent verification. Real-data preprocessing, training budgets, calibration and evaluation remain under operator control.
 
 [Consolidated runbook, exact commands, test record and file inventory](research_runbook.md)
+
+## Methodology freeze · 15 December 2026
+
+- [x] Completed the 80 tuning, 120 independent verification and 64 bounding-box studies in prior work. Preserved both FAIL decisions and all original artifacts. No further labels requested.
+- [x] Published the metadata-only `classification_v2` assignment and [aggregate audit](classification_v2.json). Reconstructed the 4,670 connected components and checked the 648 eligible near pairs. There were no crossed components or eligible exact-hash conflicts. All 264 annotated groups remain in development. The new test IDs form a strict subset of the original reserve.
+- [x] Bound the revised assignment through `research_v2`. The dry run checked 200 reusable predictions, existing weights, historical evidence and algorithm identities. Both published SHA-256 report inventories verified. No segmentation study was repeated.
+- [x] Recorded the A6 mathematical contract and source identities, removed the calibration reservation from all current rows, added optional validation reuse with provenance and added exact-identity development stage summaries. Dry runs resolved 38 staged and 23 selectable rows. Checkpoint compatibility requires the same training identity.
+- [x] Published the [methods](methodology.md), [collection questions](provenance_questions.md), [seven figures and captions](figures/README.md) and [operator commands](production.md). All eight sample and group rows agree with the private manifest. All 31 Bash blocks passed syntax checks. The matrix preview commands were exercised with the indicated labels and optional controls. Full execution is deferred.
+- [ ] Operator steps remain for production freeze, storage measurement, encoding, integrity verification, profiling, training and optional search. Confirmatory classification requires separate permission after model selection.
+
+### Engineering evidence
+
+The combined bounded suite completed with **108 passed and two deliberately deselected in 66.44 seconds**. The SQLite wrapper creates an Optuna study even when the trainer is mocked. The cached calibration integration fixture simulates final test inference. Both were excluded. The validation-only fixture trained a small synthetic model and checked repeatable raw stage aggregation, optional temperature fitting and in-sample labeling. Other tests cover synthetic cache failure and recovery, mask validity, evidence gradients, joint math and deterministic checkpoint resume. The worker-based checkpoint test needed an environment permitting spawned processes.
+
+```bash
+env MPLCONFIGDIR=/tmp/hsn-mpl HF_HUB_OFFLINE=1 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 timeout 190 .venv/bin/python -m pytest -q -k 'not sqlite_wrapper_with_mock_trainer and not end_to_end_cached_calibration'
+.venv/bin/ruff check src tests scripts docs/figures
+.venv/bin/ruff format --check src tests scripts docs/figures
+git diff --check
+```
+
+Ruff passed across 80 Python files. The pretrained deterministic BF16 smoke on RTX 5070 Ti used synthetic tensors at 384 (batch two) and 512 (batch one), forward/backward and checkpoint round-trip. See `outputs/reports/phase_two/pretrained_smoke-6fdd04be.json`. The full microbatch-four training profile and storage projection remain unmeasured. All 19 direct dependency pins checked here matched. The shared environment's stale editable package metadata and unrelated TorchCAM conflict are documented in step 1 of the runbook.

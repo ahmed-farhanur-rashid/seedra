@@ -2,7 +2,7 @@
 
 [Current authorization and manual commands](production.md) · [Original research workflow](research_runbook.md)
 
-The locked method `fragment_individual` failed the [independent verification](segmentation_verification.md) on minimum crop containment. The [independent box study](independent_box_validation.md) also failed. On 15 December 2026 the owner separately authorized use of the revised crop for classification research under `research_v1`. All 80 tuning references and 120 verification references have been archived with their histories.
+The locked method `fragment_individual` failed the [independent verification](segmentation_verification.md) on minimum crop containment. The [independent box study](independent_box_validation.md) also failed. On 15 December 2026 the owner separately authorized use of the revised crop for classification research under `research_v1`. The [research_v2 record](../configs/production/research_v2.json) binds the same evidence and geometry to the revised split. All 80 tuning references and 120 verification references have been archived with their histories.
 
 ## Human decision and sample identity
 
@@ -10,7 +10,7 @@ Reviewers work on the oriented source and can compare blinded candidates, reject
 
 Score the five original methods and every configured additional candidate on the 80 tuning cases. Selection uses the [eight acceptance gates and loss-aware ranking](segmentation_targeted.md#acceptance-and-selection). Only a locked choice can be scored on the 120 verification cases. Reports include per-case and aggregate IoU, Dice, foreground recall, boundary F1, catastrophic failures, contaminating pixels and tiles, foreground contamination and background coverage. Galleries show source, reference, candidate and sampled background for the lowest IoU, lowest recall, lowest boundary F1, highest contaminated tile count and highest IoU for each method. Read the measured value in the accompanying JSON when ties occur. The original screen stopped production on failure. The subsequent research authorization applies only to the versioned pipeline below and leaves that decision unchanged. The locked screen and boundary tolerance are documented in the [segmentation protocol](segmentation.md).
 
-The audited manifest covers 5,190 source entries. The existing frozen mapping selects all 5,050 eligible IDs, with 3,031 train, 757 validation and 1,262 confirmatory. The writer validates the split fingerprint and complete membership. Its only path to confirmatory pixels is automated processing after protocol freeze. No confirmatory annotations, choice of parameters, galleries or training draws enter this workflow.
+The audited manifest covers 5,190 source entries. The existing frozen mapping selects all 5,050 eligible IDs, with 3,787 train, 505 validation and 758 confirmatory. The writer validates the split fingerprint and complete membership. Its only path to confirmatory pixels is automated processing after protocol freeze. No confirmatory annotations, choice of parameters, galleries or training draws enter this workflow.
 
 ## On-disk contract
 
@@ -38,7 +38,7 @@ The region map divides foreground at one quarter of the maximum inner distance t
 
 ## Training-time transforms
 
-Training reads the chosen native PNG directly. It applies independent 0.5 horizontal and vertical flips and samples rotation uniformly in ±15°. The rotated extent fits inside the output, including corner specimens. Optional shrinking and translation fit within the remaining canvas. The proposed suite sets both to zero. RGB downsampling uses the registered antialiased bicubic filter, supports use area averaging, and rotation uses bicubic RGB and bilinear soft supports. All planes share geometry. The square output uses neutral 128 for image padding and zero support in padding. Validation uses deterministic centered letterboxing. No photometric adjustment, grayscale conversion, random erasing, MixUp or CutMix is applied in the study matrix.
+Training reads the chosen native PNG directly. It applies independent 0.5 horizontal and vertical flips and samples rotation uniformly in ±15°. The rotated extent fits inside the output, including corner specimens. Optional shrinking and translation fit within the remaining canvas. The frozen suite sets both to zero. RGB downsampling uses the registered antialiased bicubic filter, supports use area averaging, and rotation uses bicubic RGB and bilinear soft supports. All planes share geometry. The square output uses neutral 128 for image padding and zero support in padding. Validation uses deterministic centered letterboxing. No photometric adjustment, grayscale conversion, random erasing, MixUp or CutMix is applied in the study matrix.
 
 The study uses 384 and 512. ConvNeXt-DINO and ConvNeXt V2 also support 224. The 38-run reference uses Swin V2 Base and MaxViT Base at 384. ImageNet normalization applies to both ConvNeXts and Swin V2. MaxViT Base uses mean and standard deviation 0.5 for every channel. The indexed cache is shared across these resolutions. Relative color inputs and their validity bit are zeroed unless `data.background_descriptors=true`. Configuration validation forbids background descriptors with segmented images. The cropped relative-color arm intentionally reads full-image conservative background statistics.
 

@@ -36,6 +36,7 @@ def test_verified_location_receipt(project):
 def test_temperature_and_tied_risk():
     records = [
         {
+            "partition": "val",
             "truth": y,
             "sample_id": str(y),
             "target_attributes": {a: (y >> (2 - j)) & 1 for j, a in enumerate(ATTRS)},

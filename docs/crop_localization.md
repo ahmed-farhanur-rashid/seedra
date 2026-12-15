@@ -47,7 +47,7 @@ The replay verified both original report hashes, the live recipe and implementat
 The first two commands below are safe to inspect or reproduce now. The proposal command reads the locked evidence without selecting cases. Regression uses only the old cohort and writes its own versioned reports.
 
 ```bash
-cd /home/ahmed-farhanur-rashid/my-projects/hybrid-seed-net
+# Run from the seedra repository root.
 .venv/bin/python scripts/crop_validation.py propose --root .
 .venv/bin/python scripts/crop_validation.py regression --root .
 ```

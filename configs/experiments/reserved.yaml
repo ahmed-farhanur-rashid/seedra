@@ -1,5 +1,5 @@
 data:
-  split_version: development_frozen_v1
+  split_version: classification_v2
   view: segmented
   size: 384
   rotation: 15.0
@@ -9,9 +9,9 @@ data:
   cache_version: native_union_v1
 split:
   kind: frozen
-  seed: 20261211
-  val: 0.2
-  test: 0.25
+  seed: 20261215
+  val: 0.10
+  test: 0.15
 training:
   device: cuda
   precision: bf16
@@ -27,4 +27,4 @@ training:
   clip: 1.0
   warmup: 0.075
   schedule: cosine
-  calibration_fraction: 0.15
+  calibration_fraction: 0.0

@@ -29,7 +29,9 @@ def cached(root, directory):
         != meta["checkpoint_sha256"]
     ):
         raise ValueError("evaluation checkpoint mismatch")
-    rows, m, _, _ = read_split(root, cfg)
+    rows, m, _, split = read_split(root, cfg)
+    if split != meta["split"] or meta["partition"] not in ("val", "test"):
+        raise ValueError("unknown calibration cohort")
     audited = {r["sample_id"]: r for r in rows}
     data = json.loads((d / "predictions.json").read_text())
     part = meta["partition"]
@@ -50,6 +52,8 @@ def cached(root, directory):
 
 
 def temperatures(records, attrs):
+    if not records or any(r.get("partition") != "val" for r in records):
+        raise ValueError("temperature fitting requires validation predictions")
     keys = records[0]["logits"].keys()
     fitted = {}
     if keys != set(attrs) and keys != {*attrs, "joint"} and keys != {"joint"}:
@@ -104,18 +108,19 @@ def apply(records, temps, attrs):
 
 def calibration_job(root, validation, target=None, *, require_existing=False):
     d, meta, cfg, records = cached(root, validation)
-    if meta["partition"] != "val" or cfg.training.calibration_fraction <= 0:
-        raise ValueError(
-            "requires a development evaluation with prospectively reserved calibration groups"
-        )
+    if meta["partition"] != "val":
+        raise ValueError("fit temperatures on development validation only")
+    reuse = cfg.training.calibration_fraction == 0
     directory = d / "temperature"
-    fit = [r for r in records if r["analysis_role"] == "calibration"]
+    fit = records if reuse else [r for r in records if r["analysis_role"] == "calibration"]
     identity = {
         "validation_digest": meta["predictions_sha256"],
         "checkpoint": meta["checkpoint_sha256"],
         "run": meta["run_id"],
         "fit_ids": fingerprint(sorted(r["sample_id"] for r in fit)),
     }
+    if reuse:
+        identity.update(validation_reused_for_selection=True, fit_partition="val", n=len(fit))
     if require_existing and not (directory / "fit.sha256.json").is_file():
         raise ValueError("complete development calibration before confirmatory access")
     if target is None and not (directory / "fit.sha256.json").exists():
@@ -135,13 +140,17 @@ def calibration_job(root, validation, target=None, *, require_existing=False):
     other, ev, _, rows = cached(root, target)
     if ev["run_id"] != meta["run_id"] or ev["checkpoint_sha256"] != meta["checkpoint_sha256"]:
         raise ValueError("use cached logits from the same checkpoint")
-    held = [r for r in rows if r["analysis_role"] in ("assessment", "test")]
+    held = rows if reuse else [r for r in rows if r["analysis_role"] in ("assessment", "test")]
     if not held:
         raise ValueError("no independent scoring records")
     calibrated = apply(held, fit_record["temperatures"], cfg.model.attributes)
     dest = other / ("calibrated-" + fingerprint(fit_record)[:16])
     names = ["/".join(v) for v in vocabulary(cfg.model.attributes)["joint"]]
     provenance = {"fit": fit_record, "target_sha": ev["predictions_sha256"]}
+    if reuse:
+        provenance["assessment"] = (
+            "in_sample_reused_validation" if ev["partition"] == "val" else "confirmatory"
+        )
     if dest.exists():
         if json.loads((dest / "provenance.json").read_text()) != provenance:
             raise ValueError("calibrated report identity mismatch")

@@ -5,7 +5,7 @@
 ## Start the workstation
 
 ```bash
-cd /home/ahmed-farhanur-rashid/my-projects/hybrid-seed-net
+# Run from the seedra repository root.
 .venv/bin/python tools/annotate.py --root . --verification --port 8765
 ```
 

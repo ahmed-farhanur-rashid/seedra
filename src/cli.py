@@ -52,7 +52,7 @@ def parser():
         op.add_argument("--workers", type=int, default=1)
         op.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
         if name == "freeze":
-            op.add_argument("--authorization", choices=("research_v1",))
+            op.add_argument("--authorization", choices=("research_v2",))
         if name == "build":
             op.add_argument(
                 "--sample-per-class",
@@ -119,6 +119,14 @@ def parser():
     resume.add_argument("--root", type=Path, required=True)
     resume.add_argument("--run-id", required=True)
     resume.add_argument("--dry-run", action="store_true")
+    op = cmds.add_parser("stage-results")
+    op.add_argument("--root", required=True, type=Path)
+    op.add_argument("--spec", default="configs/experiments/staged.yaml")
+    op.add_argument("--stage", action="append", default=[])
+    op.add_argument("--label", action="append", default=[])
+    mode = op.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true")
+    mode.add_argument("--execute-approved-spec", action="store_true")
     op = cmds.add_parser("matrix")
 
     op.add_argument("--root", type=Path, required=True)
@@ -291,6 +299,10 @@ def dispatch(a):
 
             return inspect_errors(root, a.run_id, a.limit, a.cam)
         return compare(root, a.left, a.right, a.vary)
+    if a.command == "stage-results":
+        from .evaluation.stages import collect
+
+        return collect(root, a.spec, a.stage, a.label, a.execute_approved_spec)
     if a.command == "matrix":
         from .training.matrix import matrix
 
@@ -350,7 +362,11 @@ def dispatch(a):
         from .data import manifest
 
         if a.operation == "freeze":
+            from .data import classification
             from .data.holdout import freeze, reconcile
+
+            if cfg.data.split_version == classification.VERSION:
+                return classification.freeze(root, cfg, a.dry_run)
 
             if a.dry_run:
                 return reconcile(root, cfg, root / "no-upload/agent-reviews/results")["fingerprint"]

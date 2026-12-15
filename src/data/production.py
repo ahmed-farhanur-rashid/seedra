@@ -10,9 +10,9 @@ from . import native
 from .manifest import manifest_dir
 from .splits import split_dir
 
-VERSION = "research_v1"
+VERSION = "research_v2"
 CACHE = "native_union_v1"
-APPROVAL = "bf9ef697c81a6af7541c6f916d40ce4a98fc5bb032f333555e7935a889b5be24"
+APPROVAL = "81a280068703ad73dde0206a428f1fe9f35f5f765558883d510fe619080c7da9"
 
 
 def approval(root):
