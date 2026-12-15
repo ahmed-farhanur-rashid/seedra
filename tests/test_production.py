@@ -9,13 +9,13 @@ import pytest
 import yaml
 from PIL import Image
 
-from src.config import load
-from src.crop import localization
-from src.data import native, offline, production
-from src.data.manifest import audit
-from src.data.splits import make_split, read_split
-from src.schema import file_hash, fingerprint, publish_json
-from src.segmentation import candidates, methods, routing
+from seedra.config import load
+from seedra.crop import localization
+from seedra.data import native, offline, production
+from seedra.data.manifest import audit
+from seedra.data.splits import make_split, read_split
+from seedra.schema import file_hash, fingerprint, publish_json
+from seedra.segmentation import candidates, methods, routing
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -224,9 +224,9 @@ def test_cached_replay_coordinates_and_descriptor_verification(tmp_path, monkeyp
 def test_synthetic_profile_schedule(monkeypatch):
     from torch import nn
 
-    from src.config import Config
-    from src.models import profile
-    from src.training import engine
+    from seedra.config import Config
+    from seedra.models import profile
+    from seedra.training import engine
 
     cfg = Config.model_validate({"data": {"size": 64}, "training": {"accumulation": 3, "batch": 2}})
     calls = []

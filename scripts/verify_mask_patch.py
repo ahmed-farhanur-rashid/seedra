@@ -7,11 +7,11 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from src.config import load
-from src.data.evidence import color_thumbnail, edge_mask, outside_mask, srgb
-from src.data.images import decode
-from src.data.splits import read_split
-from src.schema import confined
+from seedra.config import load
+from seedra.data.evidence import color_thumbnail, edge_mask, outside_mask, srgb
+from seedra.data.images import decode
+from seedra.data.splits import read_split
+from seedra.schema import confined
 
 
 def inspect(root, sample, x, y):

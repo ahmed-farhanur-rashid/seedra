@@ -4,11 +4,11 @@ import numpy as np
 import pytest
 from PIL import Image, ImageCms
 
-from src.data import native, offline
-from src.data.datasets import Samples
-from src.data.manifest import audit, verify_existing
-from src.data.splits import make_split, read_split
-from src.schema import file_hash
+from seedra.data import native, offline
+from seedra.data.datasets import Samples
+from seedra.data.manifest import audit, verify_existing
+from seedra.data.splits import make_split, read_split
+from seedra.schema import file_hash
 
 
 def test_native_decode_and_mask_fidelity(tmp_path):
@@ -150,9 +150,9 @@ def test_interrupted_native_build_and_verification(project, monkeypatch):
 
 @pytest.mark.parametrize("size", [224, 384, 512])
 def test_rotated_corner_support_and_photometry(size, monkeypatch):
-    from src.config import Config
-    from src.data.transforms import tensors
-    from src.models.registry import ENCODERS
+    from seedra.config import Config
+    from seedra.data.transforms import tensors
+    from seedra.models.registry import ENCODERS
 
     cfg = Config.model_validate(
         {
@@ -173,8 +173,8 @@ def test_rotated_corner_support_and_photometry(size, monkeypatch):
     arr[fg] = [255, 16, 16]
     bg = ~fg
     views, rec = native.make_views(Image.fromarray(arr), fg, bg, "")
-    monkeypatch.setattr("src.data.transforms.random.uniform", lambda lo, hi: hi)
-    monkeypatch.setattr("src.data.transforms.random.random", lambda: 0.0)
+    monkeypatch.setattr("seedra.data.transforms.random.uniform", lambda lo, hi: hi)
+    monkeypatch.setattr("seedra.data.transforms.random.random", lambda: 0.0)
     sample = tensors(views["cropped"], views["regions"], rec, cfg, True)
     support = sample["support"][0].numpy()
     mean, std = ENCODERS[cfg.model.name].mean, ENCODERS[cfg.model.name].std
@@ -190,7 +190,7 @@ def test_rotated_corner_support_and_photometry(size, monkeypatch):
 
 
 def test_frozen_extra_candidate_storage_sample_and_full_build(project, monkeypatch):
-    from src.segmentation import candidates
+    from seedra.segmentation import candidates
 
     root, cfg = project
     audit(root, cfg)

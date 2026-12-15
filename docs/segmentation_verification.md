@@ -152,7 +152,7 @@ The private report directory contains the audit, metrics, interval estimates, pe
 **Blocked by this result.** These commands document the workflow following a successful independent screen only. The existing freeze command checks the verification result and refuses this failed selection. Leave the selection and verification receipts intact.
 
 ```bash
-# Run from the seedra repository root.
+cd /home/ahmed-farhanur-rashid/my-projects/hybrid-seed-net
 set -e
 export OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 CUBLAS_WORKSPACE_CONFIG=:4096:8
 export HF_HUB_OFFLINE=1

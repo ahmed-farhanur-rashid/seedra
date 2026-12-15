@@ -11,9 +11,9 @@ from pathlib import Path
 from check_annotation import browser, navigate, server, until
 from PIL import Image
 
-from src.schema import fingerprint
-from src.segmentation import benchmark, candidates, protocols
-from src.segmentation.cohort import cohort
+from seedra.schema import fingerprint
+from seedra.segmentation import benchmark, candidates, protocols
+from seedra.segmentation.cohort import cohort
 
 
 def masks(base, recipe, case, cohort_id, variants):

@@ -296,68 +296,6 @@ wheels = [
 ]
 
 [[package]]
-name = "hybridseednet"
-version = "0.2.0"
-source = { editable = "." }
-dependencies = [
-    { name = "filelock" },
-    { name = "huggingface-hub" },
-    { name = "matplotlib" },
-    { name = "numpy" },
-    { name = "opencv-python-headless" },
-    { name = "pillow" },
-    { name = "pillow-heif" },
-    { name = "pydantic" },
-    { name = "pyyaml" },
-    { name = "scikit-learn" },
-    { name = "scipy" },
-    { name = "timm" },
-    { name = "torch" },
-    { name = "torchvision" },
-]
-
-[package.optional-dependencies]
-dev = [
-    { name = "pytest" },
-    { name = "ruff" },
-    { name = "websocket-client" },
-]
-raw = [
-    { name = "rawpy" },
-]
-search = [
-    { name = "optuna" },
-]
-segmentation = [
-    { name = "transformers" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "filelock", specifier = "==3.32.3" },
-    { name = "huggingface-hub", specifier = "==1.33.0" },
-    { name = "matplotlib", specifier = "==3.11.2" },
-    { name = "numpy", specifier = "==2.5.2" },
-    { name = "opencv-python-headless", specifier = "==5.0.0.93" },
-    { name = "optuna", marker = "extra == 'search'", specifier = "==5.0.0" },
-    { name = "pillow", specifier = "==12.3.0" },
-    { name = "pillow-heif", specifier = "==1.8.0" },
-    { name = "pydantic", specifier = "==2.13.5" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = "==9.1.1" },
-    { name = "pyyaml", specifier = "==6.0.3" },
-    { name = "rawpy", marker = "extra == 'raw'", specifier = "==0.27.1" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = "==0.16.9" },
-    { name = "scikit-learn", specifier = "==1.9.1" },
-    { name = "scipy", specifier = "==1.18.1" },
-    { name = "timm", specifier = "==1.0.30" },
-    { name = "torch", specifier = "==2.12.0", index = "https://download.pytorch.org/whl/cu130" },
-    { name = "torchvision", specifier = "==0.27.0", index = "https://download.pytorch.org/whl/cu130" },
-    { name = "transformers", marker = "extra == 'segmentation'", specifier = "==5.17.0" },
-    { name = "websocket-client", marker = "extra == 'dev'", specifier = "==1.9.2" },
-]
-provides-extras = ["dev", "search", "segmentation", "raw"]
-
-[[package]]
 name = "idna"
 version = "3.21"
 source = { registry = "https://pypi.org/simple" }
@@ -1048,6 +986,68 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/39/e7/979fd14e75008623df31ba70d6bb144700f68feadcea042021c06a05bf82/scipy-1.18.1-cp312-cp312-win_amd64.whl", hash = "sha256:5e4d44984abc0020154ea81b247adeddcc3ac5527b975ff798bd1ba0adc513c2", size = 36658278, upload-time = "2026-08-21T23:24:25.463Z" },
     { url = "https://files.pythonhosted.org/packages/c7/0b/e1525354ff9d7d5feb6d1b31af6d14072e5c91e9607b421fa1ec889660b3/scipy-1.18.1-cp312-cp312-win_arm64.whl", hash = "sha256:d65d448389b8436493abcf629cc94ad0cf32aecaf06e1acca1de53cc795f2f12", size = 24400588, upload-time = "2026-08-21T23:24:30.579Z" },
 ]
+
+[[package]]
+name = "seedra"
+version = "0.2.0"
+source = { editable = "." }
+dependencies = [
+    { name = "filelock" },
+    { name = "huggingface-hub" },
+    { name = "matplotlib" },
+    { name = "numpy" },
+    { name = "opencv-python-headless" },
+    { name = "pillow" },
+    { name = "pillow-heif" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
+    { name = "scikit-learn" },
+    { name = "scipy" },
+    { name = "timm" },
+    { name = "torch" },
+    { name = "torchvision" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "ruff" },
+    { name = "websocket-client" },
+]
+raw = [
+    { name = "rawpy" },
+]
+search = [
+    { name = "optuna" },
+]
+segmentation = [
+    { name = "transformers" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "filelock", specifier = "==3.32.3" },
+    { name = "huggingface-hub", specifier = "==1.33.0" },
+    { name = "matplotlib", specifier = "==3.11.2" },
+    { name = "numpy", specifier = "==2.5.2" },
+    { name = "opencv-python-headless", specifier = "==5.0.0.93" },
+    { name = "optuna", marker = "extra == 'search'", specifier = "==5.0.0" },
+    { name = "pillow", specifier = "==12.3.0" },
+    { name = "pillow-heif", specifier = "==1.8.0" },
+    { name = "pydantic", specifier = "==2.13.5" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = "==9.1.1" },
+    { name = "pyyaml", specifier = "==6.0.3" },
+    { name = "rawpy", marker = "extra == 'raw'", specifier = "==0.27.1" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = "==0.16.9" },
+    { name = "scikit-learn", specifier = "==1.9.1" },
+    { name = "scipy", specifier = "==1.18.1" },
+    { name = "timm", specifier = "==1.0.30" },
+    { name = "torch", specifier = "==2.12.0", index = "https://download.pytorch.org/whl/cu130" },
+    { name = "torchvision", specifier = "==0.27.0", index = "https://download.pytorch.org/whl/cu130" },
+    { name = "transformers", marker = "extra == 'segmentation'", specifier = "==5.17.0" },
+    { name = "websocket-client", marker = "extra == 'dev'", specifier = "==1.9.2" },
+]
+provides-extras = ["dev", "search", "segmentation", "raw"]
 
 [[package]]
 name = "setuptools"

@@ -8,10 +8,10 @@ from pathlib import Path
 
 import torch
 
-from src.config import Config
-from src.models.classifier import Classifier, objective
-from src.models.registry import ENCODERS
-from src.training.engine import initialize
+from seedra.config import Config
+from seedra.models.classifier import Classifier, objective
+from seedra.models.registry import ENCODERS
+from seedra.training.engine import initialize
 
 
 def smoke(root, weights, deterministic):

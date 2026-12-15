@@ -4,10 +4,10 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from src.segmentation import benchmark
-from src.segmentation.benchmark import export_views, read_mask, save_mask, scores
-from src.segmentation.methods import background_region
-from src.segmentation.review import confirm, rasterize, reference
+from seedra.segmentation import benchmark
+from seedra.segmentation.benchmark import export_views, read_mask, save_mask, scores
+from seedra.segmentation.methods import background_region
+from seedra.segmentation.review import confirm, rasterize, reference
 
 
 def test_binary_correction_order_and_preview():
@@ -75,7 +75,7 @@ def test_original_crop_and_failure(tmp_path):
 
 @pytest.mark.parametrize("extended", [False, True])
 def test_review_and_locked_comparison(tmp_path, monkeypatch, extended):
-    from src.segmentation import candidates
+    from seedra.segmentation import candidates
 
     cases = [
         {"id": "case" + str(i), "role": role, "raw_sha256": "sha" + str(i), "joint": 0}
@@ -174,7 +174,7 @@ def test_review_and_locked_comparison(tmp_path, monkeypatch, extended):
 
 
 def test_refinement_fallback(monkeypatch):
-    from src.segmentation import candidates
+    from seedra.segmentation import candidates
 
     mask = np.zeros((80, 80), bool)
     mask[23:55, 24:49] = True

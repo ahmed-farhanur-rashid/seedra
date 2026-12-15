@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from src.crop import localization, regression, reviewer, study
-from src.data import native
-from src.schema import fingerprint
+from seedra.crop import localization, regression, reviewer, study
+from seedra.data import native
+from seedra.schema import fingerprint
 
 
 def test_native_union_preserves_support_and_descriptors(tmp_path):

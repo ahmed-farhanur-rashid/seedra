@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "hybridseednet"
+name = "seedra"
 version = "0.2.0"
 description = "Reproducible seed image classification infrastructure"
 requires-python = ">=3.12,<3.13"
@@ -19,16 +19,16 @@ search = ["optuna==5.0.0"]
 segmentation = ["transformers==5.17.0"]
 raw = ["rawpy==0.27.1"]
 
-[project.scripts]
-hsn = "src.cli:main"
-
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["src", "src.*"]
-namespaces = false
+[tool.setuptools]
+package-dir = {seedra = "src"}
+packages = [
+  "seedra", "seedra.crop", "seedra.data", "seedra.evaluation",
+  "seedra.models", "seedra.segmentation", "seedra.training",
+]
 
 [tool.setuptools.package-data]
-"src.segmentation" = ["sam_large.json"]
+"seedra.segmentation" = ["sam_large.json"]
+"seedra.data" = ["records/sample_id_scheme_v1.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -45,3 +45,6 @@ explicit = true
 [tool.uv.sources]
 torch = { index = "pytorch" }
 torchvision = { index = "pytorch" }
+
+[tool.ruff.lint.isort]
+known-first-party = ["seedra"]

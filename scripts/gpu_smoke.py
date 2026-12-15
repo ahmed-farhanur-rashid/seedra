@@ -5,9 +5,9 @@ import time
 
 import torch
 
-from src.config import Config
-from src.models.classifier import Classifier
-from src.training.engine import epoch_pass, initialize
+from seedra.config import Config
+from seedra.models.classifier import Classifier
+from seedra.training.engine import epoch_pass, initialize
 
 
 def main():

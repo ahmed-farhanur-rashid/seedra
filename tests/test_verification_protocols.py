@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.schema import fingerprint, publish_json
-from src.segmentation import protocols, review
+from seedra.schema import fingerprint, publish_json
+from seedra.segmentation import protocols, review
 
 
 @pytest.fixture

@@ -461,3 +461,18 @@ def compare(root, left, right, vary=()):
         "mean_delta": float(np.mean(values)),
         "across_seed_sd": float(np.std(values, ddof=1)) if len(values) > 1 else None,
     }
+
+
+def preview_evaluation(root, rid, partition, authorize_test, checkpoint):
+    """Verify checkpoint availability without preparing a loader or consuming access."""
+    run, meta, _ = runs.get(root, rid)
+    if partition == "test" and not authorize_test:
+        raise ValueError("test evaluation requires explicit authorization")
+    if json.loads((run / "state.json").read_text())["status"] != "completed":
+        raise ValueError("completed run required")
+    runs.verified_checkpoint(root, meta, checkpoint)
+    return {
+        "partition": partition,
+        "checkpoint": meta["checkpoints"][checkpoint],
+        "writes": False,
+    }

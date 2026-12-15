@@ -5,13 +5,13 @@ import numpy as np
 import pytest
 import yaml
 
-from src.config import Config
-from src.data import manifest
-from src.data.splits import make_split, read_split, validation_roles
-from src.evaluation.metrics import calibration
-from src.evaluation.temperature import apply, temperatures
-from src.schema import ATTRS, canonical
-from src.training import search
+from seedra.config import Config
+from seedra.data import manifest
+from seedra.data.splits import make_split, read_split, validation_roles
+from seedra.evaluation.metrics import calibration
+from seedra.evaluation.temperature import apply, temperatures
+from seedra.schema import ATTRS, canonical
+from seedra.training import search
 
 
 def test_verified_location_receipt(project):
@@ -57,7 +57,7 @@ def test_selection_group_separation(project):
     manifest.audit(root, cfg)
     make_split(root, cfg)
     _, mapping, _, _ = read_split(root, cfg)
-    from src.data.splits import split_dir
+    from seedra.data.splits import split_dir
 
     path = split_dir(root, cfg) / "split.json"
     split = json.loads(path.read_text())
@@ -106,9 +106,9 @@ def test_sqlite_wrapper_with_mock_trainer(tmp_path, monkeypatch):
 def test_end_to_end_cached_calibration(tmp_path):
     from conftest import fixture_project
 
-    from src.evaluation.suite import schedule
-    from src.evaluation.temperature import calibration_job
-    from src.training.engine import train
+    from seedra.evaluation.suite import schedule
+    from seedra.evaluation.temperature import calibration_job
+    from seedra.training.engine import train
 
     root = tmp_path
     cfg = fixture_project(root, per_class=26)
@@ -129,7 +129,7 @@ def test_end_to_end_cached_calibration(tmp_path):
         assert all(len(r["probability"]) == 8 and len(r["heads"]) == 3 for r in record)
     val = results[1]["result"]
     assert calibration_job(root, val, val)["status"] == "verified existing"
-    from src.data.holdout import allow_checkpoint
+    from seedra.data.holdout import allow_checkpoint
 
     spec.write_text("operations: [test, calibrated_test]")
     assert not allow_checkpoint(root, rid, "best")["authorized"]

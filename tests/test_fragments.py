@@ -4,9 +4,9 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from src.data import native
-from src.segmentation import benchmark, candidates, routing
-from src.segmentation.methods import resize_mask
+from seedra.data import native
+from seedra.segmentation import benchmark, candidates, routing
+from seedra.segmentation.methods import resize_mask
 
 
 def pair():

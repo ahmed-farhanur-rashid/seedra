@@ -209,7 +209,9 @@ def load(root, model=None, experiment=None, overrides=()):
 
 
 def options(parser: argparse.ArgumentParser):
-    parser.add_argument("--root", required=True, type=Path, help="Explicit project root")
+    parser.add_argument(
+        "--root", default=Path("."), type=Path, help="Project root (default: current directory)"
+    )
     parser.add_argument("--model-preset")
     parser.add_argument("--config", help="Experiment overlay relative to root")
     parser.add_argument("--set", action="append", default=[], metavar="PATH=VALUE")

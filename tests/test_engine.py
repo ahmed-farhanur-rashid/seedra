@@ -3,14 +3,13 @@ import json
 import pytest
 import torch
 
-from src.cli import main
-from src.config import load
-from src.data.manifest import audit
-from src.data.splits import make_split
-from src.models.classifier import Classifier, class_weights
-from src.training import runs
-from src.training.engine import train
-from src.training.matrix import matrix
+from seedra.config import load
+from seedra.data.manifest import audit
+from seedra.data.splits import make_split
+from seedra.models.classifier import Classifier, class_weights
+from seedra.training import runs
+from seedra.training.engine import train
+from seedra.training.matrix import matrix
 
 
 def setup_run(root):
@@ -28,10 +27,10 @@ training: {epochs: 3, batch: 8, workers: 2, class_weights: true, schedule: cosin
 def test_epoch_resume(project, monkeypatch):
     root, _ = project
     cfg = setup_run(root)
-    from src.data.datasets import Samples
+    from seedra.data.datasets import Samples
 
     original = Samples.__getitem__
-    from src.data.splits import read_split
+    from seedra.data.splits import read_split
 
     rows, mapping, _, _ = read_split(root, cfg)
 
@@ -77,10 +76,10 @@ def test_epoch_resume(project, monkeypatch):
     assert torch.equal(weights["joint"], torch.ones(8))
 
 
-def test_matrix_cli(project):
+def test_matrix_script(project, run_script):
     root, _ = project
     setup_run(root)
-    assert main(["train", "--root", str(root), "--dry-run"]) == 0
+    run_script("train", "--root", root, "--dry-run")
     spec = root / "matrix.yaml"
     spec.write_text("entries: [{}]\nseeds: [1, 2]\nmax_runs: 2\nmax_seconds: 60")
     assert len(matrix(root, "matrix.yaml")["runs"]) == 2
@@ -91,8 +90,8 @@ def test_matrix_cli(project):
 
 
 def test_tiny_batch_overfit():
-    from src.config import Config
-    from src.training.engine import epoch_pass, initialize
+    from seedra.config import Config
+    from seedra.training.engine import epoch_pass, initialize
 
     cfg = Config.model_validate({"data": {"size": 64}})
     initialize(cfg)

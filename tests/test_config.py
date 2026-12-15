@@ -1,11 +1,10 @@
 import pytest
 
-from src.cli import main
-from src.config import load
-from src.schema import fingerprint, joint_id, vocabulary
+from seedra.config import load
+from seedra.schema import fingerprint, joint_id, vocabulary
 
 
-def test_layers(tmp_path, monkeypatch):
+def test_layers(tmp_path, monkeypatch, run_script):
     (tmp_path / "configs").mkdir()
     (tmp_path / "configs/default.yaml").write_text("training: {batch: 4}")
     (tmp_path / "m.yaml").write_text("training: {batch: 6, epochs: 3}")
@@ -13,7 +12,7 @@ def test_layers(tmp_path, monkeypatch):
     monkeypatch.chdir("/")
     cfg = load(tmp_path, "m.yaml", "e.yaml", ["training.batch=10"])
     assert (cfg.training.batch, cfg.training.epochs) == (10, 3)
-    assert main(["config", "--root", str(tmp_path), "--dry-run"]) == 0
+    run_script("train", "--show-config", "--root", tmp_path, "--dry-run")
     assert fingerprint({"a": 1, "b": 2}) == fingerprint({"b": 2, "a": 1})
     for i, labels in enumerate(vocabulary()["joint"]):
         assert joint_id(labels) == i

@@ -30,6 +30,15 @@ from ..schema import (
 )
 from .images import decode, letterbox, phash
 
+# Verbatim UUID domain from the archived primary_v1 manifest, independent of project naming.
+SCHEME_RECORD = Path(__file__).parent / "records/sample_id_scheme_v1.txt"
+if file_hash(SCHEME_RECORD) != "5e802909bf9103562038b0037a221fd94d15164fa39e50d87ab4b9e3dcb3b853":
+    raise ValueError("archived sample identity scheme changed")
+SAMPLE_ID_SCHEME = SCHEME_RECORD.read_text().strip()
+SAMPLE_ID_PREFIX = SAMPLE_ID_SCHEME.removeprefix("uuid5-url-").removesuffix(
+    "original-relative-path"
+)
+
 META = ("wave", "capture_id", "lot_id", "specimen_id")
 EXTENSIONS = {
     "JPEG": {".jpg", ".jpeg"},
@@ -211,7 +220,7 @@ def inspect_row(raw, rel, record, exists):
     if not valid or len(parts) != 4 or tuple(parts[:3]) != labels:
         reasons.append("label_path_mismatch")
     result = {
-        "sample_id": uuid.uuid5(uuid.NAMESPACE_URL, "hsn-source-v1/" + rel).hex,
+        "sample_id": uuid.uuid5(uuid.NAMESPACE_URL, SAMPLE_ID_PREFIX + rel).hex,
         "relative_path": rel,
         **dict(zip(ATTRS, labels)),
         "joint": joint_id(labels) if valid else -1,
@@ -335,7 +344,7 @@ def audit(root, cfg, workers=0):
             "schema": 1,
             "labels": vocabulary(),
             "fields": list(rows[0]),
-            "sample_id_scheme": "uuid5-url-hsn-source-v1/original-relative-path",
+            "sample_id_scheme": SAMPLE_ID_SCHEME,
             "phash": {"algorithm": "DCT-32-low8", "max_hamming": 4, "use": "diagnostic"},
             "source_sha256": file_hash(dest / "source.csv"),
             "sha256": file_hash(dest / "manifest.csv"),
@@ -371,7 +380,7 @@ def read_manifest(root, cfg, *, relocating=False):
         receipt = base / "location.json"
         if not receipt.is_file() or json.loads(receipt.read_text()) != location(root, cfg, meta):
             raise ValueError(
-                "raw root changed: run hsn data migration --root . to verify source bytes"
+                "raw root changed: run python scripts/audit_dataset.py migration --root . to verify source bytes"
             )
     with path.open(newline="") as f:
         rows = list(csv.DictReader(f))
@@ -400,3 +409,43 @@ def contact_sheet(root, cfg, target):
         out.save(dest / "sheet.jpg")
         (dest / "lineage.json").write_text(canonical(selected))
     return str(target)
+
+
+def audit_task(root, cfg, args):
+    """Preserve separate publication gates for partitions, audits and contact sheets."""
+    if args.operation != "audit" and (args.workers or args.verify_existing or args.exact_bytes):
+        raise ValueError("audit options require the audit operation")
+    if args.operation == "freeze":
+        from . import classification
+        from .holdout import freeze, reconcile
+
+        if cfg.data.split_version == classification.VERSION:
+            return classification.freeze(root, cfg, args.dry_run)
+
+        if args.dry_run:
+            return reconcile(root, cfg, root / "no-upload/agent-reviews/results")["fingerprint"]
+        return freeze(root, cfg)
+    if args.operation == "split":
+        from .splits import make_split
+
+        return make_split(root, cfg, args.dry_run)
+    if args.operation == "migration":
+        return migration(root, cfg, args.dry_run)
+    if args.operation == "audit":
+        if args.dry_run:
+            return dict(
+                inventory(root, cfg, args.exact_bytes),
+                destination=str(manifest_dir(root, cfg)),
+            )
+        if args.verify_existing:
+            return verify_existing(root, cfg, args.workers or 1)
+        return audit(root, cfg, args.workers)
+    if args.operation == "contact-sheet":
+        target = confined(root, "outputs/reports/contact-" + cfg.data.version)
+        if args.dry_run:
+            return dict(inventory(root, cfg), destination=str(target))
+        from .holdout import SOURCE
+
+        if file_hash(confined(root, cfg.data.catalog)) == SOURCE:
+            raise ValueError("use development-only diagnostic sheets for primary data")
+        return contact_sheet(root, cfg, target)

@@ -1,9 +1,9 @@
 import pytest
 import torch
 
-from src.config import Config
-from src.models.classifier import Classifier, objective, probabilities
-from src.models.registry import ENCODERS
+from seedra.config import Config
+from seedra.models.classifier import Classifier, objective, probabilities
+from seedra.models.registry import ENCODERS
 
 
 @pytest.mark.parametrize("name", list(ENCODERS))

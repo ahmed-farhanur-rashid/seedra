@@ -1,9 +1,9 @@
 import pytest
 from PIL import Image
 
-from src.data.images import decode, representation
-from src.data.manifest import audit, inventory, near_pairs, read_manifest
-from src.schema import file_hash
+from seedra.data.images import decode, representation
+from seedra.data.manifest import audit, inventory, near_pairs, read_manifest
+from seedra.schema import file_hash
 
 
 def test_integrity(project):
@@ -66,7 +66,7 @@ def test_paths(project, bad):
 
 
 def test_pixel_conflicts_and_stable_ids(project):
-    from src.data.manifest import exact_summary, source
+    from seedra.data.manifest import exact_summary, source
 
     root, cfg = project
     raw, _, actual = source(root, cfg)

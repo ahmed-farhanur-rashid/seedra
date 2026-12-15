@@ -1,16 +1,15 @@
-"""Create a new, small synthetic project and use the installed CLI end to end."""
+"""Create a new, small synthetic project and exercise the Python scripts end to end."""
 
 import argparse
 import csv
 import json
-import os
 import subprocess
-import sysconfig
+import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from src.schema import vocabulary
+from seedra.schema import vocabulary
 
 
 def main():
@@ -48,15 +47,17 @@ def main():
         writer = csv.DictWriter(stream, fieldnames=rows[0])
         writer.writeheader()
         writer.writerows(rows)
-    hsn = Path(sysconfig.get_path("scripts")) / ("hsn.exe" if os.name == "nt" else "hsn")
 
-    def cli(*args):
-        return json.loads(subprocess.check_output([hsn, *args, "--root", root], text=True))
+    def script(name, *args):
+        path = Path(__file__).with_name(name + ".py")
+        return json.loads(
+            subprocess.check_output([sys.executable, path, *args, "--root", root], text=True)
+        )
 
-    cli("data", "audit")
-    cli("data", "split")
-    run = cli("train")
-    result = cli("evaluate", "--run-id", run["id"])
+    script("audit_dataset")
+    script("audit_dataset", "split")
+    run = script("train")
+    result = script("evaluate", "--run-id", run["id"])
     print(json.dumps({"root": str(root), "run": run, "validation": result}, indent=2))
 
 

@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from src.segmentation.review import serve
+from seedra.segmentation.review import serve
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

@@ -1,9 +1,9 @@
 import pytest
 
-from src.config import Protocol
-from src.data.datasets import loader
-from src.data.manifest import audit
-from src.data.splits import assign, make_split, read_split, train_subset, validate
+from seedra.config import Protocol
+from seedra.data.datasets import loader
+from seedra.data.manifest import audit
+from seedra.data.splits import assign, make_split, read_split, train_subset, validate
 
 
 def test_integration(project):
@@ -30,7 +30,7 @@ def test_integration(project):
 def test_constraints(project):
     root, c = project
     audit(root, c)
-    from src.data.manifest import read_manifest
+    from seedra.data.manifest import read_manifest
 
     rows, _ = read_manifest(root, c)
     with pytest.raises(ValueError):

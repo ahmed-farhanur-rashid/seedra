@@ -3,14 +3,13 @@ import json
 import numpy as np
 import pytest
 
-from src.cli import main
-from src.config import Config
-from src.data.images import decode
-from src.data.manifest import audit
-from src.data.splits import make_split, read_split
-from src.evaluation.diagnostics import classical, features
-from src.evaluation.metrics import binary, classification, summarize
-from src.evaluation.report import compare, coverage
+from seedra.config import Config
+from seedra.data.images import decode
+from seedra.data.manifest import audit
+from seedra.data.splits import make_split, read_split
+from seedra.evaluation.diagnostics import classical, features
+from seedra.evaluation.metrics import binary, classification, summarize
+from seedra.evaluation.report import compare, coverage
 
 
 def test_hand_calculations():
@@ -49,21 +48,19 @@ def test_classical_train_only(project, kind):
     assert {m[i] for i in report["val_ids"]} == {"val"}
 
 
-def test_cli_to_report(project, capsys):
+def test_scripts_to_report(project, run_script):
     root, _ = project
     (root / "configs/default.yaml").write_text("data: {size: 64}\nmodel: {name: resnet18}\n")
     common = ["--root", str(root)]
 
-    def cli(*args):
-        assert main([*args, *common]) == 0
-        return json.loads(capsys.readouterr().out)
+    def script(name, *args):
+        return json.loads(run_script(name, *args, *common).stdout)
 
-    cli("data", "audit")
-    cli("data", "split")
-    rid = cli("train")["id"]
-    e = cli("evaluate", "--run-id", rid)["evaluation"]
-    assert main(["evaluate", "--run-id", rid, "--partition", "test", *common]) == 2
-    capsys.readouterr()
+    script("audit_dataset")
+    script("audit_dataset", "split")
+    rid = script("train")["id"]
+    e = script("evaluate", "--run-id", rid)["evaluation"]
+    run_script("evaluate", "--run-id", rid, "--partition", "test", *common, expected=2)
     assert all(
         (root / e / name).is_file()
         for name in (
@@ -78,7 +75,7 @@ def test_cli_to_report(project, capsys):
             "reliability.svg",
         )
     )
-    other = cli("evaluate", "--run-id", rid)["evaluation"]
+    other = script("evaluate", "--run-id", rid)["evaluation"]
     assert e != other and compare(root, [e], [other])["mean_delta"] == 0.0
     rows, mapping, _, _ = read_split(root, Config.model_validate({"data": {"size": 64}}))
 
@@ -89,17 +86,16 @@ def test_cli_to_report(project, capsys):
             / next(r["relative_path"] for r in rows if mapping.get(r["sample_id"]) == partition)
         )
 
-    assert main(["predict", "--image", fixture_image("test"), "--run-id", rid, *common]) == 2
-    assert (
-        main(["evaluate", "--run-id", rid, "--partition", "test", "--authorize-test", *common]) == 2
+    run_script("evaluate", "--image", fixture_image("test"), "--run-id", rid, *common, expected=2)
+    run_script(
+        "evaluate", "--run-id", rid, "--partition", "test", "--authorize-test", *common, expected=2
     )
-    capsys.readouterr()
-    pred = cli("predict", "--image", fixture_image("val"), "--run-id", rid)
+    pred = script("evaluate", "--image", fixture_image("val"), "--run-id", rid)
     assert len(pred["probability"]) == 8
-    assert cli("errors", "--run-id", rid, "--limit", "2", "--cam")
+    assert script("analyze_results", "errors", "--run-id", rid, "--limit", "2", "--cam")
     (root / "configs/default.yaml").write_text("data: {size: 64, view: grayscale}")
-    r2 = cli("train")["id"]
-    diff = cli("evaluate", "--run-id", r2)["evaluation"]
+    r2 = script("train")["id"]
+    diff = script("evaluate", "--run-id", r2)["evaluation"]
     with pytest.raises(ValueError, match="incomparable"):
         compare(root, [e], [diff])
     assert compare(root, [e], [diff], vary=["view"])["allowed_preprocessing_differences"] == [
@@ -108,9 +104,9 @@ def test_cli_to_report(project, capsys):
 
 
 def test_checkpoint_holdout_ledger(tmp_path):
-    from src.data.datasets import Samples, loader
-    from src.data.holdout import record_access
-    from src.schema import canonical
+    from seedra.data.datasets import Samples, loader
+    from seedra.data.holdout import record_access
+    from seedra.schema import canonical
 
     with pytest.raises(ValueError, match="approved checkpoint"):
         loader(tmp_path, Config(), [], {}, "test")
@@ -137,8 +133,8 @@ def test_prediction_compatibility(tmp_path):
     import shutil
     from pathlib import Path
 
-    from src.evaluation.report import comparison_key
-    from src.training.runs import prediction_abi
+    from seedra.evaluation.report import comparison_key
+    from seedra.training.runs import prediction_abi
 
     cfg = Config()
     source = tmp_path / "src"

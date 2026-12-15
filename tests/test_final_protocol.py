@@ -9,15 +9,15 @@ import pytest
 import torch
 import yaml
 
-from src.config import load
-from src.data import classification, holdout, production
-from src.data.manifest import audit
-from src.data.splits import make_split, read_split, validation_roles
-from src.evaluation.stages import collect
-from src.evaluation.temperature import temperatures
-from src.models.classifier import objective, probabilities
-from src.models.seedra import EvidenceReadout
-from src.schema import ATTRS, file_hash
+from seedra.config import load
+from seedra.data import classification, holdout, production
+from seedra.data.manifest import audit
+from seedra.data.splits import make_split, read_split, validation_roles
+from seedra.evaluation.stages import collect
+from seedra.evaluation.temperature import temperatures
+from seedra.models.classifier import objective, probabilities
+from seedra.models.seedra import EvidenceReadout
+from seedra.schema import ATTRS, file_hash
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -115,8 +115,8 @@ def test_default_no_reservation_or_temperature_fit():
 
 
 def test_stage_reporting_and_optional_validation_reuse(project):
-    from src.evaluation.suite import schedule
-    from src.training.engine import train
+    from seedra.evaluation.suite import schedule
+    from seedra.training.engine import train
 
     root, _ = project
     (root / "configs/default.yaml").write_text(
@@ -146,9 +146,9 @@ def test_stage_reporting_and_optional_validation_reuse(project):
 
 
 def test_staged_budget_and_available_menu(monkeypatch):
-    from src.models.registry import ENCODERS
-    from src.schema import fingerprint
-    from src.training import matrix
+    from seedra.models.registry import ENCODERS
+    from seedra.schema import fingerprint
+    from seedra.training import matrix
 
     def preview(root, cfg, dry):
         assert dry and cfg.data.split_version == classification.VERSION

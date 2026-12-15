@@ -228,7 +228,12 @@ def create(root, cfg, ident):
 
     source = Path(__file__).resolve().parents[1]
     with zipfile.ZipFile(run / "source.zip", "x", zipfile.ZIP_DEFLATED) as snapshot:
-        for p in sorted(source.rglob("*.py")):
+        # Include both package resources when preserving the executable source.
+        resources = [
+            source / "data/records/sample_id_scheme_v1.txt",
+            source / "segmentation/sam_large.json",
+        ]
+        for p in sorted([*source.rglob("*.py"), *resources]):
             snapshot.write(p, p.relative_to(source))
     if cfg.model.pretrained:
         tag = ENCODERS[cfg.model.name].weights

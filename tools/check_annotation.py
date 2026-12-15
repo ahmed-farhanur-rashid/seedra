@@ -17,10 +17,10 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 
-from src.schema import file_hash
-from src.segmentation import review
-from src.segmentation.benchmark import METHODS, recipe
-from src.segmentation.cohort import comparison_image, oriented
+from seedra.schema import file_hash
+from seedra.segmentation import review
+from seedra.segmentation.benchmark import METHODS, recipe
+from seedra.segmentation.cohort import comparison_image, oriented
 
 
 def fixture(root, verification=False):

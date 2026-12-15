@@ -1,6 +1,6 @@
 # Foreground isolation and human review
 
-[Current candidate generation, tuning, verification and freeze commands](research_runbook.md#2-generate-development-candidates-and-review-tuning-cases)
+[Current production workflow](production.md). The completed benchmark operations remain accessible through `python scripts/segmentation.py --help`. Preserve the sealed studies.
 
 The [independent verification](segmentation_verification.md) is complete. The locked method `fragment_individual` failed minimum crop containment. The [four-method tuning investigation](segmentation_targeted.md) and [historical 12-candidate study](segmentation_tuning.md) are preserved. The annotation instructions below describe the completed study.
 
@@ -9,8 +9,8 @@ The [independent verification](segmentation_verification.md) is complete. The lo
 From the checkout, launch the local tool and open the address it prints. Use the same port and browser to recover the last case. Saved drafts and verified references also live on disk.
 
 ```bash
-.venv/bin/python tools/annotate.py --root . --verification --port 8765
-.venv/bin/hsn segment status --root .
+python tools/annotate.py --root . --verification --port 8765
+python scripts/segmentation.py status --root .
 ```
 
 Enter a reviewer name. Inspect the green foreground overlay against the original, EXIF-oriented, full-resolution photo. Use zoom, Shift-drag panning, boundary view and adjustable opacity for fine defects. The case selector reopens an accepted mask, and corrections append a new revision. Include blemishes, damaged tissue and attached fragments. Exclude the photographic frame, shadows, unrelated objects and actual background visible through a hole. Skip a case for adjudication when the boundary remains unclear. It remains in the queue and denominator.

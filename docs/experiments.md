@@ -1,8 +1,8 @@
 # Development experiments
 
-The 38-run proposal is the reference. The additional 23-row menu includes overlapping controls. Both require operator approval. [Run-by-run matrix](experiment_matrix.md) · [Commands and prerequisites](research_runbook.md)
+The frozen plan contains 30 core runs and up to eight conditional repeats. The 23-row menu includes overlapping controls. [Run-by-run matrix](experiment_matrix.md) · [Commands and prerequisites](production.md)
 
-The fixed development run order, measured controls and stop decision are recorded in the [phase-two experimental handover](phase_two.md). All twelve neural positions are unstarted. A new isolation decision is needed before a matched neural screen can answer the intended question.
+The fixed development run order, measured controls and stop decision are recorded in the [phase-two experimental handover](phase_two.md). That earlier pilot is closed. [The current authorization](../configs/production/research_v2.json) applies to the revised partitions with both historical failures preserved.
 
 The six class-aware controls use identical training and validation IDs. Missing values are imputed using training medians. Training-fitted standardized features enter multinomial logistic regression. Predictions, probabilities, mask status, class supports and confusion matrices are retained per control. The protected validation plot uses a monochrome scale.
 

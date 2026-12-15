@@ -14,14 +14,16 @@ The staged plan has 30 primary development runs and up to eight additional seeds
 
 ## Quickstart
 
-Run from the `seedra` repository root with the shared Python 3.12 environment active. The installed distribution is `hybridseednet`, the Python package is `src` and the CLI is `hsn`. The local `.venv` symlink points to the shared environment. Avoid dependency synchronization in this environment.
+Run from the `seedra` repository root with the shared Python 3.12 environment active. Both the editable distribution and Python import are `seedra`. Run the Python files under `scripts/` directly. They share the implementation in `src/`. The local `.venv` symlink points to the shared environment. Avoid dependency synchronization in this environment.
 
 ```bash
-hsn --help
-hsn data freeze --root . --config configs/experiments/native.yaml --dry-run
+python scripts/train.py --help
+python scripts/audit_dataset.py freeze --root . --config configs/experiments/native.yaml --dry-run
 ```
 
 After a checkout move, follow the [editable install repair](docs/production.md#relocating-the-checkout). The model and data paths resolve relative to `--root`.
+
+[Script migration and fingerprint checks](docs/script_migration.md) · [Stage-by-stage runbook](docs/production.md#consolidated-manual-sequence)
 
 ## Reproduce the synthetic workflow
 
@@ -29,7 +31,7 @@ This Linux sequence creates a new temporary project, writes 40 generated images,
 
 ```bash
 smoke_parent=$(mktemp -d)
-OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 HF_HUB_OFFLINE=1 .venv/bin/python scripts/synthetic_smoke.py "$smoke_parent/project"
+OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 HF_HUB_OFFLINE=1 python scripts/synthetic_smoke.py "$smoke_parent/project"
 ```
 
 ## Inspect the local primary data
@@ -37,18 +39,18 @@ OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 HF_HUB_OFFLINE=1 .venv/bin/python scripts/sy
 Run both commands from the checkout. The second previews the location receipt for the existing audit bundle. Both leave the source and the research split untouched.
 
 ```bash
-.venv/bin/hsn data audit --root . --dry-run --exact-bytes
-.venv/bin/hsn data migration --root . --dry-run
+python scripts/audit_dataset.py audit --root . --dry-run --exact-bytes
+python scripts/audit_dataset.py migration --root . --dry-run
 ```
 
-The default catalog is `data/dataset.csv`. Each source key resolves against `data.raw`, currently `data/raw`, with `licensed/` and `unlicensed/` subtrees. The verified location receipt preserves the original audit and split identities. All configuration and artifact paths resolve against the explicit project root.
+The default catalog is `data/dataset.csv`. Each source key resolves against `data.raw`, currently `data/raw`, with `licensed/` and `unlicensed/` subtrees. The verified location receipt preserves the original audit and split identities. All configuration and artifact paths resolve against the project root (the current directory by default).
 
 ## Working tree
 
 ```text
 configs/                 defaults, model presets, frozen development and synthetic protocols
 src/
-  cli.py config.py schema.py
+  arguments.py config.py schema.py
   data/                  audit, image representations, partitions and datasets
   models/                encoder registry, native heads and SEEDRA evidence readout
   segmentation/          development cohort, candidates, benchmark and human review
@@ -65,4 +67,4 @@ data/                    protected primary files, optional manifests, splits and
 no-upload/               private specifications, reviewer reports and source evidence
 ```
 
-For the exact test record, historical inventory and limitations, see the implementation handover. CLI examples for prediction, comparison and resume are in the reproducibility guide. [Implementation handover](docs/implementation.md) · [Reproducibility](docs/reproducibility.md) · [Dataset](docs/dataset.md) · [Methodology](docs/methodology.md) · [Architecture](docs/architecture.md) · [Experiments](docs/experiments.md)
+For the exact test record, historical inventory and limitations, see the implementation handover. Python script examples for prediction, comparison and resume are in the reproducibility guide. [Implementation handover](docs/implementation.md) · [Reproducibility](docs/reproducibility.md) · [Dataset](docs/dataset.md) · [Methodology](docs/methodology.md) · [Architecture](docs/architecture.md) · [Experiments](docs/experiments.md)

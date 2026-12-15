@@ -3,11 +3,11 @@ import pytest
 import torch
 from PIL import Image, ImageDraw
 
-from src.config import Config
-from src.data.native import make_views
-from src.data.transforms import tensors
-from src.models.classifier import Classifier
-from src.models.seedra import EvidenceReadout, local_deviation, moments, tail_mean
+from seedra.config import Config
+from seedra.data.native import make_views
+from seedra.data.transforms import tensors
+from seedra.models.classifier import Classifier
+from seedra.models.seedra import EvidenceReadout, local_deviation, moments, tail_mean
 
 
 def batch(n, size):

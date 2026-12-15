@@ -5,7 +5,7 @@
 Run from the project root to regenerate. SVG keeps text editable in DejaVu Sans. PDF uses embedded TrueType fonts. PNG previews are 4,800 pixels wide at 600 dpi. Use the vector versions at full text width. The diagrams depict the protocol and model operations without implying classification findings.
 
 ```bash
-MPLCONFIGDIR=/tmp/hsn-mpl .venv/bin/python docs/figures/draw.py
+python docs/figures/draw.py
 ```
 
 **Figure 1.** Dataset assembly and allocation. Of 5,190 photographs, 140 belonged to conflicting exact-duplicate pairs. The remaining 5,050 photographs form 4,670 similarity groups. The 75:10:15 allocation retains the confirmatory subset exclusively from the original reserve while keeping all previously annotated groups in development.

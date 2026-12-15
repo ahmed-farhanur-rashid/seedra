@@ -294,3 +294,17 @@ def train(
             runs.state(run, "failed", reason=str(exc))
             raise
     return {"id": meta["id"], "status": "completed", "best_epoch": best_epoch}
+
+
+def resume_run(root, run_id, dry=False):
+    """Resolve the stored configuration and enforce checkpoint identity before resuming."""
+    run, meta, cfg = runs.get(root, run_id)
+    if dry:
+        if json.loads((run / "state.json").read_text())["status"] == "completed":
+            raise ValueError("completed run is immutable")
+        runs.verified_checkpoint(root, meta, "last", recover=True)
+        result = train(root, cfg, dry=True)
+        if result["fingerprint"] != meta["fingerprint"]:
+            raise ValueError("incompatible resume configuration, manifest or split")
+        return dict(result, resume=run_id)
+    return train(root, cfg, resume=run_id)

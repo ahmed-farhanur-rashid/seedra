@@ -1,0 +1,131 @@
+"""Direct execution, installed package data and non-executing safety checks."""
+
+import csv
+import json
+import subprocess
+import sys
+import zipfile
+from importlib.metadata import distribution
+from pathlib import Path
+
+import pytest
+
+import seedra
+from seedra.data import manifest
+from seedra.segmentation.candidates import pins
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_installed_package_and_records():
+    assert Path(seedra.__file__).resolve() == ROOT / "src/__init__.py"
+    assert not distribution("seedra").entry_points
+    assert pins()["revision"]
+    folder = ROOT / "data/manifests/primary_v1"
+    if not folder.is_dir():
+        pytest.skip("private inventory unavailable")
+    meta = json.loads((folder / "metadata.json").read_text())
+    assert meta["sample_id_scheme"] == manifest.SAMPLE_ID_SCHEME
+    # Recompute UUIDs without opening any photographs.
+    with (folder / "manifest.csv").open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 5190
+    for row in rows:
+        observed = manifest.inspect_row(ROOT, row["relative_path"], {}, False)
+        assert observed["sample_id"] == row["sample_id"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "audit_dataset",
+        "preprocess",
+        "verify_dataset",
+        "train",
+        "resume",
+        "run_experiments",
+        "profile",
+        "analyze_results",
+        "evaluate",
+        "tune",
+        "segmentation",
+        "crop_validation",
+    ],
+)
+def test_standalone_help(name, run_script, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    assert name + ".py" in run_script(name, "--help").stdout
+
+
+def test_schedule_requires_approval_and_preserves_default_reporting(run_script):
+    for name, operations in [
+        ("postprocess", ["curves", "validation"]),
+        ("temperature", ["validation", "fit", "assessment"]),
+        ("final", ["test"]),
+        ("temperature_final", ["test", "calibrated_test"]),
+    ]:
+        result = run_script(
+            "evaluate",
+            "--root",
+            ROOT,
+            "--spec",
+            f"configs/experiments/{name}.yaml",
+            "--run-id",
+            "preview",
+        )
+        assert json.loads(result.stdout)["planned"][0]["operations"] == operations
+    invalid = run_script(
+        "evaluate",
+        "--final-checkpoint",
+        "--dry-run",
+        "--authorize-test",
+        "--run-id",
+        "preview",
+        expected=2,
+    )
+    assert "cannot register" in invalid.stderr
+
+
+def test_profile_preview_and_recovery_guards(run_script, tmp_path):
+    result = run_script(
+        "profile",
+        "--root",
+        ROOT,
+        "--model-preset",
+        "configs/models/seedra.yaml",
+        "--training",
+        "--dry-run",
+    )
+    response = json.loads(result.stdout)
+    assert response["training"] and not response["writes"]
+    assert response["configuration"]["model"]["variant"] == "A6"
+    assert json.loads(run_script("run_experiments", "--root", tmp_path, "--status").stdout) == []
+    run_script("resume", "--root", tmp_path, "--run-id", "missing", "--dry-run", expected=2)
+    assert not (tmp_path / "outputs").exists()
+
+
+def test_standard_profiler_import_from_scripts():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import cProfile, profile; assert profile.Profile and cProfile.Profile and profile._Utils",
+        ],
+        check=True,
+        cwd=ROOT / "scripts",
+    )
+
+
+def test_source_snapshot_includes_identity_record(tmp_path):
+    from seedra.config import Config
+    from seedra.training import runs
+
+    cfg = Config()
+    identity = runs.identity(cfg, "manifest", "split")
+    run, _ = runs.create(tmp_path, cfg, identity)
+    with zipfile.ZipFile(run / "source.zip") as snapshot:
+        assert (
+            snapshot.read("data/records/sample_id_scheme_v1.txt")
+            == manifest.SCHEME_RECORD.read_bytes()
+        )
+        assert json.loads(snapshot.read("segmentation/sam_large.json")) == pins()

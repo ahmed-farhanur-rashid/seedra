@@ -3,9 +3,9 @@
 import argparse
 from pathlib import Path
 
-from src.models.registry import ENCODERS
-from src.models.weights import fetch
-from src.schema import canonical
+from seedra.models.registry import ENCODERS
+from seedra.models.weights import fetch
+from seedra.schema import canonical
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
