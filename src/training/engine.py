@@ -114,6 +114,26 @@ def epoch_pass(model, batches, cfg, weights, optimizer=None, deadline=None, sche
     }
 
 
+def optimizer_for(model, cfg):
+    groups = {}
+    for name, param in model.named_parameters():
+        if param.requires_grad:
+            lr = (
+                (cfg.training.backbone_lr or (5e-5 if cfg.model.pretrained else cfg.training.lr))
+                if name.startswith("encoder.")
+                else cfg.training.lr
+            )
+            decay = (
+                0
+                if param.ndim <= 1 or name.endswith(".bias") or ".grn." in name
+                else cfg.training.weight_decay
+            )
+            groups.setdefault((lr, decay), []).append(param)
+    return torch.optim.AdamW(
+        [{"params": params, "lr": lr, "weight_decay": wd} for (lr, wd), params in groups.items()]
+    )
+
+
 def train(
     root,
     cfg,
@@ -161,29 +181,7 @@ def train(
             model = Classifier(
                 cfg, allow_weights=allow_weights, restore=bool(resume), root=root
             ).to(cfg.training.device)
-            groups = {}
-            for name, param in model.named_parameters():
-                if param.requires_grad:
-                    lr = (
-                        (
-                            cfg.training.backbone_lr
-                            or (5e-5 if cfg.model.pretrained else cfg.training.lr)
-                        )
-                        if name.startswith("encoder.")
-                        else cfg.training.lr
-                    )
-                    decay = (
-                        0
-                        if param.ndim <= 1 or name.endswith(".bias") or ".grn." in name
-                        else cfg.training.weight_decay
-                    )
-                    groups.setdefault((lr, decay), []).append(param)
-            opt = torch.optim.AdamW(
-                [
-                    {"params": params, "lr": lr, "weight_decay": wd}
-                    for (lr, wd), params in groups.items()
-                ]
-            )
+            opt = optimizer_for(model, cfg)
             batches_per_epoch = len(loader(root, cfg, rows, mapping, "train"))
             steps = math.ceil(batches_per_epoch / cfg.training.accumulation) * cfg.training.epochs
             warm = round(steps * cfg.training.warmup)

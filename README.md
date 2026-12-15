@@ -2,7 +2,9 @@
 
 This package supports a primary-image study of recorded seed source category, crop and visible condition. The SEEDRA candidate and its matched baselines are implemented. Development controls exposed a foreground mask that selected a frame edge and treated the seed as background. The neural pilot stopped before training. The frozen cohort has 3,031 training, 757 validation and 1,262 confirmatory images. [Phase-two handover and reproduction](docs/phase_two.md)
 
-**Independent verification failed.** The frozen method `fragment_individual` passed seven of eight criteria. One of 120 crops retained 69.9974% of the reference foreground. Production preprocessing remains blocked. [Verification report](docs/segmentation_verification.md) · [Interactive report](outputs/reports/segmentation_v1/verification-2026-12-14/report.html) · [Tuning study](docs/segmentation_targeted.md)
+**[Manual production handover and commands](docs/production.md)** · On 15 December 2026 the project owner authorized classification research with `fragment_individual` and `proposal_union_v1` under the separate [research_v1 decision](configs/production/research_v1.json). Both historical failures stand. Freeze, dataset generation and training remain manual.
+
+**Independent verification failed.** The frozen method `fragment_individual` passed seven of eight criteria. One of 120 crops retained 69.9974% of the reference foreground. [Verification report](docs/segmentation_verification.md) · [Interactive report](outputs/reports/segmentation_v1/verification-2026-12-14/report.html) · [Tuning study](docs/segmentation_targeted.md)
 
 The separate [independent crop study](docs/independent_box_validation.md) also failed its strict containment criterion. The crop contained 62 of 64 submitted rectangles, with zero fallbacks. [Offline overlay gallery](outputs/reports/proposal_union_v1/independent_box_v1/review-2026-12-14/report.html) · [Original crop protocol](docs/crop_localization.md)
 

@@ -51,6 +51,8 @@ def parser():
         op.add_argument("--dry-run", action="store_true")
         op.add_argument("--workers", type=int, default=1)
         op.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+        if name == "freeze":
+            op.add_argument("--authorization", choices=("research_v1",))
         if name == "build":
             op.add_argument(
                 "--sample-per-class",
@@ -75,6 +77,7 @@ def parser():
     post.add_argument("--authorize-test", action="store_true")
     prof = cmds.add_parser("profile")
     options(prof)
+    prof.add_argument("--training", action="store_true", help="Profile synthetic training updates")
     cal = cmds.add_parser("calibrate")
     cal.add_argument("--root", type=Path, required=True)
     cal.add_argument("--validation", required=True)
@@ -303,9 +306,9 @@ def dispatch(a):
         )
     cfg = load(root, a.model_preset, a.config, a.set)
     if a.command == "profile":
-        from .models.profile import synthetic_profile
+        from .models.profile import synthetic_profile, training_profile
 
-        return synthetic_profile(cfg)
+        return training_profile(cfg) if a.training else synthetic_profile(cfg)
     if a.command == "tune":
         from .training.search import study
 
@@ -314,7 +317,7 @@ def dispatch(a):
         from .data.offline import freeze, process
 
         if a.operation == "freeze":
-            return freeze(root, cfg, a.dry_run, a.device)
+            return freeze(root, cfg, a.dry_run, a.device, a.authorization)
         return process(
             root,
             cfg,

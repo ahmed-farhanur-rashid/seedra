@@ -6,7 +6,7 @@ data:
   flip_h: 0.5
   flip_v: 0.5
   background_descriptors: false
-  cache_version: native_v1
+  cache_version: native_union_v1
 split:
   kind: frozen
   seed: 20261211

@@ -1,5 +1,6 @@
 data:
   split_version: development_frozen_v1
+  cache_version: native_union_v1
 split:
   kind: frozen
   seed: 20261211

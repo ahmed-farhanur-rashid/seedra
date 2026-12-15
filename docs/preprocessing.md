@@ -1,34 +1,34 @@
 # Native preprocessing methodology
 
-[Manual execution from annotation to final evaluation](research_runbook.md)
+[Current authorization and manual commands](production.md) · [Original research workflow](research_runbook.md)
 
-The locked method `fragment_individual` failed the [independent verification](segmentation_verification.md) on minimum crop containment. Production caching remains blocked. All 80 tuning references and 120 verification references have been archived with their histories.
+The locked method `fragment_individual` failed the [independent verification](segmentation_verification.md) on minimum crop containment. The [independent box study](independent_box_validation.md) also failed. On 15 December 2026 the owner separately authorized use of the revised crop for classification research under `research_v1`. All 80 tuning references and 120 verification references have been archived with their histories.
 
 ## Human decision and sample identity
 
 Reviewers work on the oriented source and can compare blinded candidates, reject them, edit outlines or start with an empty mask. Include broken edges, surface defects and attached tissue. Exclude the frame, cast shadow and unrelated structures. Reference masks are explicitly accepted, tied to the source hash and stored separately from machine predictions. An unresolved case stays in its designated cohort.
 
-Score the five original methods and every configured additional candidate on the 80 tuning cases. Selection uses the [eight acceptance gates and loss-aware ranking](segmentation_targeted.md#acceptance-and-selection). Only a locked choice can be scored on the 120 verification cases. Reports include per-case and aggregate IoU, Dice, foreground recall, boundary F1, catastrophic failures, contaminating pixels and tiles, foreground contamination and background coverage. Galleries show source, reference, candidate and sampled background for the lowest IoU, lowest recall, lowest boundary F1, highest contaminated tile count and highest IoU for each method. Read the measured value in the accompanying JSON when ties occur. If the verification screen fails, stop before production. A revised method needs a new independent verification design. The locked screen and boundary tolerance are documented in the [segmentation protocol](segmentation.md).
+Score the five original methods and every configured additional candidate on the 80 tuning cases. Selection uses the [eight acceptance gates and loss-aware ranking](segmentation_targeted.md#acceptance-and-selection). Only a locked choice can be scored on the 120 verification cases. Reports include per-case and aggregate IoU, Dice, foreground recall, boundary F1, catastrophic failures, contaminating pixels and tiles, foreground contamination and background coverage. Galleries show source, reference, candidate and sampled background for the lowest IoU, lowest recall, lowest boundary F1, highest contaminated tile count and highest IoU for each method. Read the measured value in the accompanying JSON when ties occur. The original screen stopped production on failure. The subsequent research authorization applies only to the versioned pipeline below and leaves that decision unchanged. The locked screen and boundary tolerance are documented in the [segmentation protocol](segmentation.md).
 
 The audited manifest covers 5,190 source entries. The existing frozen mapping selects all 5,050 eligible IDs, with 3,031 train, 757 validation and 1,262 confirmatory. The writer validates the split fingerprint and complete membership. Its only path to confirmatory pixels is automated processing after protocol freeze. No confirmatory annotations, choice of parameters, galleries or training draws enter this workflow.
 
 ## On-disk contract
 
-All paths below are relative to `data/preprocessed/`. `native_v1` identifies the first new recipe. An incompatible preprocessing change requires a new version. The old files are described under *Retiring the previous cache*.
+All paths below are relative to `data/preprocessed/`. `native_union_v1` identifies the authorized geometry. The mask-only `native_v1` namespace remains separate. An incompatible preprocessing change requires a new version. The old files are described under *Retiring the previous cache*.
 
 | Path | Contents and coordinates |
 |---|---|
-| `uncropped/native_v1/<id>.png` | Entire native, oriented, color-managed image |
-| `cropped/native_v1/<id>.png` | Rectangle around every selected mask pixel, expanded by 10% of its longest bounding-box side on each edge and clamped to the photo |
-| `segmented/native_v1/<id>.png` | Same rectangle and pixels as cropped, with all exterior pixels set to RGB (128,128,128) |
-| `masks/native_v1/<id>/support.png` | Native full-frame 1-bit foreground |
-| `masks/native_v1/<id>/background.png` | Native full-frame 1-bit conservative background, spatially separate from foreground |
-| `masks/native_v1/<id>/regions.png` | 8-bit native categorical map, with exterior 0, boundary 1 and interior 2 |
-| `records/native_v1/` | Frozen protocol, one JSON per ID and a complete index published last |
+| `uncropped/native_union_v1/<id>.png` | Entire native, oriented, color-managed image |
+| `cropped/native_union_v1/<id>.png` | Rectangle enclosing the validated localization proposal and final segmentation together, expanded by 10% of its longest bounding-box side on each edge and clamped to the photo |
+| `segmented/native_union_v1/<id>.png` | Same rectangle and pixels as cropped, with all exterior pixels set to RGB (128,128,128) |
+| `masks/native_union_v1/<id>/support.png` | Native full-frame 1-bit foreground |
+| `masks/native_union_v1/<id>/background.png` | Native full-frame 1-bit conservative background, spatially separate from foreground |
+| `masks/native_union_v1/<id>/regions.png` | 8-bit native categorical map, with exterior 0, boundary 1 and interior 2 |
+| `records/native_union_v1/` | Authorization, protocol, one record per ID, complete index and separate verification receipt |
 
 The decoder uses file contents, corrects EXIF orientation, handles HEIF through pillow-heif and uses the first audited frame of multiframe images. Embedded ICC profiles are converted to sRGB with LittleCMS. For supported SDR NCLX encodings, the decoder applies the transfer and primary conversion after libheif decodes RGB. An unspecified primary or transfer is recorded. Untagged input is recorded as assumed sRGB. Unsupported color encodings raise an error with their metadata. Each output RGB PNG declares sRGB. Losslessness is relative to the oriented, decoded, color-managed 8-bit RGB raster. The source bytes remain authoritative for sensor precision, gamut and acquisition metadata. There is no permanent resize, sharpening, denoising or JPEG encoding. [Color conversion equations](https://www.w3.org/TR/css-color-4/#color-conversion-code)
 
-All accepted components contribute to the native bounding box, with 10% padding based on the longer side. Only foreground pixels within each piece enter its distance transform band assignment. The boundary extends to 25% of each piece’s peak distance, so different-sized pieces can have distinct interiors. Gaps and holes remain exterior. Color moments pool all foreground pixels. Shape fill uses summed outer contour areas less hole areas divided by the common tight box area. Compactness uses the summed boundary lengths, including holes, in the denominator of 4πA/P². The resulting descriptor still has six entries.
+The approved crop uses the Boolean union of the validated classical primary proposal and the final segmentation on the comparison grid. Project this union by nearest neighbor to the native raster and expand its box by the ceiling of 10% of the longer side on each edge. If either input is unavailable, retain the full frame. The union affects coordinates only. The segmented image still suppresses any tissue missing from the final foreground mask. Only foreground pixels within each piece enter its distance transform band assignment. The boundary extends to 25% of each piece’s peak distance, so different-sized pieces can have distinct interiors. Gaps and holes remain exterior. Color moments pool all foreground pixels. Shape fill uses summed outer contour areas less hole areas divided by the common tight box area. Compactness uses the summed boundary lengths, including holes, in the denominator of 4πA/P². The resulting descriptor still has six entries.
 
 Production uses the locked automatic algorithm and its original comparison coordinates. The common grid has a maximum long side of 1,024 pixels. Sobel internally uses 512. Nearest-neighbor projection restores the predicted support to the native grid. The crop preserves exact color samples at each included pixel, including surface spots. The mask can still miss sub-grid features. The independent boundary and recall measures quantify this limitation. Human corrections are references for scoring. They never replace automatic masks in classification examples.
 

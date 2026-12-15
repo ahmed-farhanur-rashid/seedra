@@ -1,6 +1,6 @@
 # Manual research runbook
 
-**Current status, 14 December 2026.** All 200 annotations and the [locked independent verification](segmentation_verification.md) are complete. The minimum crop criterion failed. Production preprocessing remains blocked. The commands below preserve the workflow for reference.
+**Current status, 15 December 2026.** Follow the [production handover](production.md) for the authorized manual sequence. Both the [segmentation verification](segmentation_verification.md) and [independent box study](independent_box_validation.md) remain FAIL. The owner separately authorized `research_v1`. Steps 2 and 3 below document the completed studies and should not be repeated.
 
 The following command documents the completed verification workstation. Preserve the scored references and their histories.
 
@@ -8,7 +8,7 @@ The following command documents the completed verification workstation. Preserve
 .venv/bin/python tools/annotate.py --root . --verification --port 8765
 ```
 
-If an older server still owns port 8765, stop it in its original terminal and relaunch on the same port. Keeping the same browser and origin preserves local preferences. The server also retains drafts. Production preprocessing depends on a successful independent verification.
+If an older server still owns port 8765, stop it in its original terminal and relaunch on the same port. Keeping the same browser and origin preserves local preferences. The server also retains drafts. The annotation records are complete and sealed.
 
 ## 1. Environment and data identity
 
@@ -120,19 +120,7 @@ Inspect `verified` for the method named in `selected_on_tune`. The criteria requ
 
 ## 4. Freeze, estimate, build, verify
 
-Proceed after a passing screen. Use the same SAM inference device as verification. Commands here include all 3,031 train, 757 validation and 1,262 confirmatory IDs once the policy is frozen. Confirmatory processing is automatic. The 16-sample measurement uses training images only.
-
-```bash
-"$hsn" offline freeze --root . --config "$dev" --device cuda --dry-run
-"$hsn" offline build --root . --config "$dev" --dry-run
-"$hsn" offline freeze --root . --config "$dev" --device cuda
-"$hsn" offline build --root . --config "$dev" --device cuda --workers 1 --sample-per-class 2
-df -h data/preprocessed
-"$hsn" offline build --root . --config "$dev" --device cuda --workers 1
-"$py" scripts/verify_dataset.py --root . --config "$dev" --workers 1
-```
-
-The cache stores native sRGB PNGs under `data/preprocessed/{uncropped,cropped,segmented}/native_v1/`, full-frame binary masks and region supports under `masks/native_v1/`, and per-ID descriptors, crop boxes and hashes under `records/native_v1/`. Decode applies EXIF orientation and profile conversion, and records the sRGB assumption for untagged images. The comparison mask projects to the native grid. A crop expands the foreground box by 10% of its longest side per edge. Segmented uses the identical rectangle, retaining exact decoded RGB inside the mask and RGB 128 outside. Support-grid resolution limits fidelity of very small edge features. Region and color descriptors derive from the same final mask. Background-derived features require explicit opt-in and are disabled on segmented arms.
+The [consolidated production commands](production.md#consolidated-manual-sequence) supersede the original mask-only freeze steps. Use the explicit `research_v1` authorization with `native_union_v1` and CUDA. The operator freezes before encoding the training-only storage sample or the complete dataset. The proposal and segmentation union defines the identical cropped and segmented rectangles. The final segmentation alone supplies the region supports, photometry and foreground pixels on the neutral segmented background. [Cache layout and fidelity](preprocessing.md#on-disk-contract)
 
 On mask failure, uncropped and cropped both contain the full photo, segmented contains a neutral frame, and supports are empty with invalid descriptors. All classification denominators retain the ID. Report full-cohort and `mask_strata.mask_failed` results along with the strict `mask_strata.mask_passed` subset and its denominator. A passed algorithmic mask can still be inaccurate. Human references serve benchmark scoring only.
 
@@ -140,7 +128,7 @@ Build and verify accept 1–16 workers. Start with one for native-sized memory u
 
 ## 5. Encoders, checkpoints and transforms
 
-Every linked preset names an exact upstream revision and SHA-256 for `model.safetensors`. The checkpoint links open those revisions. Licensing labels are the upstream timm weight declarations. Review the linked license before using a model. The checkout has DINOv3 ConvNeXt-Base and SAM Small weights. Other encoder weights and SAM Large need manual fetching. Published pins are checked again against downloaded bytes before use.
+Every linked preset names an exact upstream revision and SHA-256 for `model.safetensors`. The checkpoint links open those revisions. Licensing labels are the upstream timm weight declarations. Review the linked license before using a model. The checkout has DINOv3 ConvNeXt-Base and SAM Small and Large weights. Other encoder weights need manual fetching. Published pins are checked again against downloaded bytes before use.
 
 | Preset | Pinned checkpoint and upstream model card | Weight license | Supported square sizes | RGB normalization |
 |---|---|---|---|---|

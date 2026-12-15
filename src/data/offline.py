@@ -17,11 +17,12 @@ import numpy as np
 from filelock import FileLock
 from PIL import Image, PngImagePlugin
 
+from ..crop import localization
 from ..schema import confined, file_hash, fingerprint, publish, publish_json
-from ..segmentation import benchmark, candidates
+from ..segmentation import benchmark, candidates, routing
 from ..segmentation.cohort import BASE, comparison_image
 from ..segmentation.methods import SamPredictor, background_region, predict
-from . import native
+from . import native, production
 from .splits import read_split
 
 KEYS = (*native.VIEWS, "support", "regions", "background")
@@ -51,6 +52,8 @@ def implementation():
         {
             "native": file_hash(Path(native.__file__)),
             "writer": file_hash(Path(__file__)),
+            "authorization": file_hash(Path(production.__file__)),
+            "localization": localization.implementation(),
             "candidate_code": candidates.implementation(),
             "evidence": file_hash(Path(evidence.__file__)),
             "runtime": {
@@ -60,8 +63,23 @@ def implementation():
     )
 
 
-def freeze(root, cfg, dry=False, device="cpu"):
+def freeze(root, cfg, dry=False, device="cpu", authorization=None):
     _, _, manifest, split = read_split(root, cfg)
+    if authorization is not None or cfg.data.cache_version == production.CACHE:
+        if authorization != production.VERSION or device != "cuda":
+            raise ValueError("native_union_v1 requires --authorization research_v1 --device cuda")
+        p = production.protocol(root, cfg, manifest, split, implementation())
+        folder = record_dir(root, cfg.data.cache_version)
+        if not dry:
+            publish_json(folder / "authorization.json", production.approval(root))
+            publish_json(folder / "protocol.json", p)
+        return {
+            "destination": str(folder),
+            "writes": not dry,
+            "protocol_sha256": fingerprint(p),
+            "cached_predictions": len(p["cached_predictions"]),
+            **{k: v for k, v in p.items() if k != "cached_predictions"},
+        }
     if dry:
         return {
             "requires": "80 reviewed tuning cases, locked selection, 120 reviewed verification cases passing the screen",
@@ -128,8 +146,18 @@ def freeze(root, cfg, dry=False, device="cpu"):
     return protocol
 
 
-def protocol_for(root, cfg, manifest, split):
-    p = json.loads((record_dir(root, cfg.data.cache_version) / "protocol.json").read_text())
+def protocol_for(root, cfg, manifest, split, *, reader=False):
+    folder = record_dir(root, cfg.data.cache_version)
+    p = json.loads((folder / "protocol.json").read_text())
+    if cfg.data.cache_version == production.CACHE or p["schema"] == 2:
+        expected = production.protocol(
+            root, cfg, manifest, split, implementation(), published=p if reader else None
+        )
+        if file_hash(folder / "authorization.json") != production.APPROVAL or fingerprint(
+            p
+        ) != fingerprint(expected):
+            raise ValueError("published research protocol or authorization differs")
+        return p
     if (
         p["schema"] != 1
         or p["version"] != cfg.data.cache_version
@@ -190,9 +218,68 @@ def check_record(base, version, row, record, identity, partition, deep=True):
     return fingerprint(record)
 
 
+def research_views(root, p, row, part, raw, image, variant, net, inference_lock):
+    """Keep the localization anchor separate from every foreground-derived quantity."""
+    sid = row["sample_id"]
+    view = comparison_image(raw)
+    if sid in p["cached_predictions"]:
+        if part == "test":
+            raise ValueError("benchmark predictions cannot supply confirmatory images")
+        target, info = candidates.checked(
+            confined(root, BASE),
+            p["recipe"],
+            variant,
+            {"id": sid, "raw_sha256": row["sha256"]},
+            p["cohort"],
+        )
+        if (
+            fingerprint(info) != p["cached_predictions"][sid]
+            or info["device"] != p["inference_device"]
+        ):
+            raise ValueError("unapproved candidate prediction receipt")
+        proposal = routing.localize(raw, view)
+        mask = benchmark.read_mask(target / "mask.png") if info["pixels"] else None
+        bg = benchmark.read_mask(target / "bg.png")
+        route = info["route"]
+    else:
+        with inference_lock:
+            proposal, mask, route = localization.infer(raw, view, variant, net)
+        bg = background_region(np.asarray(view), mask)
+    if bg.shape != (view.height, view.width):
+        raise ValueError("prediction grid differs from comparison image")
+    images, details = localization.make_views(
+        image, proposal, mask, bg, route if mask is None else ""
+    )
+    return images, details, route
+
+
+def verify_research_views(original, image, fg, bg, bands, record):
+    """Reconstruct the comparison mask from its exact nearest-neighbor expansion."""
+    view = comparison_image(original)
+
+    def indices(length, expanded):
+        # The comparison grid never exceeds the native dimensions. Each source
+        # pixel therefore has at least one exact representative in its projection.
+        axis = np.arange(length, dtype=np.int32)[None, :]
+        projected = cv2.resize(axis, (expanded, 1), interpolation=cv2.INTER_NEAREST)
+        return np.unique(projected, return_index=True)[1]
+
+    mask = fg[np.ix_(indices(view.height, image.height), indices(view.width, image.width))]
+    proposal = routing.localize(original, view)
+    background = background_region(np.asarray(view), mask)
+    planes, details = localization.make_views(
+        image, proposal, mask if mask.any() else None, background, record["reason"]
+    )
+    for key, stored in (("support", fg), ("background", bg), ("regions", bands)):
+        if not np.array_equal(planes[key], stored):
+            raise ValueError(f"native {key} differs from frozen projection")
+    if fingerprint(details) != fingerprint({k: record[k] for k in details}):
+        raise ValueError("native crop or descriptors differ from frozen prediction")
+
+
 def verify_pixels(base, version, sid, record, raw):
     """Reconcile lossless output, crop coordinates and support against the audited source."""
-    _, image, profile = native.decode_native(raw)
+    original, image, profile = native.decode_native(raw)
     rgb = np.asarray(image)
 
     def plane(key, mode, size):
@@ -231,6 +318,8 @@ def verify_pixels(base, version, sid, record, raw):
         np.where(fg[y:b, x:r, None], crop, native.NEUTRAL), plane("segmented", "RGB", size)
     ):
         raise ValueError(f"crop pixels differ from native source or frozen support: {sid}")
+    if version == production.CACHE:
+        verify_research_views(original, image, fg, bg, bands, record)
 
 
 def bounded_map(handle, rows, workers):
@@ -253,6 +342,8 @@ def bounded_map(handle, rows, workers):
 
 
 def process(root, cfg, operation, workers=1, device="cpu", dry=False, sample_per_class=None):
+    if operation not in ("build", "verify"):
+        raise ValueError("expected build or verify")
     if not 1 <= workers <= 16:
         raise ValueError("choose 1–16 workers")
     rows, m, manifest, split = read_split(root, cfg)
@@ -303,50 +394,12 @@ def process(root, cfg, operation, workers=1, device="cpu", dry=False, sample_per
             raise ValueError(f"raw identity mismatch: {sid}")
         if operation == "build" and not meta.exists():
             raw, image, profile = native.decode_native(path)
-            view = comparison_image(raw)
-            cached = confined(root, BASE) / "predictions" / p["recipe"] / sid
-            method = p["method"]
-            route = None
-            if (
-                variant
-                and part != "test"
-                and candidates.directory(confined(root, BASE), p["recipe"], variant, sid).is_dir()
-            ):
-                target, info = candidates.checked(
-                    confined(root, BASE),
-                    p["recipe"],
-                    variant,
-                    {"id": sid, "raw_sha256": row["sha256"]},
-                    p["cohort"],
+            if version == production.CACHE:
+                images, details, route = research_views(
+                    root, p, row, part, raw, image, variant, net, inference_lock
                 )
-                if info["device"] != device:
-                    raise ValueError("cached candidate device differs")
-                mask = benchmark.read_mask(target / "mask.png") if info["pixels"] else None
-                bg = benchmark.read_mask(target / "bg.png")
-                route = info["route"]
-                reason = route if mask is None else ""
-            elif variant:
-                with inference_lock:
-                    mask, route = candidates.calculate(raw, view, variant, net)
-                reason = route if mask is None else ""
-                bg = background_region(np.asarray(view), mask)
-            elif part != "test" and cached.exists():
-                info = benchmark.checked_prediction(cached, row["sha256"])
-                if (
-                    info["id"] != sid
-                    or info["cohort"] != p["cohort"]
-                    or info["size"] != list(view.size)
-                ):
-                    raise ValueError("cached prediction provenance differs")
-                reason = info["methods"][method]["reason"]
-                mask = benchmark.read_mask(cached / (method + ".png")) if not reason else None
-                bg = benchmark.read_mask(cached / (method + "-bg.png"))
             else:
-                # SAM embeddings and OpenCV GrabCut RNG belong to a single invocation.
-                with inference_lock:
-                    mask, reason = predict(raw, view, [method], net)[method]
-                bg = background_region(np.asarray(view), mask)
-            images, details = native.make_views(image, mask, bg, reason)
+                images, details, route = standard_views(raw, image, row, part)
             files = {}
             srgb_tag = PngImagePlugin.PngInfo()
             srgb_tag.add(b"sRGB", bytes([0]))
@@ -371,7 +424,7 @@ def process(root, cfg, operation, workers=1, device="cpu", dry=False, sample_per
                     partition=part,
                     protocol=protocol_sha,
                     color_profile=profile,
-                    method_route=route or reason or method,
+                    method_route=route,
                     files=files,
                 ),
             )
@@ -385,6 +438,54 @@ def process(root, cfg, operation, workers=1, device="cpu", dry=False, sample_per
             bool(record["reason"]),
             meta.stat().st_size + sum(payload(base, version, sid, k).stat().st_size for k in KEYS),
         )
+
+    def standard_views(raw, image, row, part):
+        sid = row["sample_id"]
+        view = comparison_image(raw)
+        cached = confined(root, BASE) / "predictions" / p["recipe"] / sid
+        method = p["method"]
+        route = None
+        if (
+            variant
+            and part != "test"
+            and candidates.directory(confined(root, BASE), p["recipe"], variant, sid).is_dir()
+        ):
+            target, info = candidates.checked(
+                confined(root, BASE),
+                p["recipe"],
+                variant,
+                {"id": sid, "raw_sha256": row["sha256"]},
+                p["cohort"],
+            )
+            if info["device"] != device:
+                raise ValueError("cached candidate device differs")
+            mask = benchmark.read_mask(target / "mask.png") if info["pixels"] else None
+            bg = benchmark.read_mask(target / "bg.png")
+            route = info["route"]
+            reason = route if mask is None else ""
+        elif variant:
+            with inference_lock:
+                mask, route = candidates.calculate(raw, view, variant, net)
+            reason = route if mask is None else ""
+            bg = background_region(np.asarray(view), mask)
+        elif part != "test" and cached.exists():
+            info = benchmark.checked_prediction(cached, row["sha256"])
+            if (
+                info["id"] != sid
+                or info["cohort"] != p["cohort"]
+                or info["size"] != list(view.size)
+            ):
+                raise ValueError("cached prediction provenance differs")
+            reason = info["methods"][method]["reason"]
+            mask = benchmark.read_mask(cached / (method + ".png")) if not reason else None
+            bg = benchmark.read_mask(cached / (method + "-bg.png"))
+        else:
+            # SAM embeddings and OpenCV GrabCut RNG belong to a single invocation.
+            with inference_lock:
+                mask, reason = predict(raw, view, [method], net)[method]
+            bg = background_region(np.asarray(view), mask)
+        images, details = native.make_views(image, mask, bg, reason)
+        return images, details, route or reason or method
 
     digests = {}
     failures = 0
@@ -413,6 +514,8 @@ def process(root, cfg, operation, workers=1, device="cpu", dry=False, sample_per
             publish_json(records / "index.json", index)
         elif json.loads((records / "index.json").read_text()) != index:
             raise ValueError("native index does not match audited dataset")
+        elif version == production.CACHE:
+            publish_json(records / "verified.json", {"index_sha256": fingerprint(index)})
     return {
         "images": len(rows),
         "fallbacks": failures,
@@ -456,4 +559,18 @@ def load_index(root, cfg):
         or protocol["version"] != cfg.data.cache_version
     ):
         raise ValueError("cache index and frozen protocol disagree")
+    if cfg.data.cache_version == production.CACHE or protocol["schema"] == 2:
+        _, mapping, manifest, split = read_split(root, cfg)
+        protocol_for(root, cfg, manifest, split, reader=True)
+        if (
+            index["records"].keys() != mapping.keys()
+            or not (folder / "verified.json").is_file()
+            or json.loads((folder / "verified.json").read_text())
+            != {"index_sha256": fingerprint(index)}
+        ):
+            raise ValueError("complete the native dataset verification before use")
+    elif cfg.split.kind == "frozen":
+        # A different cache name cannot exempt the primary dataset from its original gate.
+        _, _, manifest, split = read_split(root, cfg)
+        protocol_for(root, cfg, manifest, split)
     return index
