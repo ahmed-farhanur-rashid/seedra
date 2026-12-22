@@ -44,6 +44,7 @@ def controls(root, cfg):
     if (index["manifest"], index["split"]) != (manifest, split):
         raise ValueError("control dataset differs from the cached cohort")
     passed = []
+    fallbacks = {}
     for r in cohort:
         sid = r["sample_id"]
         record = json.loads(
@@ -53,6 +54,12 @@ def controls(root, cfg):
             raise ValueError("control record identity mismatch")
         valid = record["color_valid"][0]
         passed.append(valid)
+        tally = fallbacks.setdefault(m[sid], {}).setdefault(
+            str(r["joint"]), {"n": 0, "mask_failed": 0, "crop_fallback": 0}
+        )
+        tally["n"] += 1
+        tally["mask_failed"] += int(not valid)
+        tally["crop_fallback"] += int(bool(record.get("crop_fallback", not valid)))
         for name, key, n in (
             ("background", "background", 8),
             ("foreground", "color_abs", 8),
@@ -165,11 +172,15 @@ def controls(root, cfg):
                         for j in range(8)
                     },
                     "controls": summary,
+                    "development_fallbacks": fallbacks,
+                    "labels": {"mask_only": "mask-validity-only (one binary feature)"},
                 }
             )
         )
     return {
         "directory": str(dest),
+        "development_fallbacks": fallbacks,
+        "labels": {"mask_only": "mask-validity-only (one binary feature)"},
         "accuracy": {k: v["all"]["joint"]["accuracy"] for k, v in summary.items()},
     }
 
@@ -196,7 +207,7 @@ def plot_confusions(stage, summary):
                     color="white" if count > matrix.max() / 2 else "black",
                 )
         ax.set(
-            title=name.replace("_", " "),
+            title="mask-validity-only (binary)" if name == "mask_only" else name.replace("_", " "),
             xlabel="Predicted joint class",
             ylabel="Recorded joint class",
             xticks=range(8),

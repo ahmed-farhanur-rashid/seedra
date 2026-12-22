@@ -128,6 +128,19 @@ def test_interrupted_native_build_and_verification(project, monkeypatch):
     assert read_split(root, cfg)[3] == split
     idx = offline.load_index(root, cfg)
     assert set(idx["records"]) == set(mapping)
+    from seedra.evaluation.controls import controls
+
+    control = controls(root, cfg)
+    assert "mask-validity-only" in control["labels"]["mask_only"]
+    counts = control["development_fallbacks"]
+    assert set(counts) == {"train", "val"}
+    for part, classes in counts.items():
+        assert len(classes) == 8
+        assert sum(v["n"] for v in classes.values()) == list(mapping.values()).count(part)
+        failed = sum(
+            mapping[r["sample_id"]] == part and r["relative_path"].endswith("/0.png") for r in rows
+        )
+        assert sum(v["mask_failed"] for v in classes.values()) == failed
     for row in rows:
         sid = row["sample_id"]
         record = json.loads((folder / f"{sid}.json").read_text())

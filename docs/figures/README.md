@@ -16,7 +16,7 @@ python docs/figures/draw.py
 
 [SVG](02-preprocessing.svg) · [PDF](02-preprocessing.pdf) · [PNG](02-preprocessing.png)
 
-**Figure 3.** SEEDRA with the DINOv3 ConvNeXt-Base encoder. Four hierarchical feature maps contribute to a sequence of twelve evidence slots. Three task queries combine available evidence with a projected global bypass. The product of three binary distributions yields the eight joint probabilities.
+**Figure 3.** SEEDRA with the DINOv3 ConvNeXt-Base encoder. Four hierarchical feature maps contribute to a sequence of twelve evidence slots. The encoder’s native pooled output separately passes through a linear projection and LayerNorm. The resulting g supplies a context token and bypasses attention into each of the three heads. The product of three binary distributions yields the eight joint probabilities.
 
 [SVG](03-seedra.svg) · [PDF](03-seedra.pdf) · [PNG](03-seedra.png)
 

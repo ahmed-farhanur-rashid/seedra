@@ -19,7 +19,9 @@ def analyze(args):
     if args.operation == "calibrate":
         from seedra.evaluation.temperature import calibration_job
 
-        return calibration_job(root, args.validation, args.apply_to)
+        return calibration_job(
+            root, args.validation, args.apply_to, authorize_test=args.authorize_test
+        )
     if args.operation == "compare":
         from seedra.evaluation.report import compare
 
@@ -59,6 +61,7 @@ def main(argv=None):
     project(cal)
     cal.add_argument("--validation", required=True)
     cal.add_argument("--apply-to")
+    cal.add_argument("--authorize-test", action="store_true")
     compare = commands.add_parser("compare", help="Paired development comparisons by seed")
     project(compare)
     compare.add_argument("--left", nargs="+", required=True)

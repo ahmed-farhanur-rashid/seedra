@@ -14,27 +14,19 @@ import numpy as np
 import torch
 
 from ..data.datasets import loader, tensor_image
+from ..data.holdout import approved
 from ..data.images import decode
 from ..data.manifest import bundle, write_csv
-from ..data.splits import read_split
 from ..models.classifier import Classifier, probabilities
 from ..schema import canonical, confined, file_hash, vocabulary
 from ..training import runs
 from ..training.engine import initialize
 from .metrics import summarize
+from .receipts import binding, cached, coverage, final_payload, stage_predictions, verified_run
 
 
 def restore(root, rid, checkpoint="best"):
-    run, meta, cfg = runs.get(root, rid)
-    if json.loads(confined(run, "state.json").read_text())["status"] != "completed":
-        raise ValueError("completed run required")
-    rows, m, manifest, split = read_split(root, cfg)
-    current = runs.identity(cfg, manifest, split, root)
-    ignored = {"implementation", "versions"}
-    if {k: v for k, v in current.items() if k not in ignored} != {
-        k: v for k, v in meta["identity"].items() if k not in ignored
-    }:
-        raise ValueError("evaluation identity mismatch")
+    run, meta, cfg, rows, m = verified_run(root, rid)
     initialize(cfg)
     model = Classifier(cfg, restore=True).to(cfg.training.device).eval()
     ck = runs.load_checkpoint(root, meta, checkpoint, model)
@@ -60,17 +52,12 @@ def predict_batch(model, x, cfg, batch=None):
                 "head_predictions": {a: int(v[i].argmax()) for a, v in probs["heads"].items()},
                 "probability": probs["joint"][i].tolist(),
                 "marginal": {a: float(v[i]) for a, v in probs["marginal"].items()},
+                "marginal_pairs": {a: v[i].tolist() for a, v in probs["marginal_pairs"].items()},
                 "heads": {a: v[i].tolist() for a, v in probs["heads"].items()},
                 "logits": {a: v[i].float().tolist() for a, v in out.items()},
             }
         )
     return result
-
-
-def coverage(expected, records):
-    actual = [r["sample_id"] for r in records]
-    if len(actual) != len(set(actual)) or set(actual) != set(expected):
-        raise ValueError("prediction coverage mismatch")
 
 
 def figures(dest, metrics, names):
@@ -122,10 +109,7 @@ def figures(dest, metrics, names):
 
     for attr, task in metrics["attributes"].items():
         calibration_figures(task["marginal_calibration"], attr + "-marginal")
-        if (
-            task.get("head_calibration")
-            and task["head_calibration"] != task["marginal_calibration"]
-        ):
+        if "auxiliary" in task:
             calibration_figures(task["head_calibration"], attr + "-head")
 
 
@@ -167,47 +151,91 @@ def profile(model, x, cfg, batch=None):
 def evaluate(root, rid, partition="val", authorize_test=False, checkpoint="best"):
     if partition not in ("val", "test") or (partition == "test" and not authorize_test):
         raise ValueError("test evaluation requires explicit authorization")
+    if partition == "test":
+        _, event = approved(root, rid, checkpoint)
+        if event:
+            raise ValueError(
+                "access already consumed, use --recover-test-report with complete staging only"
+            )
     run, meta, cfg, rows, m, model, epoch = restore(root, rid, checkpoint)
-    access = (
-        (rid, file_hash(confined(root, meta["checkpoints"][checkpoint])), meta["identity"]["split"])
-        if partition == "test"
-        else None
-    )
+    digest = file_hash(confined(root, meta["checkpoints"][checkpoint]))
+    access = (rid, digest, meta["identity"]["split"], checkpoint) if partition == "test" else None
     dest = confined(run, f"evaluations/{partition}-{uuid.uuid4().hex[:12]}")
     records = []
     started = time.perf_counter()
-    with torch.inference_mode():
-        batches = loader(root, cfg, rows, m, partition, checkpoint_access=access)
-        for number, b in enumerate(batches, 1):
-            if number == 1 or number % 25 == 0 or number == len(batches):
-                print(
-                    f"evaluate {partition} batch {number}/{len(batches)}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-            if not records:
-                representative = b
-            preds = predict_batch(model, b["image"], cfg, b)
-            for i, r in enumerate(preds):
-                records.append(
-                    dict(
-                        r,
-                        sample_id=b["sample_id"][i],
-                        relative_path=b["path"][i],
-                        truth=int(b["joint"][i]),
-                        target_attributes={a: int(v[i]) for a, v in b["attributes"].items()},
-                        fallback=b["fallback"][i],
-                        run_id=rid,
-                        partition=partition,
+    try:
+        with torch.inference_mode():
+            batches = loader(root, cfg, rows, m, partition, checkpoint_access=access)
+            for number, b in enumerate(batches, 1):
+                if number == 1 or number % 25 == 0 or number == len(batches):
+                    print(
+                        f"evaluate {partition} batch {number}/{len(batches)}",
+                        file=sys.stderr,
+                        flush=True,
                     )
-                )
+                if not records:
+                    representative = b
+                preds = predict_batch(model, b["image"], cfg, b)
+                for i, r in enumerate(preds):
+                    records.append(
+                        dict(
+                            r,
+                            sample_id=b["sample_id"][i],
+                            relative_path=b["path"][i],
+                            truth=int(b["joint"][i]),
+                            target_attributes={a: int(v[i]) for a, v in b["attributes"].items()},
+                            fallback=b["fallback"][i],
+                            run_id=rid,
+                            partition=partition,
+                        )
+                    )
+    except Exception as exc:
+        if partition == "test":
+            raise ValueError(
+                f"test inference incomplete, check ledger and stop without retry: {exc}"
+            ) from exc
+        raise
     seconds = time.perf_counter() - started
     from ..data.splits import validation_roles
 
     roles = validation_roles(root, cfg, m) if partition == "val" else {}
     for row in records:
         row["analysis_role"] = roles.get(row["sample_id"], partition)
-    coverage([i for i, p in m.items() if p == partition], records)
+    evidence = binding(meta, checkpoint, digest, partition, dest.relative_to(root).as_posix())
+    evidence.update(
+        checkpoint_epoch=epoch,
+        seconds=seconds,
+        probability_type="factorized" if cfg.model.mode == "multi_task" else "joint_softmax",
+        parameters=sum(p.numel() for p in model.parameters()),
+        trainable=sum(p.numel() for p in model.parameters() if p.requires_grad),
+    )
+    if access:
+        try:
+            dest = stage_predictions(
+                root, batches.dataset.access.event, (run, meta, cfg, rows, m), records, evidence
+            )
+        except Exception as exc:
+            raise ValueError(
+                f"access consumed, staging failed, stop without inference retry: {exc}"
+            ) from exc
+    else:
+        coverage([i for i, p in m.items() if p == partition], records)
+    return _publish(root, dest, evidence, cfg, records, model, representative)
+
+
+def recover_test(root, rid, role="best", *, authorize_test=False):
+    dest, evidence, cfg, records = final_payload(root, rid, role, authorize_test=authorize_test)
+    if dest.exists():
+        return {
+            "evaluation": evidence["evaluation"],
+            "samples": len(records),
+            "status": "verified existing",
+        }
+    return _publish(root, dest, evidence, cfg, records)
+
+
+def _publish(root, dest, evidence, cfg, records, model=None, representative=None):
+    partition, rid, epoch = evidence["partition"], evidence["run_id"], evidence["checkpoint_epoch"]
     scoring = [r for r in records if r["analysis_role"] in ("selection", "test")]
     metrics = summarize(scoring, cfg)
     from ..data.splits import split_dir
@@ -226,27 +254,39 @@ def evaluate(root, rid, partition="val", authorize_test=False, checkpoint="best"
     strata = {}
     for r in scoring:
         strata.setdefault("mask_failed" if r["fallback"] else "mask_passed", []).append(r)
+    if partition == "test":
+        from collections import Counter
+
+        from .metrics import classification
+
+        counts = Counter(groups.get(r["sample_id"], r["sample_id"]) for r in scoring)
+        largest = sorted(counts, key=lambda k: (-counts[k], k))[:5]
+        retained = [r for r in scoring if groups.get(r["sample_id"], r["sample_id"]) not in largest]
+        metrics["large_group_sensitivity"] = {
+            "excluded_group_sizes": [counts[g] for g in largest],
+            "retained": len(retained),
+            "descriptive_only": classification(
+                [r["truth"] for r in retained], [r["prediction"] for r in retained], len(names)
+            )
+            if retained
+            else None,
+        }
     metrics["mask_strata"] = {
         k: dict(samples=len(rs), **summarize(rs, cfg)) for k, rs in strata.items()
     }
-    evidence = {
-        "run_id": rid,
-        "checkpoint_epoch": epoch,
-        "split": meta["identity"]["split"],
-        "partition": partition,
-        "labels": labels,
-        "probability_type": "factorized" if cfg.model.mode == "multi_task" else "joint_softmax",
-        "checkpoint": checkpoint,
-        "checkpoint_sha256": file_hash(confined(root, meta["checkpoints"][checkpoint])),
-        "seconds": seconds,
-        "parameters": sum(p.numel() for p in model.parameters()),
-        "trainable": sum(p.numel() for p in model.parameters() if p.requires_grad),
-        "profile": profile(model, representative["image"], cfg, representative),
-    }
+    evidence["profile"] = (
+        profile(model, representative["image"], cfg, representative)
+        if model is not None
+        else {"status": "omitted in report-only recovery"}
+    )
     with bundle(dest) as stage:
         (stage / "metrics.json").write_text(canonical(metrics))
         (stage / "predictions.json").write_text(canonical(records))
-        evidence["predictions_sha256"] = file_hash(stage / "predictions.json")
+        evidence["metrics_sha256"] = file_hash(stage / "metrics.json")
+        digest = file_hash(stage / "predictions.json")
+        if evidence.get("predictions_sha256", digest) != digest:
+            raise ValueError("staged payload changed")
+        evidence["predictions_sha256"] = digest
         (stage / "evaluation.json").write_text(canonical(evidence))
         write_csv(
             stage / "predictions.csv",
@@ -327,17 +367,8 @@ def compare(root, left, right, vary=()):
         model = None
         data = None
         for path in paths:
-            dest = confined(root, path)
-            e = json.loads((dest / "evaluation.json").read_text())
-            run, meta, cfg = runs.get(root, e["run_id"])
-            if (
-                dest.parent != run / "evaluations"
-                or json.loads((run / "state.json").read_text())["status"] != "completed"
-                or e["split"] != meta["identity"]["split"]
-            ):
-                raise ValueError("invalid evaluation provenance")
-            if e["partition"] == "test":
-                raise ValueError("development comparison excludes confirmatory evaluations")
+            _, e, cfg, records = cached(root, path, role="best")
+            _, meta, _ = runs.get(root, e["run_id"])
             seed = cfg.training.seed
             if seed in entries or (model and model != cfg.model.model_dump()):
                 raise ValueError("duplicate seed or mixed model in comparison cohort")
@@ -345,14 +376,6 @@ def compare(root, left, right, vary=()):
             if data is not None and data != cfg.data.model_dump():
                 raise ValueError("mixed preprocessing within a comparison arm")
             data = cfg.data.model_dump()
-            artifact = confined(dest, "predictions.json")
-            if file_hash(artifact) != e["predictions_sha256"]:
-                raise ValueError("prediction artifact digest mismatch")
-            records = json.loads(artifact.read_text())
-            if any(r["run_id"] != e["run_id"] or r["partition"] != e["partition"] for r in records):
-                raise ValueError("prediction provenance mismatch")
-            _, m, _, _ = read_split(root, cfg)
-            coverage([i for i, p in m.items() if p == e["partition"]], records)
             from ..data.splits import split_dir
 
             grouping = json.loads((split_dir(root, cfg) / "split.json").read_text()).get(
@@ -364,6 +387,17 @@ def compare(root, left, right, vary=()):
                 records,
                 grouping,
                 len(e["labels"]["joint"]),
+                {
+                    k: e[k]
+                    for k in (
+                        "seed",
+                        "run_id",
+                        "checkpoint",
+                        "checkpoint_sha256",
+                        "evaluation",
+                        "predictions_sha256",
+                    )
+                },
             )
         return entries
 
@@ -433,6 +467,7 @@ def compare(root, left, right, vary=()):
             dict(
                 seed=seed,
                 samples=len(aa),
+                provenance={"left": a[seed][5], "right": b[seed][5]},
                 left=arm_scores(aa),
                 right=arm_scores(bb),
                 per_class=class_rows,

@@ -1,6 +1,6 @@
 # SEEDRA production and classification runbook
 
-15 December 2026 · [Methods](methodology.md) · [Exact training rows](experiment_matrix.md) · [Figures](figures/README.md)
+22 December 2026 · [Methods](methodology.md) · [Exact training rows](experiment_matrix.md) · [Figures](figures/README.md)
 
 The owner authorized the frozen automatic method for research. **Both historical decisions remain FAIL.** The original mask-only crop retained 69.9974% on `05da22a2`. The revised crop contained 62/64 independent rectangles. The two lower-edge shortfalls (19 and 6 pixels) plausibly concern excess reference margins, with uncertain detached fragments and possible unrecognized tissue loss. Improved crop extent cannot recover excluded tissue on a segmented image. Preserve the underlying [segmentation](segmentation_verification.md) and [crop](independent_box_validation.md) evidence and [authorization rationale](methodology.md#3-segmentation-and-crop-evidence).
 
@@ -14,7 +14,7 @@ The Python import and distribution names are both `seedra`. Implementation stays
 |---|---|
 | `audit_dataset.py` | Inventory, relocation checks and partition publication |
 | `preprocess.py` and `verify_dataset.py` | Protocol freeze, build, sample and integrity verification |
-| `profile.py` | Synthetic inference or training profiling |
+| `profile.py` | Synthetic profiling, bounded development loading and scratch recovery |
 | `train.py` and `resume.py` | One fit and recovery |
 | `run_experiments.py` | Sequential planned runs and status |
 | `tune.py` | Bounded development search |
@@ -140,11 +140,44 @@ python scripts/verify_dataset.py --config configs/experiments/native.yaml --work
 
 Require matching count, fallbacks and index digest. The verifier checks source hashes, lossless decoded pixels, geometry, aligned masks, regions and descriptors. It publishes `records/native_union_v1/verified.json` against the complete index. Repeat verification if interrupted. **Stop on discrepancies.** The engineering receipt leaves both scientific FAIL decisions unchanged.
 
-### 8. Profile GPU memory and throughput
+### 8. Development checks before any substantive fit
 
-Requires the target training GPU. These synthetic profiles use random parameters, BF16 and the configured accumulation, one warmup and two measured optimizer updates. There is no data I/O or saved checkpoint.
+#### 8a. Measure shortcut controls and fallback rates
+
+Requires the verified cache. The six logistic probes fit on training rows and score the selection validation rows. Save the directory printed by the command. Inspect `development_fallbacks` in its `metrics.json` by partition and class for both failed segmentation and full-frame crop fallback. Keep every sample. The `mask_only` key means mask-validity-only (one binary flag).
 
 ```bash
+python scripts/analyze_results.py controls --config configs/experiments/native.yaml
+du -sh data/preprocessed/*/native_union_v1
+df -h data/preprocessed outputs models
+```
+
+#### 8b. Measure and freeze the loader setting
+
+Use the same seeded training order across views and settings. Each invocation times 20 batches after one warmup. Repeat short measurements to identify variation. Compare the sample-order hashes, samples per second, median batch wait, startup cost and memory pressure. These timings exclude model work and cannot establish GPU utilization. Watch `free -h` and `nvidia-smi` during the relevant checks.
+
+```bash
+for view in uncropped segmented; do
+  for workers in 0 2 4; do
+    python scripts/profile.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml \
+      --set model.variant=A0 --set "data.view=$view" --set "training.workers=$workers" --loader-batches 20 || break 2
+  done
+done
+```
+
+**Stop for the measured decision.** Record the observations and set `training.workers` once under `training` in `configs/experiments/native.yaml` to the selected integer. Keep that file fixed across the matrix, profiles, collector and any resumes. The resolved value enters run and paired-comparison identities. Preprocessing concurrency in steps 3–7 is independent of this choice. Confirm the selected value and retain the configuration digest before continuing.
+
+```bash
+python scripts/train.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml --show-config | jq '{workers:.configuration.training.workers,fingerprint}'
+sha256sum configs/experiments/native.yaml
+```
+
+#### 8c. Deterministic BF16 and GPU memory
+
+Use the target GPU. These profiles use random parameters, one warmup and two measured optimizer updates, without real images or persistent checkpoints. The first loop covers both ends of the DINOv3 comparison. Run the second before stage 2. Check remaining stage 3 variants before their fits. Stop on unsupported deterministic kernels, invalid loss, memory pressure or missing measurements. Record throughput, peak allocated and reserved bytes and device details. Reconcile available space using measured sizes. Changing batch or accumulation requires a separate protocol decision.
+
+```bash
+export CUBLAS_WORKSPACE_CONFIG=:4096:8
 for variant in A0 A6; do
   for size in 384 512; do
     python scripts/profile.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml --training --set "model.variant=$variant" --set "data.size=$size" || break 2
@@ -152,11 +185,37 @@ for variant in A0 A6; do
 done
 ```
 
-Require four JSON results with positive `samples_per_second`, `peak_allocated_bytes` and `peak_reserved_bytes`. Repeat to recover. **Review memory headroom** before training. A batch or accumulation change creates a different comparison protocol. Actual loader throughput and peak memory appear in training history.
+```bash
+for model in convnext_v2 swinv2_base maxvit_base; do
+  python scripts/profile.py --model-preset "configs/models/$model.yaml" --config configs/experiments/native.yaml --training || break
+done
+python scripts/profile.py --model-preset configs/models/convnext_v2.yaml --config configs/experiments/native.yaml --set data.size=512 --training
+```
+
+```bash
+for variant in A1 A2 A3 A4 A5; do
+  python scripts/profile.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml --training --set "model.variant=$variant" || break
+done
+python scripts/profile.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml --training --set model.variant=A5 --set data.size=512
+for stream in D M P; do
+  python scripts/profile.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml --training --set "model.remove=[$stream]" || break
+done
+python scripts/profile.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml --training --set data.view=cropped --set data.background_descriptors=true
+```
+
+#### 8d. Bounded real-cache recovery check
+
+Before stage 1, use verified weights, one accumulated training update and one validation batch. The probe saves a temporary pending checkpoint, restores model, optimizer and RNG, and checks exact validation replay. It uses the shared step and checkpoint code without running an epoch, publishing a study run or fitting calibration. It does not simulate an entire scheduler resume. The temporary directory is removed on normal exit. Record the measured checkpoint bytes, require one update, identical replay and finite validation NLL, and review disk usage again before committing to fits.
+
+```bash
+python scripts/fetch_encoder.py --root . --model convnext_dino
+python scripts/profile.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml --set model.variant=A0 --set data.view=uncropped --scratch-recovery --allow-weights
+df -h data/preprocessed outputs models
+```
 
 ### 9. Stage 1 — representation and resolution
 
-Requires verified cache, reviewed profiles, the pinned DINOv3 ConvNeXt-Base weights and the operator's training decision. Preview first.
+Requires verified cache, completed step 8a–8d checks for this stage, reviewed profiles, the pinned DINOv3 ConvNeXt-Base weights and the operator's training decision. Preview first.
 
 ```bash
 python scripts/fetch_encoder.py --root . --model convnext_dino
@@ -205,7 +264,7 @@ Require exactly one completed run per planned row. The collector computes missin
 
 ### 11. Stage 2 — matched backbone comparisons
 
-Requires completed stage 1 review. Check [licenses and pins](research_runbook.md#5-encoders-checkpoints-and-transforms) before downloading the three additional encoders. The environment override applies only to the fetch processes. Repeat the loop to reuse already verified files.
+Requires completed stage 1 review and step 8c profiles for all affected encoders. Check [licenses and pins](research_runbook.md#5-encoders-checkpoints-and-transforms) before downloading the three additional encoders. The environment override applies only to the fetch processes. Repeat the loop to reuse already verified files.
 
 ```bash
 for model in convnext_v2 swinv2_base maxvit_base; do
@@ -228,7 +287,7 @@ python scripts/run_experiments.py --spec configs/experiments/available.yaml --dr
 
 ### 12. Stage 3 — SEEDRA and ablations
 
-Requires reviewed stages 1–2. Use the A0 results already collected. Check 14 rows and only one relative background arm. The individual A6 command is optional before the complete suite.
+Requires reviewed stages 1–2 and step 8c profiles for all affected variants. Use the A0 results already collected. Check 14 rows and only one relative background arm. The individual A6 command is optional before the complete suite.
 
 ```bash
 python scripts/run_experiments.py --stage evidence --dry-run | jq '.runs[]|{label,background:.configuration.data.background_descriptors}'
@@ -284,38 +343,59 @@ python scripts/run_experiments.py --execute-approved-spec --allow-weights --stag
 python scripts/run_experiments.py --status
 ```
 
-Two new rows per selected arm (43 and 44). The report deliberately omits the stage filter to include 42. Require `arms.csv` with seeds 42,43,44 and sample SD per arm. Resume as in steps 9–10 using the same labels. **Stop and record the selection** including configuration, seeds, checkpoint hashes, comparison plan and whether supplementary temperature fitting is wanted. Per approved finalist use its actual ID from `runs.csv`.
+Two new rows per selected arm (43 and 44). The report deliberately omits the stage filter to include 42. Require `arms.csv` with seeds 42,43,44 and sample SD per arm. Resume as in steps 9–10 using the same labels. **Stop and record the selection** including configuration, seeds, checkpoint hashes, comparison plan and whether supplementary temperature fitting is wanted.
+
+For each selected checkpoint, use its actual ID from the development report. **Choose exactly one policy per run and role.** Raw only is the default. Record the selected seeds and planned contrasts. No current finalist or access is implied by these examples.
 
 ```bash
 read -rp 'Selected completed run ID > ' rid
+policy=(--analysis-policy raw_only)
 final=final
-python scripts/evaluate.py --final-checkpoint --run-id "$rid"
 ```
 
-The preview is read-only. Retain the printed intent, ensure the split matches step 2 and the holdout digest is `91f2252fe1503a820ea0805625cd6f0e27b098dd614f0c159896dc276f7fbb90`. **Optional only**, after selection and before test access, fit on all 505 validation records.
+For the optional supplement only, fit after selection on the 505 reused validation rows. Check the `in_sample_reused_validation` label. If there are multiple validation evaluations the schedule stops. Use the specific row from the selection report and the explicit calibration commands instead. Never select a fit by directory order.
 
 ```bash
-python scripts/evaluate.py --spec configs/experiments/temperature.yaml --run-id "${rid:?}" --execute-approved-spec && final=temperature_final
+python scripts/evaluate.py --spec configs/experiments/temperature.yaml --run-id "${rid:?}" --execute-approved-spec
 ```
 
-Check `evaluations/val-*/temperature/{fit.json,fit.sha256.json}` and the `calibrated-*/provenance.json` tag `in_sample_reused_validation`. Repeat the same command to check or recover the fit. On shell restart restore the run ID and the chosen final spec. No temperature is required for the raw path.
+```bash
+read -rp 'Exact selected validation evaluation directory relative to root > ' val
+python scripts/analyze_results.py calibrate --validation "${val:?}" &&
+  python scripts/analyze_results.py calibrate --validation "$val" --apply-to "$val" &&
+  policy=(--analysis-policy raw_and_calibrated --validation "$val") &&
+  final=temperature_final
+```
 
-### 15. Stage 6 — separately authorized confirmatory evaluation
-
-**Stop here without explicit authorization.** With the final ID and policy from step 14, preview the plan. It should contain `test` by default, or `test, calibrated_test` for the already fitted supplement.
+For either policy, preview and retain the exact intent. Confirm the run, best checkpoint SHA-256, seed, split, holdout digest `91f2252fe1503a820ea0805625cd6f0e27b098dd614f0c159896dc276f7fbb90` and any fit and receipt hashes. The registered primary analyses use image-weighted accuracy and fixed-class macro-F1, group resampling and descriptive removal of the five largest groups. See [methods](methodology.md#9-evaluation-uncertainty-and-reproducibility).
 
 ```bash
+python scripts/evaluate.py --final-checkpoint --run-id "${rid:?}" "${policy[@]}" --dry-run
 python scripts/evaluate.py --run-id "${rid:?}" --spec "configs/experiments/${final:?}.yaml" --dry-run
 ```
 
-Only after separate authorization of that exact intent, register and execute it once.
+### 15. Stage 6 — separately authorized confirmatory evaluation
+
+**Stop without explicit approval of the entire family.** After approval, register every selected checkpoint before evaluating any. Repeat the registration block with the reviewed run and matching policy array for each member. Verify the entire allowlist against the saved previews. Registration is append-only. A conflicting policy or legacy authority stops execution.
 
 ```bash
-python scripts/evaluate.py --final-checkpoint --run-id "${rid:?}" --authorize-test &&
-  python scripts/evaluate.py --spec "configs/experiments/${final:?}.yaml" --run-id "${rid:?}" --execute-approved-spec --authorize-test
+python scripts/evaluate.py --final-checkpoint --run-id "${rid:?}" "${policy[@]}" --authorize-test
+jq . outputs/confirmatory/allowlist.json
 ```
 
-Check `outputs/confirmatory/{allowlist.json,access.jsonl}` and `outputs/runs/<id>/evaluations/test-*/`. Require all 758 examples with the approved checkpoint digest. The ledger consumes access before inference. If a valid completed receipt exists, rerunning the postprocess command reuses cached predictions. If access was consumed without a complete receipt, **stop for review**. Never clear or duplicate the ledger. Proceed only to reporting and archival.
+Only once the family is complete, use each registered ID with its matching spec (`final` or `temperature_final`). The first ledger entry seals the family. The calibrated schedule verifies its exact existing fit. No new fits or policy changes can follow access.
+
+```bash
+python scripts/evaluate.py --spec "configs/experiments/${final:?}.yaml" --run-id "${rid:?}" --execute-approved-spec --authorize-test
+```
+
+Verify one ledger entry per checkpoint, 758 predictions per final report, and matching access, staged and published digests. If reporting fails after staging, use the following report-only command. It never starts inference, loads images, profiles the model or fits temperatures. A recovered report explicitly omits the profile. Repeat the matching schedule for an authorized calibrated supplement after raw recovery.
+
+```bash
+python scripts/evaluate.py --recover-test-report --run-id "${rid:?}" --authorize-test
+```
+
+Preserve `outputs/confirmatory/{allowlist.json,access.jsonl}`, private `outputs/runs/<id>/staging/<access hash>/` and `evaluations/test-*/`. **If access was consumed without complete valid staging, stop for review.** Missing predictions cannot be recovered by this path. Never reset the ledger. The application lock protects ordinary execution paths and assumes trusted local artifact storage.
 
 ### 16. Calibration, statistical analysis and export
 

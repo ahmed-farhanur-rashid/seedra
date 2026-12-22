@@ -1,6 +1,7 @@
 """Fixed-vocabulary scores with explicit denominators."""
 
 import numpy as np
+import torch
 from sklearn.metrics import (
     accuracy_score,
     average_precision_score,
@@ -9,6 +10,8 @@ from sklearn.metrics import (
     precision_recall_fscore_support,
     roc_auc_score,
 )
+
+from ..models.classifier import binary_masses, checked_mass
 
 
 def classification(y, pred, n):
@@ -99,8 +102,9 @@ def summarize(records, cfg):
     y = [r["truth"] for r in records]
     p = [r["prediction"] for r in records]
     joint = classification(y, p, 2 ** len(attrs))
-    joint["calibration"] = calibration(y, [r["probability"] for r in records])
-    probabilities = np.array([r["probability"] for r in records])
+    probabilities = np.asarray([r["probability"] for r in records], dtype=np.float64)
+    pairs = binary_masses(torch.from_numpy(probabilities), attrs)
+    joint["calibration"] = calibration(y, probabilities)
     curves = [
         binary([int(v == i) for v in y], [int(v == i) for v in p], probabilities[:, i])
         for i in range(2 ** len(attrs))
@@ -115,15 +119,19 @@ def summarize(records, cfg):
         shift = len(attrs) - 1 - i
         truth = [(v >> shift) & 1 for v in y]
         official = [(v >> shift) & 1 for v in p]
-        scores = [r["marginal"][a] for r in records]
+        pair = pairs[a].numpy()
+        scores = pair[:, 1]
         marg = [int(v > 0.5) for v in scores]
         task = {
             "from_joint": binary(truth, official, scores),
             "marginal_argmax": classification(truth, marg, 2),
-            "marginal_calibration": calibration(truth, [[1 - v, v] for v in scores]),
+            "marginal_calibration": calibration(truth, pair),
         }
         if cfg.model.mode != "joint":
-            heads = [r["heads"][a] for r in records]
+            heads = checked_mass(
+                torch.tensor([r["heads"][a] for r in records], dtype=torch.float64), 2
+            ).numpy()
+            heads = heads / heads.sum(1, keepdims=True)
             task["head_calibration"] = calibration(truth, heads)
             task["auxiliary" if cfg.model.mode == "joint_aux" else "binary_head"] = binary(
                 truth, [int(np.argmax(v)) for v in heads], [v[1] for v in heads]

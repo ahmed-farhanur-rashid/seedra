@@ -157,7 +157,7 @@ def identity(cfg, manifest, split, root=None, dry=False):
     return {
         "schema": 3,
         "native_cache": cache,
-        "prediction_contract": "canonical_named_logits_v1",
+        "prediction_contract": "canonical_named_logits_v2_paired_marginals",
         "config": cfg.model_dump(),
         "implementation": source_hash,
         "prediction_abi": prediction_abi(source, cfg),

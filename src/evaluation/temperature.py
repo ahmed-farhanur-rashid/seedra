@@ -3,52 +3,17 @@
 import json
 
 import numpy as np
+import torch
 from scipy.optimize import minimize_scalar
 from scipy.special import logsumexp, softmax
 
+from ..data.holdout import protocol_lock, protocol_state
 from ..data.manifest import bundle
-from ..data.splits import read_split, validation_roles
-from ..schema import canonical, confined, file_hash, fingerprint, joint_id, publish_json, vocabulary
-from ..training import runs
+from ..models.classifier import binary_masses, checked_mass
+from ..schema import canonical, confined, file_hash, fingerprint, publish_json, vocabulary
 from .metrics import summarize
-from .report import coverage, figures
-
-
-def cached(root, directory):
-    d = confined(root, directory)
-    meta = json.loads((d / "evaluation.json").read_text())
-    run, runmeta, cfg = runs.get(root, meta["run_id"])
-    if (
-        d.parent != run / "evaluations"
-        or meta["split"] != runmeta["identity"]["split"]
-        or file_hash(d / "predictions.json") != meta["predictions_sha256"]
-    ):
-        raise ValueError("invalid cached evaluation provenance")
-    if (
-        file_hash(runs.verified_checkpoint(root, runmeta, meta["checkpoint"]))
-        != meta["checkpoint_sha256"]
-    ):
-        raise ValueError("evaluation checkpoint mismatch")
-    rows, m, _, split = read_split(root, cfg)
-    if split != meta["split"] or meta["partition"] not in ("val", "test"):
-        raise ValueError("unknown calibration cohort")
-    audited = {r["sample_id"]: r for r in rows}
-    data = json.loads((d / "predictions.json").read_text())
-    part = meta["partition"]
-    coverage([sid for sid, p in m.items() if p == part], data)
-    roles = validation_roles(root, cfg, m) if part == "val" else {}
-    for r in data:
-        if (
-            r["partition"] != part
-            or r["run_id"] != meta["run_id"]
-            or r["truth"]
-            != joint_id(
-                [audited[r["sample_id"]][a] for a in cfg.model.attributes], cfg.model.attributes
-            )
-            or r["analysis_role"] != roles.get(r["sample_id"], part)
-        ):
-            raise ValueError("calibration role or run mismatch")
-    return d, meta, cfg, data
+from .receipts import cached, final_payload, fit_inputs, verified_fit
+from .report import figures
 
 
 def temperatures(records, attrs):
@@ -82,71 +47,99 @@ def temperatures(records, attrs):
 def apply(records, temps, attrs):
     out = []
     for r in records:
-        probs = {a: softmax(np.array(z) / temps[a]) for a, z in r["logits"].items()}
+        if r["logits"].keys() != temps.keys() or any(
+            not np.isfinite(t) or t <= 0 for t in temps.values()
+        ):
+            raise ValueError("invalid temperatures")
+        if temps.keys() not in (set(attrs), {"joint"}, {*attrs, "joint"}) or any(
+            np.shape(z) != ((2 ** len(attrs) if a == "joint" else 2),) or not np.isfinite(z).all()
+            for a, z in r["logits"].items()
+        ):
+            raise ValueError("invalid cached logits")
+        probs = {
+            a: softmax(np.asarray(z, dtype=np.float64) / temps[a]) for a, z in r["logits"].items()
+        }
         if "joint" in probs:
             joint = probs["joint"]
         else:
             joint = np.ones(1)
             for a in attrs:
                 joint = np.outer(joint, probs[a]).ravel()
-        indices = np.arange(len(joint))
-        marginal = {
-            a: float(joint[((indices >> (len(attrs) - i - 1)) & 1) == 1].sum())
-            for i, a in enumerate(attrs)
-        }
+        pairs = binary_masses(torch.as_tensor(joint[None]), attrs)
+        heads = {}
+        for a in attrs:
+            if a in probs:
+                head = checked_mass(torch.as_tensor(probs[a][None]), 2)[0]
+                heads[a] = (head / head.sum()).tolist()
+        prediction = int(joint.argmax())
         out.append(
             dict(
                 r,
                 probability=joint.tolist(),
-                prediction=int(joint.argmax()),
-                heads={a: probs[a].tolist() for a in attrs if a in probs},
-                marginal=marginal,
+                prediction=prediction,
+                derived_attributes={
+                    a: (prediction >> i) & 1 for i, a in enumerate(reversed(attrs))
+                },
+                head_predictions={a: int(np.argmax(h)) for a, h in heads.items()},
+                heads=heads,
+                marginal={a: float(v[0, 1]) for a, v in pairs.items()},
+                marginal_pairs={a: v[0].tolist() for a, v in pairs.items()},
             )
         )
     return out
 
 
-def calibration_job(root, validation, target=None, *, require_existing=False):
-    d, meta, cfg, records = cached(root, validation)
-    if meta["partition"] != "val":
-        raise ValueError("fit temperatures on development validation only")
-    reuse = cfg.training.calibration_fraction == 0
-    directory = d / "temperature"
-    fit = records if reuse else [r for r in records if r["analysis_role"] == "calibration"]
-    identity = {
-        "validation_digest": meta["predictions_sha256"],
-        "checkpoint": meta["checkpoint_sha256"],
-        "run": meta["run_id"],
-        "fit_ids": fingerprint(sorted(r["sample_id"] for r in fit)),
-    }
-    if reuse:
-        identity.update(validation_reused_for_selection=True, fit_partition="val", n=len(fit))
-    if require_existing and not (directory / "fit.sha256.json").is_file():
-        raise ValueError("complete development calibration before confirmatory access")
-    if target is None and not (directory / "fit.sha256.json").exists():
-        result = {"identity": identity, "temperatures": temperatures(fit, cfg.model.attributes)}
-        publish_json(directory / "fit.json", result)
-        publish_json(directory / "fit.sha256.json", {"sha256": file_hash(directory / "fit.json")})
-        return dict(result, artifact=str(directory / "fit.json"))
-    fit_record = json.loads((directory / "fit.json").read_text())
-    receipt = json.loads((directory / "fit.sha256.json").read_text())
-    if (
-        receipt.get("sha256") != file_hash(directory / "fit.json")
-        or fit_record["identity"] != identity
-    ):
-        raise ValueError("temperature provenance mismatch")
+def calibration_job(root, validation, target=None, *, require_existing=False, authorize_test=False):
+    if target is not None:
+        partition = json.loads(confined(confined(root, target), "evaluation.json").read_text()).get(
+            "partition"
+        )
+        if partition not in ("val", "test") or (partition == "test" and not authorize_test):
+            raise ValueError("invalid target or missing explicit test authorization")
+    with protocol_lock(root):
+        directory, cfg, fit, identity = fit_inputs(root, validation)
+        plans, events = protocol_state(root)
+        if target is None and not require_existing and not (directory / "fit.sha256.json").exists():
+            if events:
+                raise ValueError("new temperature fits forbidden after confirmatory access")
+            result = {"identity": identity, "temperatures": temperatures(fit, cfg.model.attributes)}
+            publish_json(directory / "fit.json", result)
+            publish_json(
+                directory / "fit.sha256.json", {"sha256": file_hash(directory / "fit.json")}
+            )
+        fit_record, bound = verified_fit(directory, cfg, identity)
+        if events and not any(p["fit"] == bound for p in plans):
+            raise ValueError("fit was not prospectively registered")
     if target is None:
-        return dict(fit_record, artifact=str(directory / "fit.json"))
-    other, ev, _, rows = cached(root, target)
-    if ev["run_id"] != meta["run_id"] or ev["checkpoint_sha256"] != meta["checkpoint_sha256"]:
+        return dict(
+            fit_record, artifact=str(directory / "fit.json"), fit_sha256=bound["fit_sha256"]
+        )
+    if partition == "test":
+        other, ev, _, rows = final_payload(
+            root,
+            identity["run"],
+            identity["role"],
+            authorize_test=authorize_test,
+            target=target,
+            fit=bound,
+        )
+    else:
+        other, ev, _, rows = cached(root, target, role=identity["role"])
+    if ev["run_id"] != identity["run"] or ev["checkpoint_sha256"] != identity["checkpoint"]:
         raise ValueError("use cached logits from the same checkpoint")
+    reuse = identity["validation_reused_for_selection"]
     held = rows if reuse else [r for r in rows if r["analysis_role"] in ("assessment", "test")]
     if not held:
         raise ValueError("no independent scoring records")
     calibrated = apply(held, fit_record["temperatures"], cfg.model.attributes)
     dest = other / ("calibrated-" + fingerprint(fit_record)[:16])
     names = ["/".join(v) for v in vocabulary(cfg.model.attributes)["joint"]]
-    provenance = {"fit": fit_record, "target_sha": ev["predictions_sha256"]}
+    provenance = {
+        "fit": fit_record,
+        "binding": bound,
+        "access": ev.get("access"),
+        "target_sha": ev["predictions_sha256"],
+    }
     if reuse:
         provenance["assessment"] = (
             "in_sample_reused_validation" if ev["partition"] == "val" else "confirmatory"
@@ -177,7 +170,14 @@ def calibration_job(root, validation, target=None, *, require_existing=False):
                         {
                             **{
                                 k: r[k]
-                                for k in ("sample_id", "truth", "heads", "marginal", "probability")
+                                for k in (
+                                    "sample_id",
+                                    "truth",
+                                    "heads",
+                                    "marginal",
+                                    "marginal_pairs",
+                                    "probability",
+                                )
                             },
                             "predictive_entropy": float(
                                 -np.dot(

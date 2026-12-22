@@ -16,7 +16,7 @@ smoke_parent=$(mktemp -d)
 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 HF_HUB_OFFLINE=1 python scripts/synthetic_smoke.py "$smoke_parent/project"
 ```
 
-The synthetic project contains five distinct PNGs per canonical class. The script exercises the Python entry points and leaves checkpoints and reports under the temporary project for inspection. A subsequent evaluation always receives a new directory. The example below reuses that temporary project and its single completed run.
+The synthetic project contains five distinct PNGs per canonical class. The script exercises the Python entry points and leaves checkpoints and reports under the temporary project for inspection. Direct validation writes a fresh directory. Authorized final reports reuse one directory per recorded access. The example below reuses that temporary project and its single completed run.
 
 ```bash
 smoke_root="$smoke_parent/project"
@@ -28,7 +28,7 @@ OMP_NUM_THREADS=2 python scripts/evaluate.py --root "$smoke_root" --run-id "$rid
 python scripts/analyze_results.py classical --root "$smoke_root" --kind color
 ```
 
-For comparison, pass one or more root-relative evaluation directories to each of `python scripts/analyze_results.py compare --root ROOT --left ... --right ...`. Each side must represent one model configuration with one evaluation per common training seed. Optional CNN error sheets use `python scripts/analyze_results.py errors --root ROOT --run-id ID --limit 8 --cam`. Scans inspect at most eight times the output limit. Unsupported attribution layers fail explicitly.
+For comparison, pass one or more root-relative evaluation directories to each of `python scripts/analyze_results.py compare --root ROOT --left ... --right ...`. Each side must represent one model configuration with one verified best-checkpoint validation evaluation per common training seed. Optional CNN error sheets use `python scripts/analyze_results.py errors --root ROOT --run-id ID --limit 8 --cam`. Scans inspect at most eight times the output limit. Unsupported attribution layers fail explicitly.
 
 The native study has a separate ordered manual runbook. [Preprocessing and experiments](production.md)
 
@@ -51,7 +51,7 @@ Evaluation reconstructs the saved model with strict state loading, input/label c
 
 The model and report trees share the run ID. Metadata records environment, revision when available, tracked diff and untracked-file digest for a Git checkout, task mapping, execution settings, relative checkpoint paths and creation time. Checkpoint roles and SHA-256 digests live in the run's artifact index. best.pt contains model state, identity and selected epoch. last.pt also contains AdamW state, optional scheduler state, Python/NumPy/PyTorch RNG state and history. FP32 and BF16 require no scaler. Restricted weights-only deserialization and strict state loading are mandatory. Use checkpoints generated within the study's trusted artifact storage.
 
-Atomic replacement of last.pt commits an epoch. A pending digest allows recovery if the process stops before the history and best-checkpoint index are published. A per-run writer lock excludes concurrent trainers. Resume uses the exact same resolved experiment and an explicit `--resume ID`. Only an interrupted or failed run with a complete last checkpoint can continue. A job stopped before its first epoch checkpoint must start a new execution. Training history records LR, wall time, loss, accuracy, F1 and sample-level mask fallbacks. Worker generators are reseeded by epoch. Deterministic CPU epoch resume was verified with two loader workers against uninterrupted training. Different hardware, thread settings and kernels can change floating point results.
+Atomic replacement of last.pt commits an epoch. A pending digest allows recovery if the process stops before the history and best-checkpoint index are published. A per-run writer lock excludes concurrent trainers. Resume uses the exact same resolved experiment and `python scripts/resume.py --run-id ID`. Only an interrupted or failed run with a complete last checkpoint can continue. A job stopped before its first epoch checkpoint must start a new execution. Training history records LR, wall time, loss, accuracy, F1 and sample-level mask fallbacks. Worker generators are reseeded by epoch. Deterministic CPU epoch resume was verified with two loader workers against uninterrupted training. Different hardware, thread settings and kernels can change floating point results.
 
 ## Bounded CUDA check
 

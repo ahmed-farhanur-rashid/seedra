@@ -67,4 +67,4 @@ data/                    protected primary files, optional manifests, splits and
 no-upload/               private specifications, reviewer reports and source evidence
 ```
 
-For the exact test record, historical inventory and limitations, see the implementation handover. Python script examples for prediction, comparison and resume are in the reproducibility guide. [Implementation handover](docs/implementation.md) · [Reproducibility](docs/reproducibility.md) · [Dataset](docs/dataset.md) · [Methodology](docs/methodology.md) · [Architecture](docs/architecture.md) · [Experiments](docs/experiments.md)
+See the [22 December reporting migration and regression results](docs/script_migration.md#round-3-reporting-migration-22-december-2026) for current checks. The implementation handover preserves earlier counts and limitations. Python script examples for prediction, comparison and resume are in the reproducibility guide. [Implementation handover](docs/implementation.md) · [Reproducibility](docs/reproducibility.md) · [Dataset](docs/dataset.md) · [Methodology](docs/methodology.md) · [Architecture](docs/architecture.md) · [Experiments](docs/experiments.md)

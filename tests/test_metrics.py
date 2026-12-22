@@ -116,17 +116,13 @@ def test_checkpoint_holdout_ledger(tmp_path):
     with pytest.raises(ValueError, match="no approved"):
         record_access(tmp_path, *args)
     base = tmp_path / "outputs/confirmatory"
-    base.mkdir(parents=True)
+    base.mkdir(parents=True, exist_ok=True)
     fields = ("run_id", "checkpoint_sha256", "split", "holdout")
     entry = dict(zip(fields, args), intent="final_evaluation")
     (base / "allowlist.json").write_text(canonical([entry]))
-    with pytest.raises(ValueError, match="no approved"):
-        record_access(tmp_path, args[0], "other", *args[2:])
-    record_access(tmp_path, *args)
-    with pytest.raises(ValueError, match="already consumed"):
+    with pytest.raises(ValueError, match="legacy"):
         record_access(tmp_path, *args)
-    event = json.loads((base / "access.jsonl").read_text())
-    assert event.pop("at") and event == entry
+    assert not (base / "access.jsonl").exists()
 
 
 def test_prediction_compatibility(tmp_path):

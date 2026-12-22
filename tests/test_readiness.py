@@ -133,7 +133,7 @@ def test_end_to_end_cached_calibration(tmp_path):
 
     spec.write_text("operations: [test, calibrated_test]")
     assert not allow_checkpoint(root, rid, "best")["authorized"]
-    allow_checkpoint(root, rid, "best", authorize=True)
+    allow_checkpoint(root, rid, "best", authorize=True, policy="raw_and_calibrated", validation=val)
     with pytest.raises(ValueError, match="explicit operator"):
         schedule(root, "post.yaml", [rid], True)
     final = schedule(root, "post.yaml", [rid], True, authorize_test=True)

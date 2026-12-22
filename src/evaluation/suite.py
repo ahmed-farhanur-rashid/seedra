@@ -8,11 +8,13 @@ from filelock import FileLock
 from pydantic import Field
 
 from ..config import Options
+from ..data.holdout import approved
 from ..schema import confined, file_hash
 from ..training import runs
 from .curves import curves
-from .report import evaluate
-from .temperature import cached, calibration_job
+from .receipts import cached
+from .report import evaluate, recover_test
+from .temperature import calibration_job
 
 
 class Schedule(Options):
@@ -39,53 +41,54 @@ def run_schedule(root, spec, ids, execute, authorize_test):
         return {"full_training_runs": 0, "optimization_trials": 0, "planned": jobs}
     if {"test", "calibrated_test"}.intersection(spec.operations) and not authorize_test:
         raise ValueError("test stage requires explicit operator authorization")
+    final = bool({"test", "calibrated_test"}.intersection(spec.operations))
+    scaled = "calibrated_test" in spec.operations
+    if final and set(spec.operations) - {"test", "calibrated_test"}:
+        raise ValueError("complete development operations separately before final evaluation")
+    if final:
+        # Reject an invalid schedule before consuming even the first member.
+        for rid in ids:
+            approved(root, rid, spec.checkpoint, calibrated=scaled)
     results = []
     for rid in ids:
         run, meta, _ = runs.get(root, rid)
         if json.loads((run / "state.json").read_text())["status"] != "completed":
             raise ValueError("completed run required")
-        if "fit" in spec.operations and {"test", "calibrated_test"}.intersection(spec.operations):
-            raise ValueError(
-                "complete optional validation fitting separately before final evaluation"
-            )
-        digest = file_hash(runs.verified_checkpoint(root, meta, spec.checkpoint))
         with FileLock(str(run / ".analysis.lock"), timeout=0):
-
-            def evaluation(part, rid=rid, run=run, digest=digest):
-                receipts = sorted((run / "evaluations").glob(part + "-*/evaluation.json"))
-                if part == "val":
-                    receipts.sort(
-                        key=lambda p: not (p.parent / "temperature/fit.sha256.json").is_file()
-                    )
-                for receipt in receipts:
-                    info = json.loads(receipt.read_text())
-                    if (
-                        info["checkpoint_sha256"] == digest
-                        and info["checkpoint"] == spec.checkpoint
-                        and info["partition"] == part
-                    ):
-                        path = receipt.parent.relative_to(root).as_posix()
-                        cached(root, path)
-                        return path
-                if part == "val" and "calibrated_test" in spec.operations:
-                    raise ValueError(
-                        "complete validation and calibration before confirmatory access"
-                    )
-                return evaluate(root, rid, part, authorize_test, spec.checkpoint)["evaluation"]
-
-            if "calibrated_test" in spec.operations:
-                calibration_job(root, evaluation("val"), require_existing=True)
+            if final:
+                plan, event = approved(root, rid, spec.checkpoint, calibrated=scaled)
+                if event:
+                    result = recover_test(root, rid, spec.checkpoint, authorize_test=authorize_test)
+                else:
+                    result = evaluate(root, rid, "test", authorize_test, spec.checkpoint)
+                path = result["evaluation"]
+            elif set(spec.operations) - {"curves"}:
+                path = validation_path(root, run, meta, spec.checkpoint)
             for op in spec.operations:
                 if op == "curves":
                     value = curves(root, rid)
                 elif op in ("validation", "test"):
-                    value = evaluation("val" if op == "validation" else "test")
+                    value = path
+                elif op == "calibrated_test":
+                    value = calibration_job(
+                        root, plan["fit"]["validation"], path, authorize_test=authorize_test
+                    )
                 else:
-                    val = evaluation("val")
-                    if op == "fit":
-                        value = calibration_job(root, val)
-                    else:
-                        target = evaluation("test") if op == "calibrated_test" else val
-                        value = calibration_job(root, val, target)
+                    value = calibration_job(root, path, path if op == "assessment" else None)
                 results.append({"id": rid, "operation": op, "result": value})
     return results
+
+
+def validation_path(root, run, meta, role):
+    digest = file_hash(runs.verified_checkpoint(root, meta, role))
+    matches = []
+    for receipt in (run / "evaluations").glob("val-*/evaluation.json"):
+        info = json.loads(receipt.read_text())
+        if info.get("checkpoint") == role and info.get("checkpoint_sha256") == digest:
+            matches.append(receipt.parent.relative_to(root).as_posix())
+    if len(matches) > 1:
+        raise ValueError("ambiguous validation evaluations, use explicit validation path")
+    if matches:
+        cached(root, matches[0], role=role)
+        return matches[0]
+    return evaluate(root, meta["id"], "val", checkpoint=role)["evaluation"]

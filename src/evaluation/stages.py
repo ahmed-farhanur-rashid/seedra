@@ -8,7 +8,7 @@ from statistics import mean, stdev
 from ..schema import confined, fingerprint, publish, publish_json
 from ..training.matrix import matrix, status
 from .metrics import summarize
-from .temperature import cached
+from .receipts import cached
 
 
 def aggregate(rows):
@@ -61,7 +61,7 @@ def collect(root, spec, stages, labels, execute=False):
     paths = {r["id"]: r["result"] for r in results if r["operation"] == "validation"}
     rows = []
     for job, rid in zip(jobs, ids, strict=True):
-        _, meta, cfg, data = cached(root, paths[rid])
+        _, meta, cfg, data = cached(root, paths[rid], role="best")
         if meta["partition"] != "val" or cfg.model_dump() != job["configuration"]:
             raise ValueError("unexpected evaluation identity")
         selected = [r for r in data if r["analysis_role"] == "selection"]

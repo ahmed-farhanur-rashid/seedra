@@ -102,7 +102,37 @@ def objective(outputs, batch, model, weights=None, smoothing=0.0):
     return total
 
 
+def checked_mass(values, width):
+    """Validate before normalizing. Allow small softmax/product rounding errors."""
+    p = values.double()
+    if p.ndim != 2 or p.shape[1] != width or not len(p):
+        raise ValueError("invalid probability shape")
+    if not (torch.isfinite(p).all() & (p >= 0).all() & ((p.sum(1) - 1).abs() <= 1e-5).all()):
+        raise ValueError("invalid probabilities")
+    return p
+
+
+def binary_masses(joint, attrs):
+    """MSB first. Sum each side directly, even if the other side rounded to one."""
+    p = checked_mass(joint, 2 ** len(attrs))
+    pairs = {}
+    for i, a in enumerate(attrs):
+        masses = p.reshape(len(p), 2**i, 2, -1).sum((1, 3))
+        pairs[a] = masses / masses.sum(1, keepdim=True)
+    return pairs
+
+
 def probabilities(outputs, attrs):
+    if outputs.keys() not in (set(attrs), {"joint"}, {*attrs, "joint"}):
+        raise ValueError("unexpected prediction heads")
+    if (
+        any(
+            v.ndim != 2 or v.shape[1] != (2 ** len(attrs) if k == "joint" else 2)
+            for k, v in outputs.items()
+        )
+        or len({len(v) for v in outputs.values()}) != 1
+    ):
+        raise ValueError("invalid logits shape")
     probs = {k: v.float().softmax(-1) for k, v in outputs.items()}
     if "joint" in probs:
         joint = probs["joint"]
@@ -110,6 +140,12 @@ def probabilities(outputs, attrs):
         joint = next(iter(probs.values())).new_ones((len(probs[attrs[0]]), 1))
         for a in attrs:
             joint = (joint.unsqueeze(-1) * probs[a].unsqueeze(1)).flatten(1)
+    pairs = binary_masses(joint, attrs)
+    heads = {}
+    for a in attrs:
+        if a in probs:
+            h = checked_mass(probs[a], 2)
+            heads[a] = h / h.sum(1, keepdim=True)
     indices = torch.arange(joint.shape[1], device=joint.device)
     bits = {a: (indices >> (len(attrs) - 1 - i)) % 2 for i, a in enumerate(attrs)}
     pred = joint.argmax(1)
@@ -117,6 +153,7 @@ def probabilities(outputs, attrs):
         "joint": joint,
         "prediction": pred,
         "derived": {a: b[pred] for a, b in bits.items()},
-        "marginal": {a: joint[:, b == 1].sum(1) for a, b in bits.items()},
-        "heads": {a: probs[a] for a in attrs if a in probs},
+        "marginal": {a: pair[:, 1] for a, pair in pairs.items()},
+        "marginal_pairs": pairs,
+        "heads": heads,
     }

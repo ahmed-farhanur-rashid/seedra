@@ -259,20 +259,26 @@ def architecture():
         fill=LIGHT,
         size=11,
     )
-    down(690, 113, 148)
-    t(690, 162, "Masks for D, M, C", 11, True)
+    down(690, 113, 130)
+    t(690, 143, "Masks for D, M, C", 11, True)
+    arrow((571, 88), (584, 88), (584, 187), (598, 187))
+    box(598, 162, 184, 50, "Native pooled output", "Linear → LayerNorm → g", MID, 11.3)
+    arrow((610, 212), (610, 218), (584, 218), (584, 281), (549, 281), (549, 297))
+    # Carry g outside the token stack to all heads. Leave a gap at the color path crossing.
+    line((782, 187), (787, 187))
+    arrow((795, 187), (798, 187), (798, 449), (504, 449), (504, 463))
     arrow((782, 90), (791, 90), (791, 245), (782, 245))
     box(598, 224, 184, 43, "Native color statistics", fill=LIGHT, size=11)
     for i, (head, body) in enumerate(
         [
             ("D   Local residuals", "F1, F2  ·  ± tails\n4 tokens"),
             ("M   Regional moments", "F2, F3  ·  two bands\n4 tokens"),
-            ("C   Global context", "Native pool g + F4\n2 tokens"),
+            ("C   Global context", "g and projected F4\n2 tokens"),
             ("P   Chromatic cues", "Absolute + relative\n2 token slots"),
         ]
     ):
         x = 18 + 194 * i
-        down(x + 91, 267, 297)
+        down(x + (48 if i == 2 else 91), 267, 297)
         box(x, 297, 182, 72, head, body, LIGHT, 11.8)
         down(x + 91, 369, 396)
     box(
@@ -296,6 +302,8 @@ def architecture():
         11.7,
     )
     finish("03-seedra")
+    svg = OUT / "03-seedra.svg"
+    svg.write_text("".join(line.rstrip() + "\n" for line in svg.read_text().splitlines()))
 
 
 def residual():

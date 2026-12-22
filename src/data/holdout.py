@@ -189,58 +189,130 @@ def freeze(root, cfg):
 @dataclass(frozen=True)
 class TestAccess:
     holdout: str
+    event: dict
 
 
-def record_access(root, rid, checkpoint, split, holdout):
+ANALYSIS = {
+    "primary": ["image_weighted_joint_accuracy", "image_weighted_joint_macro_f1_all"],
+    "uncertainty": "95% percentile, 1000 whole similarity-group draws, paired for contrasts",
+    "sensitivity": "exclude five largest similarity groups by size then ascending group ID",
+    "seeds": "report separately, then mean and sample SD within arm",
+}
+
+
+def protocol_lock(root):
+    return FileLock(confined(root, "outputs/confirmatory/protocol.lock"))
+
+
+def protocol_state(root):
+    """Call under protocol_lock. Legacy records remain readable, never confer authority."""
     base = confined(root, "outputs/confirmatory")
-    allow = confined(base, "allowlist.json")
-    intent = {
-        "run_id": rid,
-        "checkpoint_sha256": checkpoint,
-        "split": split,
-        "holdout": holdout,
-        "intent": "final_evaluation",
-    }
-    if not allow.is_file() or intent not in json.loads(allow.read_text()):
-        raise ValueError("no approved confirmatory access for this checkpoint")
+    path = confined(base, "allowlist.json")
     ledger = confined(base, "access.jsonl")
-    with FileLock(str(ledger) + ".lock"):
-        entries = (
-            [json.loads(s) for s in ledger.read_text().splitlines()] if ledger.exists() else []
-        )
-        if any(all(e[k] == v for k, v in intent.items()) for e in entries):
-            raise ValueError("confirmatory access already consumed")
-        with ledger.open("a") as stream:
-            stream.write(canonical(dict(intent, at=datetime.now(UTC).isoformat())) + "\n")
+    plans = json.loads(path.read_text()) if path.exists() else []
+    events = [json.loads(s) for s in ledger.read_text().splitlines()] if ledger.exists() else []
+    if any(p.get("schema") != 2 or p.get("analysis") != ANALYSIS for p in plans):
+        raise ValueError("legacy or invalid plan lacks prospective authority")
+    for event in events:
+        if (
+            event.get("family_sha256") != fingerprint(plans)
+            or not event.get("at")
+            or {k: v for k, v in event.items() if k not in ("family_sha256", "at")} not in plans
+        ):
+            raise ValueError("legacy or changed access ledger or checkpoint family")
+    return plans, events
+
+
+def _intent(root, rid, role, policy, validation):
+    from ..evaluation.receipts import fit_inputs, verified_fit, verified_run
+    from ..training import runs
+
+    if role not in ("best", "last") or policy not in ("raw_only", "raw_and_calibrated"):
+        raise ValueError("invalid checkpoint role or analysis policy")
+    if bool(validation) != (policy == "raw_and_calibrated"):
+        raise ValueError("specify an exact validation evaluation only for raw_and_calibrated")
+    _, meta, cfg, _, mapping = verified_run(root, rid)
+    digest = file_hash(runs.verified_checkpoint(root, meta, role))
+    fit = None
+    if validation:
+        directory, fit_cfg, _, identity = fit_inputs(root, validation)
+        if (identity["run"], identity["role"], identity["checkpoint"]) != (rid, role, digest):
+            raise ValueError("validation fit from wrong checkpoint or role")
+        _, fit = verified_fit(directory, fit_cfg, identity)
+    return {
+        "schema": 2,
+        "intent": "final_evaluation",
+        "run_id": rid,
+        "seed": cfg.training.seed,
+        "checkpoint": role,
+        "checkpoint_sha256": digest,
+        "split": meta["identity"]["split"],
+        "holdout": fingerprint(sorted(i for i, p in mapping.items() if p == "test")),
+        "analysis": ANALYSIS,
+        "analysis_policy": policy,
+        "fit": fit,
+    }
+
+
+def allow_checkpoint(root, rid, role, authorize=False, *, policy="raw_only", validation=None):
+    """Register each selected role before the family's first access. Preview never writes."""
+    from ..training import runs
+
+    if not authorize:
+        return {"authorized": False, "intent": _intent(root, rid, role, policy, validation)}
+    with protocol_lock(root):
+        plans, events = protocol_state(root)
+        intent = _intent(root, rid, role, policy, validation)
+        if intent not in plans:
+            if events:
+                raise ValueError("checkpoint family frozen after first access")
+            if any(p["run_id"] == rid and p["checkpoint"] == role for p in plans):
+                raise ValueError("conflicting analysis policy or fit for registered checkpoint")
+            if any(
+                (p["split"], p["holdout"]) != (intent["split"], intent["holdout"]) for p in plans
+            ):
+                raise ValueError("different final cohort")
+            runs.put_json(confined(root, "outputs/confirmatory/allowlist.json"), [*plans, intent])
+    return {"authorized": True, "intent": intent}
+
+
+def _approved(root, rid, role, calibrated=False):
+    plans, events = protocol_state(root)
+    selected = [p for p in plans if p["run_id"] == rid and p["checkpoint"] == role]
+    if len(selected) != 1:
+        raise ValueError("no approved confirmatory access for this checkpoint")
+    plan = selected[0]
+    if calibrated and plan["analysis_policy"] != "raw_and_calibrated":
+        raise ValueError("raw_only plan excludes calibrated test reporting")
+    validation = plan["fit"]["validation"] if plan["fit"] else None
+    if plan != _intent(root, rid, role, plan["analysis_policy"], validation):
+        raise ValueError("registered checkpoint or validation fit changed")
+    consumed = [e for e in events if e["run_id"] == rid and e["checkpoint"] == role]
+    if len(consumed) > 1:
+        raise ValueError("duplicate access events")
+    return plan, consumed[0] if consumed else None, fingerprint(plans)
+
+
+def approved(root, rid, role, *, calibrated=False):
+    with protocol_lock(root):
+        plan, event, _ = _approved(root, rid, role, calibrated)
+        return plan, event
+
+
+def record_access(root, rid, checkpoint, split, holdout, role="best"):
+    with protocol_lock(root):
+        plan, prior, family = _approved(root, rid, role)
+        if (plan["checkpoint_sha256"], plan["split"], plan["holdout"]) != (
+            checkpoint,
+            split,
+            holdout,
+        ):
+            raise ValueError("no approved access for these checkpoint or partition identities")
+        if prior:
+            raise ValueError("confirmatory access already consumed, use report-only recovery")
+        event = dict(plan, family_sha256=family, at=datetime.now(UTC).isoformat())
+        with confined(root, "outputs/confirmatory/access.jsonl").open("a") as stream:
+            stream.write(canonical(event) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
-    return TestAccess(holdout)
-
-
-def allow_checkpoint(root, rid, role, authorize=False):
-    """Preview or explicitly register one operator-selected checkpoint."""
-    from ..training import runs
-    from .splits import read_split
-
-    run, meta, cfg = runs.get(root, rid)
-    if json.loads((run / "state.json").read_text())["status"] != "completed":
-        raise ValueError("final access requires a completed run")
-    _, mapping, _, split = read_split(root, cfg)
-    if split != meta["identity"]["split"]:
-        raise ValueError("checkpoint and current partition differ")
-    entry = {
-        "run_id": rid,
-        "checkpoint_sha256": file_hash(runs.verified_checkpoint(root, meta, role)),
-        "split": split,
-        "holdout": fingerprint(sorted(i for i, p in mapping.items() if p == "test")),
-        "intent": "final_evaluation",
-    }
-    if authorize:
-        base = confined(root, "outputs/confirmatory")
-        base.mkdir(parents=True, exist_ok=True)
-        with FileLock(str(base / "allowlist.lock")):
-            p = base / "allowlist.json"
-            entries = json.loads(p.read_text()) if p.is_file() else []
-            if entry not in entries:
-                runs.put_json(p, [*entries, entry])
-    return {"authorized": authorize, "intent": entry}
+    return TestAccess(holdout, event)

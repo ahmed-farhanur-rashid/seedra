@@ -42,6 +42,7 @@ class Samples(Dataset):
         self.rows = rows
         self.cfg = cfg
         self.partition = partition
+        self.access = access
         self.train = partition == "train"
         self.index = load_index(root, cfg) if cfg.data.view in VIEWS else None
 
@@ -83,13 +84,14 @@ def loader(root, cfg, rows, mapping, partition, epoch=0, *, checkpoint_access=No
 
         if checkpoint_access is None:
             raise ValueError("confirmatory loader requires approved checkpoint")
-        rid, checkpoint, split = checkpoint_access
+        rid, checkpoint, split, role = checkpoint_access
         access = record_access(
             root,
             rid,
             checkpoint,
             split,
             fingerprint(sorted(i for i, part in mapping.items() if part == "test")),
+            role,
         )
     train = partition == "train"
     subset = [r for r in rows if mapping.get(r["sample_id"]) == partition]

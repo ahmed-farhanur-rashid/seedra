@@ -1,6 +1,6 @@
 # Encoders and task interface
 
-The [mathematical contract](methodology.md#6-seedra-mathematical-contract) and [A6 freeze](../configs/production/seedra_v1.json) define the current method.
+The [mathematical contract](methodology.md#6-seedra-mathematical-contract) and [A6 freeze](../configs/production/seedra_v2.json) define the current method.
 
 The active package uses standard timm 1.0.30 encoders and newly implemented pooling-output adapters, heads and objectives. Registry entries specify the upstream initialized-weight identifier, output dimension, supported square sizes, RGB normalization and supported CNN attribution layer. All Phase 1 tests used random initialization.
 

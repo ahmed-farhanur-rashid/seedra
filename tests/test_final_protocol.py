@@ -68,11 +68,20 @@ def test_real_split_metadata_only():
 
 
 def test_seedra_freeze_and_joint_math():
-    lock = json.loads((ROOT / "configs/production/seedra_v1.json").read_text())
+    lock = json.loads((ROOT / "configs/production/seedra_v2.json").read_text())
     for path, digest in lock["source_sha256"].items():
         assert file_hash(ROOT / path) == digest
     cfg = load(ROOT, "configs/models/seedra.yaml", "configs/experiments/native.yaml")
-    assert cfg.model.model_dump() == lock["model"]
+    from seedra.training.runs import prediction_abi
+
+    original = ROOT / "configs/production/seedra_v1.json"
+    assert (
+        file_hash(original)
+        == lock["previous_lock_sha256"]
+        == "fd163d249c2cc8af8e588e0f186efa381d6e0168324e55b070b7896e018f846f"
+    )
+    assert prediction_abi(ROOT / "src", cfg) == lock["prediction_abi"]
+    assert cfg.model.model_dump() == lock["model"] == json.loads(original.read_text())["model"]
     net = EvidenceReadout(cfg.model, lock["stage_channels"], 1024)
     assert net.ids == lock["tokens"] and net.attn.num_heads == 4 and net.attn.head_dim == 48
     assert net.queries.shape == (3, 192)
