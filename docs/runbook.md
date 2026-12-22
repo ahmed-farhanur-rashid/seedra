@@ -1,14 +1,12 @@
-# SEEDRA production and classification runbook
+# SEEDRA runbook
 
-22 December 2026 · [Methods](methodology.md) · [Exact training rows](experiment_matrix.md) · [Figures](figures/README.md)
+[Methods](methodology.md) · [Experiment matrix](experiments.md) · [Evidence and limitations](evidence.md)
 
-The owner authorized the frozen automatic method for research. **Both historical decisions remain FAIL.** The original mask-only crop retained 69.9974% on `05da22a2`. The revised crop contained 62/64 independent rectangles. The two lower-edge shortfalls (19 and 6 pixels) plausibly concern excess reference margins, with uncertain detached fragments and possible unrecognized tissue loss. Improved crop extent cannot recover excluded tissue on a segmented image. Preserve the underlying [segmentation](segmentation_verification.md) and [crop](independent_box_validation.md) evidence and [authorization rationale](methodology.md#3-segmentation-and-crop-evidence).
+Use the Python scripts from the root of a prepared checkout. The Python distribution and import package are both named `seedra`. Paths default to the current directory. Pass `--root PATH` to select another checkout.
 
-The [research_v2 authorization](../configs/production/research_v2.json) binds the original locks, validation evidence, candidate implementation, weights, proposal localization, configuration, audited dataset and revised classification assignments. It retains the digest of [research_v1](../configs/production/research_v1.json). The pixel cache namespace stays `native_union_v1`. The protocol identity changes with the new split and authorization. There was no previous complete native cache here. The old 512 cache and 200 reusable development predictions remain intact. Leave `development.yaml` and `development_frozen_v1` in place for historical evidence.
+The full workflow requires the private catalog, frozen partitions, original study receipts, archived checksums and pinned weights. Keep private records in place. The historical split reconstruction reads `no-upload/agent-reviews/results/`. Preserve the original `development_frozen_v1` bundle alongside `classification_v2`. The [research authorization](../configs/production/research_v2.json) retains the two failed checks and permits the specified classification study.
 
 ## Script interface
-
-The Python import and distribution names are both `seedra`. Implementation stays in `src/`. The pipeline scripts use the current directory as their default root. Pass `--root PATH` for another project. The [migration record](script_migration.md) gives the unchanged scientific identities and the new training source digest. Archived commands reproduce the historical record only. Use this sequence for current work.
 
 | Script under `scripts/` | Responsibility |
 |---|---|
@@ -264,7 +262,7 @@ Require exactly one completed run per planned row. The collector computes missin
 
 ### 11. Stage 2 — matched backbone comparisons
 
-Requires completed stage 1 review and step 8c profiles for all affected encoders. Check [licenses and pins](research_runbook.md#5-encoders-checkpoints-and-transforms) before downloading the three additional encoders. The environment override applies only to the fetch processes. Repeat the loop to reuse already verified files.
+Requires completed stage 1 review and step 8c profiles for all affected encoders. Check [licenses and pins](experiments.md#encoder-references) before downloading the three additional encoders. The environment override applies only to the fetch processes. Repeat the loop to reuse already verified files.
 
 ```bash
 for model in convnext_v2 swinv2_base maxvit_base; do
@@ -413,3 +411,21 @@ find "outputs/runs/${rid:?}/evaluations" -name metrics.json -o -name report.md
 ```
 
 Inspect paired deltas (cropped minus uncropped), 1,000 group draws, 95% intervals, per-class and per-attribute metrics. Per-run evaluations store `metrics.json`, `metrics.csv`, `predictions.json`, `predictions.csv`, `evaluation.json`, `report.md` and figures, including reliability and risk–coverage. Optional scaled comparisons live under `calibrated-*/{raw,calibrated}/`. Validation reuse makes fitted validation calibration descriptive. Keep identifiable predictions and paths private. Repeat the export into a fresh directory after interruption. Archive the original evidence, checkpoints, study IDs, receipts, per-seed reports and source snapshot. **Stop after reporting.**
+
+
+## Synthetic check
+
+With the project installed, this example creates a temporary 40-image fixture, runs a one-epoch CPU smoke test and writes a validation report. It does not require the private dataset or grant access to it.
+
+```bash
+smoke_parent=$(mktemp -d)
+OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 HF_HUB_OFFLINE=1 python scripts/synthetic_smoke.py "$smoke_parent/project"
+```
+
+## Figure exports
+
+```bash
+python docs/figures/draw.py
+```
+
+The generator writes seven SVGs into `docs/figures/` and their PDF and 600 dpi PNG exports into `outputs/figures/`. The [figure captions](methodology.md#figures) accompany the SVGs. Use the vector files for the manuscript.

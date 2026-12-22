@@ -1,17 +1,12 @@
-# SEEDRA methodology for the manuscript
+# SEEDRA methodology
 
-Protocol frozen 15 December 2026. Reporting and interpretation updated 22 December 2026. [Manual workflow](production.md) · [Figures and captions](figures/README.md) · [Questions for the collection team](provenance_questions.md) · [Full experiment matrix](experiment_matrix.md)
+[Design evidence](evidence.md) · [Experiment matrix](experiments.md) · [Reproduction](runbook.md)
 
-| Status | What the author can report |
-|---|---|
-| Completed | File and label audit, quarantine, historical segmentation studies, metadata-only classification repartition, implementation checks and synthetic forward/backward tests. |
-| Approved | The separate research authorization, offline representations, A6 mathematical contract, full-development fitting and selection policy, comparison design and analysis rules below. |
-| Planned | Manual production freeze and encoding, full dataset verification, classification runs, optional development studies and separately authorized final evaluation. |
-| Hypotheses | Whether signed local evidence, structural statistics, color differences or task-specific aggregation improve generalization. There is no classification result, novelty determination or agricultural validation in this handover. |
+The team collected RGB photographs of seeds on a common surface. The unit of analysis is a photograph. The data audit and the segmentation and crop studies are complete. The classification protocol below describes planned experiments. Classification accuracy has yet to be measured.
 
 ## 1. Observation unit and label encoding
 
-The input unit is one catalogued seed photograph. The audited population is 5,190 rows in `data/dataset.csv` and 5,190 matching files under `data/raw/{licensed,unlicensed}/`. The columns are image name, relative path, license type, crop type and quality. The CSV source field `license_type` becomes `license_status`. Model inputs exclude names, paths, EXIF and label metadata. UUIDv5 identifiers come from the original relative keys. The operator preserves the raw files, catalog, initial audit and location receipt.
+The input unit is one catalogued seed photograph. The audited population is 5,190 rows in `data/dataset.csv` and 5,190 matching files under `data/raw/{licensed,unlicensed}/`. The columns are image name, relative path, license type, crop type and quality. The CSV source field `license_type` becomes `license_status`. Model inputs exclude names, paths, EXIF and label metadata. UUIDv5 identifiers come from the original relative keys. The original catalog and audit are retained privately.
 
 | Attribute in canonical order | 0 | 1 | Interpretive limit |
 |---|---|---|---|
@@ -19,7 +14,7 @@ The input unit is one catalogued seed photograph. The audited population is 5,19
 | Crop label | kumra | usta | Use these recorded names until botanical identities are confirmed. |
 | Visible condition | good | bad | The recorded condition may involve spots or breakage. Viability, pathology and germination require separate evidence. |
 
-Define labels $(a,c,q)\in\{0,1\}^3$ and joint ID $y=4a+2c+q$. The schema enumerates the Cartesian product in that order. A photographed object may contain multiple pieces. There is no authenticated one-to-one mapping between files and biological specimens, collection lots or waves. See [dataset evidence](dataset.md).
+Define labels $(a,c,q)\in\{0,1\}^3$ and joint ID $y=4a+2c+q$. The schema enumerates the Cartesian product in that order. A photographed object may contain multiple pieces. There is no authenticated one-to-one mapping between files and biological specimens, collection lots or waves.
 
 ### Integrity and exclusions
 
@@ -52,25 +47,11 @@ The 758 test images belong to 484 pHash components. These are visual similarity 
 | 7 unlicensed usta bad | 189 | 142 / 135 | 19 / 18 | 28 / 12 |
 | **Distinct totals** | **5,050** | **3,787 / 3,698** | **505 / 488** | **758 / 484** |
 
-No group crosses partitions. Fourteen groups span multiple labels, so class-specific group counts need not sum to the overall total. The largest groups contain 3, 6 and 66 images in training, validation and confirmation respectively. The original reserved set contained every multi-member component. Consequently the new confirmatory set still has more clustering, despite close class stratification. Treat image-level scores and group-level uncertainty separately. Unknown lot, camera and time effects could cross partitions. Earlier exploratory analysis saw development images, so validation is selection evidence.
+No group crosses partitions. Fourteen groups span multiple labels, so class-specific group counts need not sum to the overall total. The largest groups contain 3, 6 and 66 images in training, validation and confirmation respectively. The original reserve concentrated multi-member components. Consequently the new confirmatory set still has more clustering, despite close class stratification. Treat image-level scores and group-level uncertainty separately. Unknown lot, camera and time effects could cross partitions. Earlier exploratory analysis saw development images, so validation is selection evidence.
 
-## 3. Segmentation and crop evidence
+## 3. Segmentation and cropping
 
-### Completed studies and authorization
-
-The historical benchmark was balanced across eight classes. Each supplied ten tuning and fifteen verification images from separate development components. The initial methods were Sobel, adaptive CIELAB thresholding, GrabCut, pretrained SAM 2.1 and hybrid localization/refinement. Eleven additional configurations covered matched sizes, prompting, rejection, fallback, rescue and disconnected fragments. Parameters and the selection were locked using the 80 tuning references. Individual prompting preserved both substantial pieces in two known broken specimens. Its tuning means were IoU 0.9776, Dice 0.9884 and recall 0.9941. See the [targeted study](segmentation_targeted.md).
-
-The independent verification used 16 assigned manual traces and 104 candidate-assisted references. The latter included one manually started outline, analyzed by assignment. Mean IoU was 0.9456 on the manual subset and 0.9808 on the assisted subset. These descriptive results could reflect case differences or assistance bias. A single review per case does not quantify inter-reviewer reliability.
-
-[Original verification](segmentation_verification.md) **FAIL**. Measured over 120 images, mean IoU 0.976123, Dice 0.987206, recall 0.991292 and boundary F1 0.942151 exceeded the respective 0.90, 0.94, 0.95 and 0.80 floors. Precision was 0.984671. Catastrophic failure was 0/120 (limit 5%), sampled-background contamination 0/120 (limit zero) and usable background 120/120 (minimum 90%). The eighth criterion required each native crop to retain at least 95% of the projected reference. The minimum was 69.9974% on `05da22a2`.
-
-IoU is intersection over union, Dice twice intersection over summed areas, precision and recall intersection over predicted and reference areas respectively. Boundaries use 3 × 3 erosion and symmetric two-pixel Euclidean matching on the comparison grid, with the harmonic mean of matched proportions. IoU below 0.25 or recall below 0.50 is catastrophic. Empty predictions score zero for segmentation. Any sampled tile touching reference tissue contaminates the image. A tile is sufficient for benchmark availability. The relative descriptor imposes an additional area requirement. Original verification intervals used 10,000 whole-group draws stratified by class and assigned review protocol, with exact binomial intervals for event rates.
-
-The revised crop combines the classical proposal and segmentation for coordinates only. [Retrospective regression](crop_localization.md) restored the complete projected reference in the failed example's crop, but foreground recall remained 57.6210%. On `8b7e60cb` both inputs missed part of a tip, yielding 97.9290% containment. These outcomes reuse the development benchmark.
-
-[Fresh independent box study](independent_box_validation.md) **FAIL**. A blinded reviewer boxed eight new specimens per class. All groups were disjoint from the earlier 200. The revised crop contained 62/64 entire boxes, below the required 64/64. Zero localization fallbacks met the second criterion. Mean crop area was 12.77%. The lower edges on `9535d03e` and `9e3684a4` missed 19 and 6 native pixels respectively. Both rectangles were flagged before prediction for excess margin. The strips appear to contain background. Lack of resizing controls could have affected precision. Loose boxes can cause apparent misses and tight boxes can conceal real omissions. An ambiguous pale flake on `3c2657e3` lay outside both boxes. No reference was revised or excluded.
-
-The project owner subsequently authorized classification research because seven segmentation criteria passed and both geometric shortfalls plausibly involved background. Neither historical decision changed. There is no guarantee of complete specimen retention. The new partition inherits these limitations. No fresh validation occurred during migration.
+The [development studies](evidence.md#foreground-and-crop-selection) explain the choice of a fragment-aware foreground mask and a separate crop rule. The mask controls which pixels remain visible in the segmented view. The crop rule controls the framing of both cropped views. Both independent studies missed a prespecified geometric requirement.
 
 ### Frozen automatic inference
 
@@ -84,7 +65,7 @@ The project owner subsequently authorized classification research because seven 
 
 ## 4. Offline images, supports and photometry
 
-The [cache contract](preprocessing.md) uses three lossless PNG views under `data/preprocessed/`, all in `native_union_v1`. Uncropped contains the entire native image. Cropped contains all native pixels in the rectangle. Segmented uses the identical rectangle and substitutes RGB (128,128,128) outside $M$. Better cropping can preserve tissue in cropped while that tissue remains suppressed in segmented. No enhancement, denoising, permanent resize or lossy re-encoding is applied. Full-frame binary support and background planes, and categorical region labels, are stored separately. A failed mask yields an unchanged full photograph for cropped, a uniform neutral frame for segmented, empty supports and invalid photometry. Failures stay in every denominator.
+The offline cache uses three lossless PNG views under `data/preprocessed/`, all in `native_union_v1`. Uncropped contains the entire native image. Cropped contains all native pixels in the rectangle. Segmented uses the identical rectangle and substitutes RGB (128,128,128) outside $M$. Better cropping can preserve tissue in cropped while that tissue remains suppressed in segmented. No enhancement, denoising, permanent resize or lossy re-encoding is applied. Full-frame binary support and background planes, and categorical region labels, are stored separately. A failed mask yields an unchanged full photograph for cropped, a uniform neutral frame for segmented, empty supports and invalid photometry. Failures stay in every denominator.
 
 [Figure 5](figures/05-regions.svg). On each connected piece $k$ compute Euclidean distance to exterior, with a zero border. Boundary pixels satisfy $0<d_i\leq0.25\max_{j\in k}d_j$. The remaining foreground is interior. Holes and spaces remain exterior. Cached shape diagnostics comprise frame occupancy, box aspect, net contour fill, compactness $4\pi A/P^2$ using summed contours and perimeters including holes, gray SD and Laplacian variance. These six diagnostics are outside the A6 classifier.
 
@@ -191,45 +172,15 @@ $$
 
 The eight products sum to one. The highest joint probability determines the predicted class and its bits. Ties use the first index. Exact accuracy is the fraction with all three bits correct. This factorization imposes conditional independence given the image despite a shared representation. Attribute interactions in the joint uncertainty can be missed. There is no eight-logit head in A6.
 
-### Specification reconciliation
+## 7. Controlled comparisons
 
-The audited A6 readout implements the approved mathematical operations. The bypass projection and validity-dependent count above matter for diagrams. The earlier design sketch described a heuristic thumbnail mask, a sample-wide distance rule and thumbnail color estimates with a dilated exclusion region and a foreground area cutoff. The subsequently frozen production protocol uses the 1,024-side comparison grid, component-specific bands, native statistics on any nonempty foreground, a safe-tile background outside the expanded box, and soft transformed occupancies. The earlier sketch's 512-side, 2% dilation and 1% foreground rules do not describe this cache. The 1% availability check here applies to background. These historical differences were preserved and disclosed. No attention or activation changes were introduced.
+[Figure 7](figures/07-evaluation.svg) · [Run matrix and interpretation](experiments.md)
 
-
-## 7. Planned comparisons and fairness
-
-[Figure 7](figures/07-evaluation.svg) · [Exact 38 rows](experiment_matrix.md) · [All 16 encoder presets, pins and input limits](research_runbook.md#5-encoders-checkpoints-and-transforms)
-
-The primary comparison holds encoder, pretrained revision, resolution, representation, seeds, split, preprocessing, augmentation, objective, optimizer, stopping rule and metrics constant when isolating the readout. Compare complete methods with their native pooling and required normalization. Across encoders, pretraining data, architectures, practical memory and throughput differ. Such results compare systems and cannot identify an isolated architecture effect. For each report parameter count, resolution, effective batch, GPU, runtime, peak memory, fallback count and selected epoch. Keep all failures and class denominators. Review source-specific artifacts and background dependence before attributing improvements to tissue cues.
-
-The December development audit reported 52.28% validation accuracy for a gradient-boosted acquisition metadata probe (format, orientation and dimensions), 63.17% when adding file size per pixel, and 15.25% for the majority rule. The size feature partly reflects image content. The association leaves shortcut reliance by a trained model unresolved. The separate logistic controls use train-only preprocessing and include a mask-validity-only indicator (`mask_only`, one binary feature, no silhouette). Report fallback counts by development class and descriptive within-format and geometry results with supports. Ujjal handles acquisition provenance. Limit claims to the collected categories. Neither legal certification nor generalization to other acquisition settings follows from internal accuracy.
-
-| Readout | Evidence and aggregation | Comparison question |
-|---|---|---|
-| A0 | Native pooled representation, default zero dropout, three linear binary heads | Does the readout add value beyond fine-tuning? |
-| A1 | Four unweighted spatial averages of projected stages | Does multiscale context help? |
-| A2 | A1 plus D | Do local signed residuals help? |
-| A3 | A1 plus M | Do band-specific moments help? |
-| A4 | A1 plus P | Does explicit color help? |
-| A5 | D, M, C, P in the same order as A6 with concatenation | How does shared concatenation compare with task-conditioned aggregation? |
-| A6 | D, M, C, P with task queries | Full model and matched removals |
-
-A1–A5 use the same identity and validity convention, flatten $n$ ordered tokens and apply a linear bottleneck of width $\max(1,\operatorname{round}(4d/(n+1)))$, GELU, linear to $d$ and LayerNorm. All tasks share this summary and concatenate $g$ as above. The A5 bottleneck approximately matches the four attention projection matrices. Exact parameter counts and compute can differ. A0 versus A6 compares complete readouts (6,150 versus 1,167,750 parameters). The projected control also differs in capacity (309,510). A5 (1,166,465) approximately matches A6 in capacity and uses the same evidence. The contrast bundles shared concatenation versus task-conditioned cross-attention and cannot isolate attention alone. A2, A3 and A4 each augment A1 independently. They do not form nested steps toward A6. A6 removals measure conditional contributions and also change capacity. A cropped A6 pair varies only the background descriptor switch. Uncropped and cropped RGB can still carry background even with that switch off.
-
-1. Six A0 DINOv3 ConvNeXt-Base runs cross three views and two sides. Compare one factor at a time.
-2. Ten A0 runs add ConvNeXt V2 Base, Swin V2 Base and MaxViT Base at 384 on all views and a segmented ConvNeXt V2 comparison at 512. The remaining encoders stay available.
-3. Fourteen runs add A1–A6 at segmented 384, A5/A6 at segmented 512, A6 uncropped and cropped at 384, the cropped relative control and three segmented removals (D, M, P). Reuse matched A0. These first 30 runs use seed 42.
-4. Optional equal-budget search below. No default additional full fits.
-5. If selected, repeat segmented 384 DINOv3 A0, A5, A6 and ConvNeXt V2 A0 at 43 and 44. Up to eight runs complete four three-seed comparisons. Do not combine a tuned configuration with the original seed-42 result as a repeated seed.
-6. After freezing the selected checkpoint identities and analysis plan, obtain separate authorization for confirmatory inference. No retraining on validation, selecting seeds on the test set or iterating after access.
-
-The 23-row menu has 11 identities in common with the staged plan. The 12 other rows and additional controls are available choices outside the planned 38. They have no independent allocation. Optional controls include global reference, mean or unsigned magnitude reduction, common foreground instead of bands, absolute or relative color, projected global only, stage queries, stage plus all evidence, spatial queries and SimAM. Matched A0 formulations include three binary tasks, a joint softmax with cross-entropy, and a joint head plus binary heads with joint CE plus the mean attribute CE at default auxiliary scale one. In the latter two, the explicit joint head supplies the reported joint probability. Keep these alternatives distinct from A6. Changing the schedule requires a recorded budget decision.
-
-With the optional global reference and signed mean together, the same weights define the mean and center the features, so the mean residual of either sign vanishes algebraically on valid support. This unscheduled combination is a null control. Token identities and validity can still carry information. A6 uses local references and LogSumExp.
+Readout comparisons hold the encoder, pretrained weights, view, resolution, split, seed, augmentation, objective and optimization settings fixed. For comparisons across encoders, each uses its own pretrained weights and prescribed normalization. Differences can reflect architecture, pretraining or both. Report model size, input size, effective batch, hardware, wall time, peak GPU memory, fallback counts and selected epoch with the performance measures. Retain every eligible sample in the denominator.
 
 ## 8. Optimization and checkpoint selection
 
-Use [native settings](../configs/experiments/native.yaml) and the [training loop](../src/training/engine.py). Every training image is sampled once per shuffled epoch. Validation uses all 505 records with deterministic transforms. There is no dedicated calibration fold. Use full fine-tuning, no class weighting, resampling or label smoothing by default. Run deterministic CUDA algorithms with BF16 autocast, FP32 loss and reductions, microbatch four and accumulation of eight microbatches. Accumulate sample-summed gradients, divide by actual sample count before clipping global norm to 1, then update. An epoch has 947 microbatches and 119 optimizer updates with a final partial update of 11 images. Peak effective batch is 32.
+Use [native settings](../configs/experiments/native.yaml) and the [training loop](../src/training/engine.py). Every training image is sampled once per shuffled epoch. Validation uses all 505 records with deterministic transforms. There is no dedicated calibration fold. Use full fine-tuning, no class weighting, resampling or label smoothing by default. Run deterministic CUDA algorithms with BF16 autocast, FP32 loss and reductions, microbatch four and accumulation of eight microbatches. Accumulate sample-summed gradients, divide by actual sample count before clipping global norm to 1, then update. A full epoch has 947 microbatches and 119 optimizer updates with a final partial update of 11 images. Peak effective batch is 32.
 
 Use AdamW with default $\beta=(0.9,0.999)$ and $\epsilon=10^{-8}$, encoder LR $5\times10^{-5}$ and all other LR $5\times10^{-4}$. Weight decay is 0.03 except biases, rank-zero and rank-one parameters and GRN parameters, which have zero decay. This common rule spans all arms and can differ from an encoder library’s own exemptions. For 20 epochs $N=2380$ planned updates and $W=\operatorname{round}(0.075N)=178$ by ties-to-even rounding. The zero-based update multiplier is
 
@@ -265,3 +216,21 @@ Optional supplementary temperature scaling happens only **after selection**. For
 Before first access register all selected runs, seeds, roles, hashes, split, holdout and analysis policies together with any exact verified fit. The primary estimates are image-weighted joint accuracy and fixed-class macro-F1. Also report a descriptive sensitivity excluding the five largest similarity groups by descending size with ascending group ID for ties. Never substitute that subset for the full result. For 95% uncertainty intervals sample the observed number of groups with replacement 1,000 times, keeping all members of each sampled group and using the run seed. Recompute accuracy and fixed-class macro-F1, then take the 2.5th and 97.5th percentiles. Paired development comparisons use the same group draws for aligned sample IDs and seeds and report right minus left. The comparison command excludes confirmatory outputs. Report mean and sample SD across seeds separately, leaving SD undefined for a single seed. Do not pool repeated predictions as independent samples. Clustering, sparse classes, rare events and a small number of seeds limit inference. The intervals condition on the fitted checkpoints. Exploratory comparisons carry selection and multiplicity risk.
 
 Keep the exact source snapshot, dependency lock, configuration, device details, pretrained and cache digests, partition manifest, seeds, histories, validation predictions, checkpoint hashes, calibration receipts if used and final authorization ledger. Python, NumPy and Torch are seeded, loaders use seed plus epoch and spawned workers initialize from Torch seeds. Epoch commits preserve optimizer, schedule and random state for recovery. Determinism across hardware and library releases is unproven. Disclose the two historical failures, potential segmentation assistance bias, image acquisition confounding, possible unmeasured duplication, unequal class support and uncertain link between photographed appearance and agricultural outcomes. No results here establish external validity.
+
+## Figures
+
+[Figure 1](figures/01-dataset.svg) · Dataset assembly and allocation. Of 5,190 photographs, 140 belonged to conflicting exact-duplicate pairs. The remaining 5,050 photographs form 4,670 similarity groups. The 75:10:15 allocation retains the confirmatory subset exclusively from the original reserve while keeping all previously annotated groups in development.
+
+[Figure 2](figures/02-preprocessing.svg) · Native-resolution preprocessing. The validated classical proposal and frozen foreground prediction jointly define the padded crop. Only the final foreground determines pixel retention on the neutral background, region supports and photometric evidence. The two crop-based views use identical native coordinates.
+
+[Figure 3](figures/03-seedra.svg) · SEEDRA with the DINOv3 ConvNeXt-Base encoder. Four hierarchical feature maps contribute to a sequence of twelve evidence slots. The encoder’s native pooled output separately passes through a linear projection and LayerNorm. The resulting g supplies a context token and bypasses attention into each of the three heads. The product of three binary distributions yields the eight joint probabilities.
+
+[Figure 4](figures/04-residual.svg) · Signed foreground-aware local residual evidence. Each site is compared with its supported neighbors in a center-excluded 5 × 5 window. Occupancy-weighted normalized LogSumExp pools both signs independently at each of the first two stages, producing four 192-dimensional vectors.
+
+[Figure 5](figures/05-regions.svg) · Regional and chromatic evidence. Component-specific interior distances separate the outer band from the interior. Stage-specific projections encode weighted moments in each band. Native foreground color statistics supply absolute evidence, with a relative difference available only for enabled cases with sufficient conservative background.
+
+[Figure 6](figures/06-attention.svg) · Task-conditioned readout. Three learned queries attend to valid evidence through four heads of width 48. A residual connection and LayerNorm precede concatenation with the 192-dimensional global bypass. Separate binary classifiers predict the source category, crop and condition.
+
+[Figure 7](figures/07-evaluation.svg) · Development and confirmatory evaluation. All training records contribute to fitting and the full validation set supports checkpoint and model selection. Optional temperature fitting reuses validation predictions after selection. Final inference requires frozen checkpoint identities and separate authorization. Raw probabilities remain the primary analysis.
+
+The [generator](figures/draw.py) writes editable SVGs here. See the [runbook](runbook.md#figure-exports) for publication exports.

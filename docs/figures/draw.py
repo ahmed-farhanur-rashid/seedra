@@ -100,7 +100,9 @@ def finish(name):
             raise ValueError((name, obj.get_text(), bb.width, limit))
     for ext in ["svg", "pdf", "png"]:
         meta = {"Date": None} if ext == "svg" else {"CreationDate": None} if ext == "pdf" else {}
-        f.savefig(OUT / f"{name}.{ext}", dpi=600, metadata=meta)
+        target = OUT if ext == "svg" else OUT.parents[1] / "outputs" / "figures"
+        target.mkdir(parents=True, exist_ok=True)
+        f.savefig(target / f"{name}.{ext}", dpi=600, metadata=meta)
     plt.close(f)
 
 
