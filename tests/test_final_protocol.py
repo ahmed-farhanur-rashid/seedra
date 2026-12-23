@@ -252,6 +252,9 @@ def test_staged_budget_and_available_menu(monkeypatch, tmp_path):
         ("P",): 3,
     }
     assert all(r["resolution"] == 512 and r["seed"] == 42 for r in jobs)
+    for job in jobs:
+        training = job["configuration"]["training"]
+        assert (training["workers"], training["batch"], training["accumulation"]) == (8, 4, 8)
     assert not any(r["configuration"]["data"]["background_descriptors"] for r in jobs)
     assert not any(r["conditional"] for r in jobs)
     staged_fps = {r["fingerprint"] for r in jobs}
@@ -303,11 +306,12 @@ def test_production_loader_counts():
     selection = [r for r in rows if roles.get(r["sample_id"]) == "selection"]
     assert len(train_rows) == 3787
     train_loader = loader(ROOT, cfg, rows, mapping, "train")
-    assert len(train_loader) == 474
+    assert (cfg.training.batch, cfg.training.accumulation) == (4, 8)
+    assert len(train_loader) == 947
     assert math.ceil(len(train_loader) / cfg.training.accumulation) == 119
     assert len(selection) == 505
     val_loader = loader(ROOT, cfg, selection, mapping, "val")
-    assert len(val_loader) == 64
+    assert len(val_loader) == 127
 
 
 def test_partial_accumulation_and_selection_tie(project, monkeypatch):

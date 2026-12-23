@@ -205,11 +205,11 @@ done
 > - `convnext_dino` A0: 71.48 img/s, 6.61 GiB peak allocated
 > - `convnext_v2` A0: 30.65 img/s, 10.67 GiB peak allocated
 > - `dinov3_vit_base` A0: 64.39 img/s, 4.95 GiB peak allocated
-> - `maxvit_base` A0: **CUDA out of memory** at batch 8 (14.16 GiB allocated by PyTorch, 14.48 GiB incl. non-PyTorch; other processes ~280 MiB). With CLI-only diagnostic override `batch=4, accumulation=8` (same effective batch 32), `maxvit_base` A0 fit at 21.09 img/s and 10.13 GiB peak allocated. The scheduled rows remain unchanged at batch 8; running them requires a separate protocol decision (e.g., batch 4 × accumulation 8 or a larger GPU) and measurement before launch.
+> - `maxvit_base` A0: **CUDA out of memory** at batch 8 (14.16 GiB allocated by PyTorch, 14.48 GiB incl. non-PyTorch; other processes ~280 MiB). With CLI-only diagnostic override `batch=4, accumulation=8` (same effective batch 32), `maxvit_base` A0 fit at 21.09 img/s and 10.13 GiB peak allocated. These historical batch-8 profiles predate the uniform batch-4 schedule. Repeat the checks above with the active settings.
 > - `convnext_dino` A1–A6: A1 70.99 img/s (7.01 GiB), A2 58.03 (7.51 GiB), A3 67.40 (7.01 GiB), A4 69.86 (7.01 GiB), A5 56.89 (7.52 GiB), A6 56.81 (7.52 GiB)
 > - `convnext_dino` A6 removals: −D 65.49 img/s (6.76 GiB), −M 58.86 (7.49 GiB), −P 57.20 (7.52 GiB)
 >
-> **Measured 20-batch training loader rates at 512 px (8 workers, excludes GPU compute):** `uncropped` 32.27 img/s (warmup 13.79 s), `cropped` 149.17 img/s (11.97 s), `segmented` 165.81 img/s (11.93 s). Note the earlier 57.39 img/s (random weights, 512) and 27.11 img/s (384) figures are not active 512 epoch measurements.
+> **Historical 20-batch training loader rates at 512 px (batch 8, 8 workers, excludes GPU compute)** `uncropped` 32.27 img/s (warmup 13.79 s), `cropped` 149.17 img/s (11.97 s), `segmented` 165.81 img/s (11.93 s). Note the earlier 57.39 img/s (random weights, 512) and 27.11 img/s (384) figures are not active 512 epoch measurements.
 
 #### 8d. Bounded real-cache recovery check
 
@@ -275,7 +275,7 @@ Require exactly one completed run per planned row. The collector computes missin
 
 Review [licenses and pins](experiments.md#encoder-references) before downloading the three additional encoders. Only `convnext_dino` is pre-verified in this checkout.
 
-> **Blocker for `maxvit_base` rows at batch 8:** In synthetic random-init profiling under deterministic BF16 at 512 px, `maxvit_base` A0 ran out of memory at batch 8 (14.16 GiB allocated on the 16 GB RTX 5070 Ti). Its rows are kept unchanged in the 39-row schedule. Running them requires a separate protocol decision (e.g., `batch=4, accumulation=8`, which fit in diagnostic profiling at 10.13 GiB / 21.09 img/s, or a larger GPU) measured before launch.
+> **Shared batch policy.** The batch-8 MaxViT profile exceeded GPU memory. Use a microbatch of 4 and accumulate 8 microbatches for all 39 fits, with 8 loader workers. This keeps the effective batch at 32 and the paired comparison settings aligned. Expect 947 training batches, 119 optimizer updates and 127 validation batches. The last update contains 11 images. Check the 512 px pretrained runs on the target GPU before launching this stage.
 
 ```bash
 for model in convnext_v2 dinov3_vit_base maxvit_base; do
@@ -383,7 +383,7 @@ Preserve `outputs/confirmatory/{allowlist.json,access.jsonl}`, private `outputs/
 
 ### 16. Calibration, statistical analysis and export
 
-Requires completed runs. Raw calibration and uncertainty are automatically exported with validation and any authorized final evaluation. If the optional fit was chosen, step 15 also applied its existing temperatures. Do not fit after accessing final results. This paired example uses the prespecified stage 1 validation contrast at 384. It can also be run before final access. The code excludes test evaluations from paired development comparisons.
+Requires completed runs. Raw calibration and uncertainty are automatically exported with validation and any authorized final evaluation. If the optional fit was chosen, step 15 also applied its existing temperatures. Do not fit after accessing final results. This example compares uncropped and cropped A0 validation results at 512. It can also be run before final access. The code excludes test evaluations from paired development comparisons.
 
 ```bash
 stage1=$(python scripts/analyze_results.py stage-results --execute-approved-spec --stage baseline | jq -er .output)
