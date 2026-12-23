@@ -1,61 +1,64 @@
 # Rows inherit shared settings and the primary seed from study.yaml.
 max_seconds: 604800
-max_runs: 38
+max_runs: 39
 available_max_runs: 23
 
 staged:
-  representation:
-    convnext_dino-A0-uncropped-384: {encoder: convnext_dino, variant: A0, view: uncropped, size: 384}
+  baseline:
     convnext_dino-A0-uncropped-512: {encoder: convnext_dino, variant: A0, view: uncropped, size: 512}
-    convnext_dino-A0-cropped-384: {encoder: convnext_dino, variant: A0, view: cropped, size: 384}
     convnext_dino-A0-cropped-512: {encoder: convnext_dino, variant: A0, view: cropped, size: 512}
-    convnext_dino-A0-segmented-384: {encoder: convnext_dino, variant: A0, view: segmented, size: 384}
     convnext_dino-A0-segmented-512: {encoder: convnext_dino, variant: A0, view: segmented, size: 512}
   backbones:
-    convnext_v2-A0-uncropped-384: {encoder: convnext_v2, variant: A0, view: uncropped, size: 384}
-    convnext_v2-A0-cropped-384: {encoder: convnext_v2, variant: A0, view: cropped, size: 384}
-    convnext_v2-A0-segmented-384: {encoder: convnext_v2, variant: A0, view: segmented, size: 384}
-    swinv2_base-A0-uncropped-384: {encoder: swinv2_base, variant: A0, view: uncropped, size: 384}
-    swinv2_base-A0-cropped-384: {encoder: swinv2_base, variant: A0, view: cropped, size: 384}
-    swinv2_base-A0-segmented-384: {encoder: swinv2_base, variant: A0, view: segmented, size: 384}
-    maxvit_base-A0-uncropped-384: {encoder: maxvit_base, variant: A0, view: uncropped, size: 384}
-    maxvit_base-A0-cropped-384: {encoder: maxvit_base, variant: A0, view: cropped, size: 384}
-    maxvit_base-A0-segmented-384: {encoder: maxvit_base, variant: A0, view: segmented, size: 384}
+    convnext_v2-A0-uncropped-512: {encoder: convnext_v2, variant: A0, view: uncropped, size: 512}
+    convnext_v2-A0-cropped-512: {encoder: convnext_v2, variant: A0, view: cropped, size: 512}
     convnext_v2-A0-segmented-512: {encoder: convnext_v2, variant: A0, view: segmented, size: 512}
+    dinov3_vit_base-A0-uncropped-512: {encoder: dinov3_vit_base, variant: A0, view: uncropped, size: 512}
+    dinov3_vit_base-A0-cropped-512: {encoder: dinov3_vit_base, variant: A0, view: cropped, size: 512}
+    dinov3_vit_base-A0-segmented-512: {encoder: dinov3_vit_base, variant: A0, view: segmented, size: 512}
+    maxvit_base-A0-uncropped-512: {encoder: maxvit_base, variant: A0, view: uncropped, size: 512}
+    maxvit_base-A0-cropped-512: {encoder: maxvit_base, variant: A0, view: cropped, size: 512}
+    maxvit_base-A0-segmented-512: {encoder: maxvit_base, variant: A0, view: segmented, size: 512}
   evidence:
-    convnext_dino-A1-segmented-384: {encoder: convnext_dino, variant: A1, view: segmented, size: 384}
-    convnext_dino-A2-segmented-384: {encoder: convnext_dino, variant: A2, view: segmented, size: 384}
-    convnext_dino-A3-segmented-384: {encoder: convnext_dino, variant: A3, view: segmented, size: 384}
-    convnext_dino-A4-segmented-384: {encoder: convnext_dino, variant: A4, view: segmented, size: 384}
-    convnext_dino-A5-segmented-384: {encoder: convnext_dino, variant: A5, view: segmented, size: 384}
-    convnext_dino-A6-segmented-384: {encoder: convnext_dino, variant: A6, view: segmented, size: 384}
+    convnext_dino-A1-uncropped-512: {encoder: convnext_dino, variant: A1, view: uncropped, size: 512}
+    convnext_dino-A1-cropped-512: {encoder: convnext_dino, variant: A1, view: cropped, size: 512}
+    convnext_dino-A1-segmented-512: {encoder: convnext_dino, variant: A1, view: segmented, size: 512}
+    convnext_dino-A2-uncropped-512: {encoder: convnext_dino, variant: A2, view: uncropped, size: 512}
+    convnext_dino-A2-cropped-512: {encoder: convnext_dino, variant: A2, view: cropped, size: 512}
+    convnext_dino-A2-segmented-512: {encoder: convnext_dino, variant: A2, view: segmented, size: 512}
+    convnext_dino-A3-uncropped-512: {encoder: convnext_dino, variant: A3, view: uncropped, size: 512}
+    convnext_dino-A3-cropped-512: {encoder: convnext_dino, variant: A3, view: cropped, size: 512}
+    convnext_dino-A3-segmented-512: {encoder: convnext_dino, variant: A3, view: segmented, size: 512}
+    convnext_dino-A4-uncropped-512: {encoder: convnext_dino, variant: A4, view: uncropped, size: 512}
+    convnext_dino-A4-cropped-512: {encoder: convnext_dino, variant: A4, view: cropped, size: 512}
+    convnext_dino-A4-segmented-512: {encoder: convnext_dino, variant: A4, view: segmented, size: 512}
+    convnext_dino-A5-uncropped-512: {encoder: convnext_dino, variant: A5, view: uncropped, size: 512}
+    convnext_dino-A5-cropped-512: {encoder: convnext_dino, variant: A5, view: cropped, size: 512}
     convnext_dino-A5-segmented-512: {encoder: convnext_dino, variant: A5, view: segmented, size: 512}
+  proposed:
+    convnext_dino-A6-uncropped-512: {encoder: convnext_dino, variant: A6, view: uncropped, size: 512}
+    convnext_dino-A6-cropped-512: {encoder: convnext_dino, variant: A6, view: cropped, size: 512}
     convnext_dino-A6-segmented-512: {encoder: convnext_dino, variant: A6, view: segmented, size: 512}
-    convnext_dino-A6-uncropped-384: {encoder: convnext_dino, variant: A6, view: uncropped, size: 384}
-    convnext_dino-A6-cropped-384: {encoder: convnext_dino, variant: A6, view: cropped, size: 384}
-    convnext_dino-A6-cropped-384-true: {encoder: convnext_dino, variant: A6, view: cropped, size: 384, background_descriptors: true}
-    convnext_dino-A6-segmented-384-d: {encoder: convnext_dino, variant: A6, view: segmented, size: 384, remove: [D]}
-    convnext_dino-A6-segmented-384-m: {encoder: convnext_dino, variant: A6, view: segmented, size: 384, remove: [M]}
-    convnext_dino-A6-segmented-384-p: {encoder: convnext_dino, variant: A6, view: segmented, size: 384, remove: [P]}
-
-confirmation:
-  seeds: [43, 44]
-  labels:
-    - convnext_dino-A0-segmented-384
-    - convnext_dino-A5-segmented-384
-    - convnext_dino-A6-segmented-384
-    - convnext_v2-A0-segmented-384
+  removals:
+    convnext_dino-A6-uncropped-512-minus-d: {encoder: convnext_dino, variant: A6, view: uncropped, size: 512, remove: [D]}
+    convnext_dino-A6-cropped-512-minus-d: {encoder: convnext_dino, variant: A6, view: cropped, size: 512, remove: [D]}
+    convnext_dino-A6-segmented-512-minus-d: {encoder: convnext_dino, variant: A6, view: segmented, size: 512, remove: [D]}
+    convnext_dino-A6-uncropped-512-minus-m: {encoder: convnext_dino, variant: A6, view: uncropped, size: 512, remove: [M]}
+    convnext_dino-A6-cropped-512-minus-m: {encoder: convnext_dino, variant: A6, view: cropped, size: 512, remove: [M]}
+    convnext_dino-A6-segmented-512-minus-m: {encoder: convnext_dino, variant: A6, view: segmented, size: 512, remove: [M]}
+    convnext_dino-A6-uncropped-512-minus-p: {encoder: convnext_dino, variant: A6, view: uncropped, size: 512, remove: [P]}
+    convnext_dino-A6-cropped-512-minus-p: {encoder: convnext_dino, variant: A6, view: cropped, size: 512, remove: [P]}
+    convnext_dino-A6-segmented-512-minus-p: {encoder: convnext_dino, variant: A6, view: segmented, size: 512, remove: [P]}
 
 # A label on the right reuses an existing staged comparison.
 available:
   benchmark:
     resnet50: {encoder: resnet50, variant: A0, view: uncropped, size: 384}
-    dinov3_vit_base: {encoder: dinov3_vit_base, variant: A0, view: uncropped, size: 384}
+    dinov3_vit_base: dinov3_vit_base-A0-uncropped-512
     swinv2_tiny: {encoder: swinv2_tiny, variant: A0, view: uncropped, size: 512}
-    convnext_dino: convnext_dino-A0-uncropped-384
-    convnext_v2: convnext_v2-A0-uncropped-384
-    swinv2_base: swinv2_base-A0-uncropped-384
-    maxvit_base: maxvit_base-A0-uncropped-384
+    convnext_dino: convnext_dino-A0-uncropped-512
+    convnext_v2: convnext_v2-A0-uncropped-512
+    swinv2_base: {encoder: swinv2_base, variant: A0, view: uncropped, size: 384}
+    maxvit_base: maxvit_base-A0-uncropped-512
     resnet18: {encoder: resnet18, variant: A0, view: uncropped, size: 384}
     mobilenetv2_100: {encoder: mobilenetv2_100, variant: A0, view: uncropped, size: 384}
     mobilenetv3_large_100: {encoder: mobilenetv3_large_100, variant: A0, view: uncropped, size: 384}
@@ -66,13 +69,13 @@ available:
     mobilevit_s: {encoder: mobilevit_s, variant: A0, view: uncropped, size: 384}
     maxvit_tiny_tf_224: {encoder: maxvit_tiny_tf_224, variant: A0, view: uncropped, size: 384}
   ablation:
-    A0: convnext_dino-A0-segmented-384
-    A1: convnext_dino-A1-segmented-384
-    A2: convnext_dino-A2-segmented-384
-    A3: convnext_dino-A3-segmented-384
-    A4: convnext_dino-A4-segmented-384
-    A5: convnext_dino-A5-segmented-384
-    A6: convnext_dino-A6-segmented-384
+    A0: convnext_dino-A0-segmented-512
+    A1: convnext_dino-A1-segmented-512
+    A2: convnext_dino-A2-segmented-512
+    A3: convnext_dino-A3-segmented-512
+    A4: convnext_dino-A4-segmented-512
+    A5: convnext_dino-A5-segmented-512
+    A6: convnext_dino-A6-segmented-512
 
 search:
   name: development_tpe

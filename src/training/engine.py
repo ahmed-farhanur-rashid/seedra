@@ -4,7 +4,6 @@ import json
 import math
 import os
 import random
-import sys
 import time
 
 import numpy as np
@@ -16,6 +15,7 @@ from ..data.splits import read_split
 from ..evaluation.metrics import classification
 from ..models.classifier import Classifier, class_weights, objective, probabilities
 from . import runs
+from .progress import Progress
 
 
 def initialize(cfg):
@@ -40,7 +40,18 @@ def initialize(cfg):
     torch.backends.cudnn.benchmark = not t.deterministic
 
 
-def epoch_pass(model, batches, cfg, weights, optimizer=None, deadline=None, scheduler=None):
+def epoch_pass(
+    model,
+    batches,
+    cfg,
+    weights,
+    optimizer=None,
+    deadline=None,
+    scheduler=None,
+    *,
+    progress=None,
+    phase="train",
+):
     t = cfg.training
     if t.device == "cuda":
         torch.cuda.reset_peak_memory_stats()
@@ -48,6 +59,7 @@ def epoch_pass(model, batches, cfg, weights, optimizer=None, deadline=None, sche
     model.train(training)
     started = time.monotonic()
     total = 0.0
+    correct = 0
     targets = []
     preds = []
     fallbacks = {}
@@ -87,10 +99,24 @@ def epoch_pass(model, batches, cfg, weights, optimizer=None, deadline=None, sche
                     mass = 0
                     steps += 1
             total += loss.item() * len(x)
-            targets.extend(batch["joint"].tolist())
-            preds.extend(
+            batch_targets = batch["joint"].tolist()
+            batch_preds = (
                 probabilities(out, cfg.model.attributes)["prediction"].detach().cpu().tolist()
             )
+            targets.extend(batch_targets)
+            preds.extend(batch_preds)
+            if progress is not None:
+                correct += sum(p == y for p, y in zip(batch_preds, batch_targets, strict=True))
+                progress.batch(
+                    phase,
+                    batch_index,
+                    len(batches),
+                    len(targets),
+                    total,
+                    correct,
+                    steps,
+                    optimizer,
+                )
             fallbacks.update({i: r for i, r in zip(batch["sample_id"], batch["fallback"]) if r})
     labels = range(2 ** len(cfg.model.attributes))
     attribute_scores = {}
@@ -144,6 +170,8 @@ def train(
     stop_after=None,
     deadline=None,
     on_epoch=None,
+    context=None,
+    console=None,
 ):
     rows, mapping, manifest, split = read_split(root, cfg)
     from ..data.native import VIEWS
@@ -177,6 +205,7 @@ def train(
     with runs.lock(run):
         if resume and json.loads((run / "state.json").read_text())["status"] == "completed":
             raise ValueError("completed run is immutable")
+        progress = None
         try:
             runs.state(run, "running")
             model = Classifier(
@@ -219,9 +248,19 @@ def train(
                 runs.put_json(run / "artifacts.json", digests)
                 runs.put_json(run / "history.json", history)
                 runs.restore_rng(ck["rng"])
+            progress = Progress(
+                cfg,
+                meta["id"],
+                context,
+                epochs_done=len(history),
+                history=history,
+                console=console,
+            )
             for index in range(len(history), cfg.training.epochs):
                 if history and len(history) - best_epoch >= cfg.training.patience:
                     break
+                epoch = index + 1
+                progress.epoch_start(epoch)
                 started = time.monotonic()
                 batches = loader(root, cfg, rows, mapping, "train", index)
                 weights = (
@@ -229,15 +268,27 @@ def train(
                     if cfg.training.class_weights
                     else None
                 )
-                tr = epoch_pass(model, batches, cfg, weights, opt, deadline, sched)
+                tr = epoch_pass(
+                    model,
+                    batches,
+                    cfg,
+                    weights,
+                    opt,
+                    deadline,
+                    sched,
+                    progress=progress,
+                    phase="train",
+                )
+                progress.phase("val")
                 val = epoch_pass(
                     model,
                     loader(root, cfg, selection, mapping, "val"),
                     cfg,
                     weights,
                     deadline=deadline,
+                    progress=progress,
+                    phase="val",
                 )
-                epoch = index + 1
                 history.append(
                     {
                         "epoch": epoch,
@@ -253,6 +304,7 @@ def train(
                     history[best_epoch - 1]["val"]["accuracy"] if best_epoch else -1,
                 ):
                     best, best_epoch = val["macro_f1"], epoch
+                progress.phase("checkpoint")
                 digests["last"] = runs.save(
                     root,
                     meta,
@@ -271,10 +323,9 @@ def train(
                     digests["best"] = runs.save(root, meta, "best", model, epoch=epoch)
                 runs.put_json(run / "artifacts.json", digests)
                 runs.put_json(run / "history.json", history)
-                print(
-                    f"{meta['id']} epoch {epoch}/{cfg.training.epochs}, best epoch {best_epoch}",
-                    file=sys.stderr,
-                    flush=True,
+                progress.epoch_end(history, best_epoch)
+                progress.log(
+                    f"{meta['id']} epoch {epoch}/{cfg.training.epochs}, best epoch {best_epoch}"
                 )
                 if on_epoch is not None and on_epoch(epoch, val["macro_f1"], meta["id"]):
                     runs.state(run, "pruned", epoch=epoch)
@@ -294,6 +345,9 @@ def train(
         except Exception as exc:
             runs.state(run, "failed", reason=str(exc))
             raise
+        finally:
+            if progress is not None:
+                progress.close()
     return {"id": meta["id"], "status": "completed", "best_epoch": best_epoch}
 
 

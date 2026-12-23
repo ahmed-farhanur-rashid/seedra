@@ -84,6 +84,7 @@ def collect(root, menu, stages, labels, execute=False):
                 "predictions": meta["predictions_sha256"],
                 "samples": len(selected),
                 "accuracy": joint["accuracy"],
+                "joint_accuracy_goal_0_90": joint["accuracy"] >= 0.90,
                 "macro_f1": joint["macro_f1_all"],
                 "entropy": cal["mean_predictive_entropy"],
                 **{k: cal[k] for k in ("ece", "nll", "brier", "aurc")},
@@ -101,5 +102,8 @@ def collect(root, menu, stages, labels, execute=False):
         writer.writeheader()
         writer.writerows(values)
         publish(path / (name + ".csv"), lambda f, buf=buf: f.write(buf.getvalue().encode()))
-    publish_json(path / "summary.json", {"runs": rows, "arms": summaries})
+    summary = {"runs": rows, "arms": summaries}
+    if all(len(a["seeds"].split(",")) == 1 for a in summaries):
+        summary["seed_policy"] = "single training seed per arm; no training-seed stability claim"
+    publish_json(path / "summary.json", summary)
     return {"output": str(path), "evaluations": paths, "arms": len(summaries)}

@@ -4,20 +4,19 @@
 
 ## Reading the comparisons
 
-All row numbers refer to the [scheduled fits](#scheduled-fits). The first 30 use seed 42. Rows 31–38 are conditional repeats on the same development partition. The 758-image confirmatory set is reserved for the separately authorized evaluation.
+All row numbers refer to the [scheduled fits](#scheduled-fits). All 39 rows use seed 42, input resolution 512 × 512, `background_descriptors=false`, the full 3,787 training images and the same 505 validation images. There are no conditional repeats or additional training seeds in the active schedule. The 758-image confirmatory set is reserved for separately authorized evaluation.
 
 | Question | Matched rows | Interpretation |
 |---|---|---|
-| Does tighter framing help? | 1 vs 3 and 2 vs 4 | Cropping changes both background extent and apparent specimen size. |
-| Does replacing background help? | 3 vs 5 and 4 vs 6 | The two views share crop coordinates. Masking also removes any tissue missed by the segmenter. |
-| Does input resolution matter? | 1 vs 2, 3 vs 4, 5 vs 6 | Within each A0 view, increase the input side from 384 to 512. Repeat on A5 and A6 with 21 vs 23 and 22 vs 24. |
-| How do backbone families compare? | 1/7/10/13, 3/8/11/14, 5/9/12/15 | Compare A0 at 384 within each view. Row 16 adds a segmented ConvNeXt V2 check at 512 against 9. |
-| Does adding a single evidence stream help? | 17 vs each of 18, 19, 20 | Compare each addition with the same A1 baseline. |
-| Does the full readout help? | 5 vs 22 and 6 vs 24 | A6 adds evidence and capacity. Compare 21 vs 22 and 23 vs 24 for similar capacity. |
-| Does the view matter with A6? | 25, 26, 22 | Compare full frame, crop and segmented input at 384. A6 can still access foreground-derived evidence across views. |
-| Does a background-relative descriptor help? | 26 vs 27 | Same cropped pixels. Only row 27 enables the relative descriptor. |
-| What does each stream contribute within A6? | 22 vs each of 28, 29, 30 | Remove D, M or P separately. Removing a stream also changes capacity. |
-| Are the selected results consistent across seeds? | 5 + 31–32, 21 + 33–34, 22 + 35–36, 9 + 37–38 | Report the results for seeds 42, 43 and 44 separately, then their mean and sample SD. |
+| Does tighter framing help (A0)? | 1 vs 2 | Cropping changes both background extent and apparent specimen size. |
+| Does replacing background help (A0)? | 2 vs 3 | The two views share crop coordinates. Masking also removes any tissue missed by the segmenter. |
+| How do backbone families compare? | 1/4/7/10, 2/5/8/11, 3/6/9/12 | Compare A0 at 512 within each view. DINOv3 ViT-Base/16 (`dinov3_vit_base`) is the transformer comparator; Swin V2-Base is registered for 384 only and stays outside this study. |
+| Does adding a single evidence stream help? | 13 vs 16, 13 vs 19, 13 vs 22 (and 14 vs 17/20/23; 15 vs 18/21/24) | Compare A1 with A2, A3 and A4 separately within each view. |
+| Does task-conditioned fusion help? | 25 vs 28, 26 vs 29, 27 vs 30 | Compare A5 and A6 within each view to test fusion at similar capacity. |
+| Does the full readout improve over A0? | 1 vs 28, 2 vs 29, 3 vs 30 | A0 and A6 differ in both capacity and available inputs. |
+| What does each stream contribute within A6? | 28 vs 31/34/37, 29 vs 32/35/38, 30 vs 33/36/39 | Compare intact A6 with each single-stream removal (D, M or P) independently within each view. Removing a stream also changes capacity. |
+
+Note that unsegmented A6 (uncropped and cropped views) is **not** RGB-only: it still uses mask-derived evidence streams. The earlier cropped A6 background-relative color comparison (`background_descriptors=true`) remains supported as an unscheduled capability and is excluded from the symmetric 39-row grid because the segmented view disallows background descriptors. No standalone relative-color fit is authorized.
 
 ## Readout definitions
 
@@ -31,71 +30,77 @@ D denotes signed local deviation, M denotes boundary and interior moments, C den
 | A3 | A1 plus M | Do band-specific moments help? |
 | A4 | A1 plus P | Does explicit color help? |
 | A5 | D, M, C, P in the same order as A6 with concatenation | How does shared concatenation compare with task-conditioned aggregation? |
-| A6 | D, M, C, P with task queries | Full model and matched removals |
+| A6 | D, M, C, P with task queries | Full model and matched single-stream removals |
 
-A1–A5 use the same identity and validity convention, flatten $n$ ordered tokens and apply a linear bottleneck of width $\max(1,\operatorname{round}(4d/(n+1)))$, GELU, linear to $d$ and LayerNorm. All tasks share this summary and concatenate the projected global vector $g$. The A5 bottleneck approximately matches the four attention projection matrices. Exact parameter counts and compute can differ. A0 versus A6 compares complete readouts (6,150 versus 1,167,750 parameters). The projected control also differs in capacity (309,510). A5 (1,166,465) approximately matches A6 in capacity and uses the same evidence. The comparison changes both the aggregation operation and whether each task receives a separate summary. A2, A3 and A4 each augment A1 independently. They do not form nested steps toward A6. A6 removals measure conditional contributions and also change capacity. A cropped A6 pair varies only the background descriptor switch. Uncropped and cropped RGB can still carry background even with that switch off.
+A1–A5 use the same identity and validity convention, flatten $n$ ordered tokens and apply a linear bottleneck of width $\max(1,\operatorname{round}(4d/(n+1)))$, GELU, linear to $d$ and LayerNorm. All tasks share this summary and concatenate the projected global vector $g$. The A5 bottleneck approximately matches the four attention projection matrices. Exact parameter counts and compute can differ. A0 versus A6 compares complete readouts (6,150 versus 1,167,750 parameters). The projected control also differs in capacity (309,510). A5 (1,166,465) approximately matches A6 in capacity and uses the same evidence. The comparison changes both the aggregation operation and whether each task receives a separate summary. A2, A3 and A4 each augment A1 independently. They do not form nested steps toward A6. A6 removals keep `variant=A6` with a single entry in `model.remove`, measure conditional contributions and also change capacity. Uncropped and cropped RGB can still carry background even with `background_descriptors=false`.
 
 
 The optional combination of a global reference and signed mean cancels algebraically when the same weights define both operations. This is a null control. A6 uses local references and normalized LogSumExp.
 
 ## Scheduled fits
 
-The [executable schedule](../configs/experiments.yaml) and [shared settings](../configs/study.yaml) define the following rows. The study uses three equal-weight binary losses. Checkpoint selection maximizes eight-class validation macro-F1, then exact accuracy, then favors the earlier epoch. Compare the same views, seeds and settings across models. A single-seed ranking is a screen. Record the selection rationale before committing to repeats.
+The [executable schedule](../configs/experiments.yaml) and [shared settings](../configs/study.yaml) define the following 39 distinct rows. The study uses the unweighted mean of three ordinary two-class cross-entropy losses. Checkpoint selection maximizes eight-class validation macro-F1, then exact accuracy, retaining the earlier epoch on exact ties. Report the 90% joint accuracy goal separately (all three attributes must be correct on the same image). Single-seed results are screens; do not imply training-seed stability or claim superiority across views, encoders or readouts without further evidence.
 
 | Stage | Core full runs | Conditional full runs | Other workload |
 |---|---:|---:|---|
-| 1. Representation | 6 | 0 | Seed 42 |
-| 2. Backbones | 10 | 0 | Seed 42 |
-| 3. Evidence | 14 | 0 | Seed 42 |
-| 4. Optional search | 0 | 0 | Up to eight five-epoch trials and four GPU-hours per selected model |
-| 5. Additional seeds | 0 | 8 | Two per selected arm |
-| 6. Final evaluation | 0 | 0 | Separately authorized inference only |
-| **Total** | **30** | **8** | **38 maximum full fits in this matrix** |
+| `baseline` | 3 | 0 | Seed 42, 512 px |
+| `backbones` | 9 | 0 | Seed 42, 512 px |
+| `evidence` | 15 | 0 | Seed 42, 512 px |
+| `proposed` | 3 | 0 | Seed 42, 512 px |
+| `removals` | 9 | 0 | Seed 42, 512 px |
+| Optional search | 0 | 0 | Unscheduled |
+| Final evaluation | 0 | 0 | Separately authorized inference only |
+| **Total** | **39** | **0** | **39 distinct fits (13 per view)** |
 
-The [selectable menu](../configs/experiments.yaml) exposes all 16 encoders and seven DINOv3 A0–A6 rows. Eleven of 23 identities overlap the staged matrix. The remaining 12 alternatives are outside the budget. There are 50 distinct identities across both menus. Do not execute both suites wholesale. The 604,800-second limit applies per matrix invocation.
+By encoder: 30 `convnext_dino` fits and 3 each for `convnext_v2`, `dinov3_vit_base` and `maxvit_base`. By readout: 12 A0, 15 A1–A5 (3 each), 3 intact A6 and 9 single-stream A6 removals (3 each for D, M and P).
 
-Optional aggregation, photometry and A0 output-formulation controls have no separate rows in the original 38. They remain available by explicit substitution. Optional temperature reports and comparisons add zero training runs. Any full refit after search needs an explicit row allocation. Seed confirmation must repeat the selected configuration unchanged.
+The [selectable menu](../configs/experiments.yaml) exposes all 16 encoders and seven DINOv3 A0–A6 rows. Eleven of 23 identities overlap the staged matrix (via aliases pointing to 512 px staged rows). The remaining 12 alternatives — including `swinv2_base` at 384 px — are outside the study budget. There are 51 distinct identities across both menus. Do not execute both suites wholesale. The 604,800-second limit applies per matrix invocation.
 
-| Run | Stage | Encoder | Readout | Input | Pixels | Seed | Additional override |
-|---:|---|---|---|---|---:|---:|---|
-| 1 | representation | convnext_dino | A0 | uncropped | 384 | 42 | — |
-| 2 | representation | convnext_dino | A0 | uncropped | 512 | 42 | — |
-| 3 | representation | convnext_dino | A0 | cropped | 384 | 42 | — |
-| 4 | representation | convnext_dino | A0 | cropped | 512 | 42 | — |
-| 5 | representation | convnext_dino | A0 | segmented | 384 | 42 | — |
-| 6 | representation | convnext_dino | A0 | segmented | 512 | 42 | — |
-| 7 | backbones | convnext_v2 | A0 | uncropped | 384 | 42 | — |
-| 8 | backbones | convnext_v2 | A0 | cropped | 384 | 42 | — |
-| 9 | backbones | convnext_v2 | A0 | segmented | 384 | 42 | — |
-| 10 | backbones | swinv2_base | A0 | uncropped | 384 | 42 | — |
-| 11 | backbones | swinv2_base | A0 | cropped | 384 | 42 | — |
-| 12 | backbones | swinv2_base | A0 | segmented | 384 | 42 | — |
-| 13 | backbones | maxvit_base | A0 | uncropped | 384 | 42 | — |
-| 14 | backbones | maxvit_base | A0 | cropped | 384 | 42 | — |
-| 15 | backbones | maxvit_base | A0 | segmented | 384 | 42 | — |
-| 16 | backbones | convnext_v2 | A0 | segmented | 512 | 42 | — |
-| 17 | evidence | convnext_dino | A1 | segmented | 384 | 42 | — |
-| 18 | evidence | convnext_dino | A2 | segmented | 384 | 42 | — |
-| 19 | evidence | convnext_dino | A3 | segmented | 384 | 42 | — |
-| 20 | evidence | convnext_dino | A4 | segmented | 384 | 42 | — |
-| 21 | evidence | convnext_dino | A5 | segmented | 384 | 42 | — |
-| 22 | evidence | convnext_dino | A6 | segmented | 384 | 42 | — |
-| 23 | evidence | convnext_dino | A5 | segmented | 512 | 42 | — |
-| 24 | evidence | convnext_dino | A6 | segmented | 512 | 42 | — |
-| 25 | evidence | convnext_dino | A6 | uncropped | 384 | 42 | — |
-| 26 | evidence | convnext_dino | A6 | cropped | 384 | 42 | — |
-| 27 | evidence | convnext_dino | A6 | cropped | 384 | 42 | data.background_descriptors=true |
-| 28 | evidence | convnext_dino | A6 | segmented | 384 | 42 | model.remove=[D] |
-| 29 | evidence | convnext_dino | A6 | segmented | 384 | 42 | model.remove=[M] |
-| 30 | evidence | convnext_dino | A6 | segmented | 384 | 42 | model.remove=[P] |
-| 31 | confirmation | convnext_dino | A0 | segmented | 384 | 43 | — |
-| 32 | confirmation | convnext_dino | A0 | segmented | 384 | 44 | — |
-| 33 | confirmation | convnext_dino | A5 | segmented | 384 | 43 | — |
-| 34 | confirmation | convnext_dino | A5 | segmented | 384 | 44 | — |
-| 35 | confirmation | convnext_dino | A6 | segmented | 384 | 43 | — |
-| 36 | confirmation | convnext_dino | A6 | segmented | 384 | 44 | — |
-| 37 | confirmation | convnext_v2 | A0 | segmented | 384 | 43 | — |
-| 38 | confirmation | convnext_v2 | A0 | segmented | 384 | 44 | — |
+Optional aggregation, photometry, background-relative color and A0 output-formulation controls have no scheduled rows. They remain available as unscheduled options. Optional temperature reports and comparisons add zero training runs. Any multi-seed confirmation or post-search refit requires an explicit schedule update.
+
+| Run | Stage | Label | Encoder | Variant | View | Remove |
+|---:|---|---|---|---|---|---|
+| 01 | baseline | convnext_dino-A0-uncropped-512 | convnext_dino | A0 | uncropped | — |
+| 02 | baseline | convnext_dino-A0-cropped-512 | convnext_dino | A0 | cropped | — |
+| 03 | baseline | convnext_dino-A0-segmented-512 | convnext_dino | A0 | segmented | — |
+| 04 | backbones | convnext_v2-A0-uncropped-512 | convnext_v2 | A0 | uncropped | — |
+| 05 | backbones | convnext_v2-A0-cropped-512 | convnext_v2 | A0 | cropped | — |
+| 06 | backbones | convnext_v2-A0-segmented-512 | convnext_v2 | A0 | segmented | — |
+| 07 | backbones | dinov3_vit_base-A0-uncropped-512 | dinov3_vit_base | A0 | uncropped | — |
+| 08 | backbones | dinov3_vit_base-A0-cropped-512 | dinov3_vit_base | A0 | cropped | — |
+| 09 | backbones | dinov3_vit_base-A0-segmented-512 | dinov3_vit_base | A0 | segmented | — |
+| 10 | backbones | maxvit_base-A0-uncropped-512 | maxvit_base | A0 | uncropped | — |
+| 11 | backbones | maxvit_base-A0-cropped-512 | maxvit_base | A0 | cropped | — |
+| 12 | backbones | maxvit_base-A0-segmented-512 | maxvit_base | A0 | segmented | — |
+| 13 | evidence | convnext_dino-A1-uncropped-512 | convnext_dino | A1 | uncropped | — |
+| 14 | evidence | convnext_dino-A1-cropped-512 | convnext_dino | A1 | cropped | — |
+| 15 | evidence | convnext_dino-A1-segmented-512 | convnext_dino | A1 | segmented | — |
+| 16 | evidence | convnext_dino-A2-uncropped-512 | convnext_dino | A2 | uncropped | — |
+| 17 | evidence | convnext_dino-A2-cropped-512 | convnext_dino | A2 | cropped | — |
+| 18 | evidence | convnext_dino-A2-segmented-512 | convnext_dino | A2 | segmented | — |
+| 19 | evidence | convnext_dino-A3-uncropped-512 | convnext_dino | A3 | uncropped | — |
+| 20 | evidence | convnext_dino-A3-cropped-512 | convnext_dino | A3 | cropped | — |
+| 21 | evidence | convnext_dino-A3-segmented-512 | convnext_dino | A3 | segmented | — |
+| 22 | evidence | convnext_dino-A4-uncropped-512 | convnext_dino | A4 | uncropped | — |
+| 23 | evidence | convnext_dino-A4-cropped-512 | convnext_dino | A4 | cropped | — |
+| 24 | evidence | convnext_dino-A4-segmented-512 | convnext_dino | A4 | segmented | — |
+| 25 | evidence | convnext_dino-A5-uncropped-512 | convnext_dino | A5 | uncropped | — |
+| 26 | evidence | convnext_dino-A5-cropped-512 | convnext_dino | A5 | cropped | — |
+| 27 | evidence | convnext_dino-A5-segmented-512 | convnext_dino | A5 | segmented | — |
+| 28 | proposed | convnext_dino-A6-uncropped-512 | convnext_dino | A6 | uncropped | — |
+| 29 | proposed | convnext_dino-A6-cropped-512 | convnext_dino | A6 | cropped | — |
+| 30 | proposed | convnext_dino-A6-segmented-512 | convnext_dino | A6 | segmented | — |
+| 31 | removals | convnext_dino-A6-uncropped-512-minus-d | convnext_dino | A6 | uncropped | D |
+| 32 | removals | convnext_dino-A6-cropped-512-minus-d | convnext_dino | A6 | cropped | D |
+| 33 | removals | convnext_dino-A6-segmented-512-minus-d | convnext_dino | A6 | segmented | D |
+| 34 | removals | convnext_dino-A6-uncropped-512-minus-m | convnext_dino | A6 | uncropped | M |
+| 35 | removals | convnext_dino-A6-cropped-512-minus-m | convnext_dino | A6 | cropped | M |
+| 36 | removals | convnext_dino-A6-segmented-512-minus-m | convnext_dino | A6 | segmented | M |
+| 37 | removals | convnext_dino-A6-uncropped-512-minus-p | convnext_dino | A6 | uncropped | P |
+| 38 | removals | convnext_dino-A6-cropped-512-minus-p | convnext_dino | A6 | cropped | P |
+| 39 | removals | convnext_dino-A6-segmented-512-minus-p | convnext_dino | A6 | segmented | P |
+
+Numerical IDs order the table by architecture; execution may begin with `proposed` (`convnext_dino-A6-segmented-512`).
 
 ## Trial notes
 

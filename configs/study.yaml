@@ -6,7 +6,7 @@ data:
   split_version: classification_v2
   cache_version: native_union_v1
   view: segmented
-  size: 384
+  size: 512
   flip_h: 0.5
   flip_v: 0.5
   rotation: 15.0

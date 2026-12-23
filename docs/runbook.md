@@ -8,12 +8,14 @@ The full workflow requires the private catalog, frozen partitions, original stud
 
 ## Edit and preview
 
-Edit [study.yaml](../configs/study.yaml) once for shared settings. For example, `training.lr` sets the head learning rate and `training.backbone_lr` sets the encoder rate. [experiments.yaml](../configs/experiments.yaml) lists the comparisons in execution order. Each row specifies the encoder, readout, view and size. The background switch and stream removals appear only where they vary. Confirmation labels reuse the same rows with additional seeds. Execution of conditional rows requires an explicit `--stage confirmation`. The optional menu reuses a scheduled row wherever the settings match.
+Edit [study.yaml](../configs/study.yaml) once for shared settings. For example, `training.lr` sets the head learning rate and `training.backbone_lr` sets the encoder rate. [experiments.yaml](../configs/experiments.yaml) lists the 39 active 512 × 512 comparisons under five stages (`baseline`, `backbones`, `evidence`, `proposed`, `removals`), all with seed 42 and `background_descriptors=false`. There are no conditional repeats or extra training seeds in the active schedule. The optional menu reuses a scheduled row wherever the settings match.
 
 ```bash
-python scripts/train.py --dry-run
-python scripts/run_experiments.py --stage representation --dry-run
+python scripts/run_experiments.py --dry-run | jq '{count:.full_training_runs, rows:[.runs[]|{label,seed,resolution,stage}]}'
+python scripts/run_experiments.py --stage proposed --label convnext_dino-A6-segmented-512 --dry-run
 ```
+
+On an interactive terminal, training renders a rate-limited Rich progress table on stderr showing stage/row, model/view, epoch, phase, batch progress, phase and session elapsed time, phase ETA, ETA to the epoch cap (from recent completed epochs including checkpoint writes; labelled as approximate on resume), throughput, loss, joint accuracy, validation macro-F1, best epoch, patience, learning rates, peak allocated VRAM and host load. Stdout stays pure JSON. Redirected stderr stays plain epoch lines. Set `SEEDRA_PROGRESS=0` to force plain stderr output on a terminal.
 
 Check `configuration` in the single preview and each suite row. Both previews read partition metadata. A pending cache makes the training fingerprint provisional until step 7. For one-off checks, direct scripts accept explicit `--set section.field=value` arguments. The suite accepts only its declared comparisons. Record a meaningful outcome once in [trial notes](experiments.md#trial-notes).
 
@@ -123,7 +125,7 @@ python scripts/preprocess.py build --device cuda --workers 1 --sample-per-class 
 df -h data/preprocessed models
 ```
 
-Expect `training_sample=16`, committed reusable PNGs and records, with no complete index yet. Repeat to resume. **Stop to review** `projected_dataset_GiB` against free space. The estimate extrapolates compressed bytes per native pixel. Uncompressed equivalents are 144.63 GiB for uncropped RGB, 262.75 GiB for all planes at 20% mean area and 494.16 GiB for full-frame crops. Handover free space was about 187 GiB. Allow for compression variation, temporary writes, downloaded weights and checkpoints (roughly 1.31 GiB per 88M-parameter run, about 50 GiB for 38 such runs before overhead). Preserve old artifacts. Expand storage first if necessary.
+Expect `training_sample=16`, committed reusable PNGs and records, with no complete index yet. Repeat to resume. **Stop to review** `projected_dataset_GiB` against free space. The estimate extrapolates compressed bytes per native pixel. Uncompressed equivalents are 144.63 GiB for uncropped RGB, 262.75 GiB for all planes at 20% mean area and 494.16 GiB for full-frame crops. Handover free space was about 187 GiB. Allow for compression variation, temporary writes, downloaded weights and checkpoints (roughly 1.31 GiB per 88M-parameter run, about 51 GiB for 39 such runs before overhead). Preserve old artifacts. Expand storage first if necessary.
 
 ### 6. Generate all representations
 
@@ -191,30 +193,23 @@ Use the target GPU. These profiles use random parameters, one warmup and two mea
 
 ```bash
 export CUBLAS_WORKSPACE_CONFIG=:4096:8
-for variant in A0 A6; do
-  for size in 384 512; do
-    python scripts/profile.py --training --set "model.variant=$variant" --set "data.size=$size" || break 2
-  done
+for model in convnext_dino convnext_v2 dinov3_vit_base maxvit_base; do
+  python scripts/profile.py --training --set "model.name=$model" --set model.variant=A0 --set data.size=512 --set model.pretrained=false || break
+done
+for variant in A1 A2 A3 A4 A5 A6; do
+  python scripts/profile.py --training --set "model.variant=$variant" --set data.size=512 --set model.pretrained=false || break
 done
 ```
 
-```bash
-for model in convnext_v2 swinv2_base maxvit_base; do
-  python scripts/profile.py --set "model.name=$model" --set model.variant=A0 --training || break
-done
-python scripts/profile.py --set model.name=convnext_v2 --set model.variant=A0 --set data.size=512 --training
-```
-
-```bash
-for variant in A1 A2 A3 A4 A5; do
-  python scripts/profile.py --training --set "model.variant=$variant" || break
-done
-python scripts/profile.py --training --set model.variant=A5 --set data.size=512
-for stream in D M P; do
-  python scripts/profile.py --training --set "model.remove=[$stream]" || break
-done
-python scripts/profile.py --training --set data.view=cropped --set data.background_descriptors=true
-```
+> **Measured synthetic random-init profiles (RTX 5070 Ti, 15.47 GiB usable, BF16, deterministic, batch 8 × accumulation 4, excludes dataset I/O — not real epoch timings):**
+> - `convnext_dino` A0: 71.48 img/s, 6.61 GiB peak allocated
+> - `convnext_v2` A0: 30.65 img/s, 10.67 GiB peak allocated
+> - `dinov3_vit_base` A0: 64.39 img/s, 4.95 GiB peak allocated
+> - `maxvit_base` A0: **CUDA out of memory** at batch 8 (14.16 GiB allocated by PyTorch, 14.48 GiB incl. non-PyTorch; other processes ~280 MiB). With CLI-only diagnostic override `batch=4, accumulation=8` (same effective batch 32), `maxvit_base` A0 fit at 21.09 img/s and 10.13 GiB peak allocated. The scheduled rows remain unchanged at batch 8; running them requires a separate protocol decision (e.g., batch 4 × accumulation 8 or a larger GPU) and measurement before launch.
+> - `convnext_dino` A1–A6: A1 70.99 img/s (7.01 GiB), A2 58.03 (7.51 GiB), A3 67.40 (7.01 GiB), A4 69.86 (7.01 GiB), A5 56.89 (7.52 GiB), A6 56.81 (7.52 GiB)
+> - `convnext_dino` A6 removals: −D 65.49 img/s (6.76 GiB), −M 58.86 (7.49 GiB), −P 57.20 (7.52 GiB)
+>
+> **Measured 20-batch training loader rates at 512 px (8 workers, excludes GPU compute):** `uncropped` 32.27 img/s (warmup 13.79 s), `cropped` 149.17 img/s (11.97 s), `segmented` 165.81 img/s (11.93 s). Note the earlier 57.39 img/s (random weights, 512) and 27.11 img/s (384) figures are not active 512 epoch measurements.
 
 #### 8d. Bounded real-cache recovery check
 
@@ -226,25 +221,26 @@ python scripts/profile.py --set model.variant=A0 --set data.view=uncropped --scr
 df -h data/preprocessed outputs models
 ```
 
-### 9. Stage 1 — representation and resolution
+### 9. Active 512 × 512 study execution (39 fits)
 
-Requires verified cache, completed step 8a–8d checks for this stage, reviewed profiles, the pinned DINOv3 ConvNeXt-Base weights and the operator's training decision. Preview first.
+Requires verified cache, completed step 8 checks, reviewed profiles, the pinned weights for each encoder you run and the operator's decision to start. Only `convnext_dino` weights are verified locally; fetch `convnext_v2`, `dinov3_vit_base` and `maxvit_base` manually after reviewing [licenses and pins](experiments.md#encoder-references) before running `--stage backbones`.
 
 ```bash
-python scripts/fetch_encoder.py --model convnext_dino
-python scripts/run_experiments.py --stage representation --dry-run | jq '{full_training_runs,runs:[.runs[]|{label,seed,native_cache}]}'
+python scripts/run_experiments.py --dry-run | jq '{count:.full_training_runs, rows:[.runs[]|{label,seed,resolution,stage}]}'
+python scripts/run_experiments.py --stage proposed --label convnext_dino-A6-segmented-512 --dry-run
 ```
 
-Check six A0 seed-42 entries with the verified index digest. The local weight checker validates the existing file in `outputs/pretrained/`. If missing, review its license and use the explicit online fetch pattern in step 11. Run one row or the six sequentially.
+Start with the full A6 segmented fit by label, then run the remainder of `proposed` (which reuses the completed label by fingerprint). Other stage names are `baseline`, `backbones`, `evidence` and `removals`.
 
 ```bash
-python scripts/run_experiments.py --execute-approved-spec --allow-weights --stage representation --label convnext_dino-A0-uncropped-384
-```
-
-```bash
-python scripts/run_experiments.py --execute-approved-spec --allow-weights --stage representation
+python scripts/run_experiments.py --stage proposed --label convnext_dino-A6-segmented-512 --execute-approved-spec --allow-weights
+python scripts/run_experiments.py --stage proposed --execute-approved-spec --allow-weights
 python scripts/run_experiments.py --status
+python scripts/analyze_results.py stage-results --stage proposed --dry-run
+python scripts/analyze_results.py stage-results --stage proposed --execute-approved-spec
 ```
+
+**Planning estimate (assumptions, not observed full-epoch timings):** 10 `convnext_dino` uncropped runs at 3–4 min/epoch, 20 cropped/segmented `convnext_dino` runs at 1.5–2.25 min/epoch, and 9 other-backbone runs at 2–5 min/epoch. That yields 78–130 min for one epoch across all 39 fits, or 26–43.3 hours for 20 epochs across the full grid (excluding setup, downloads, profiling, interruptions and reporting). Replace these assumptions with observed epoch durations as soon as real runs complete.
 
 **Recovery for all training stages.** Repeat the exact `python scripts/run_experiments.py` command after the previous writer exits. The suite skips completed matching identities, resumes committed checkpoints and begins a new run if no checkpoint was committed. A repeated full stage after the individual row will reuse that row. Do not change code, runtime, weights, cache or settings mid-stage. Check `outputs/runs/<id>/{metadata,state,history,events}.json` and `models/<encoder>/<id>/{best,last}.pt`. Require `completed` for each expected row. The suite time cap is 604,800 seconds per invocation. To resume just one run shown as resumable, use this alternative.
 
@@ -254,64 +250,55 @@ python scripts/resume.py --run-id "$interrupted" --dry-run
 python scripts/resume.py --run-id "$interrupted"
 ```
 
-Proceed to reporting upon completion. All stage previews accept a single `--label` from their matrix, or multiple such flags for a subset.
+Note that `train.py --resume "$interrupted"` accepts the same run ID. Proceed to reporting upon completion. All stage previews accept one or more `--label` arguments.
 
 #### Single configuration outside the matrix runner
 
-The following direct command previews the existing segmented A6 384 seed-42 row from step 12. Use it in place of that row only at the appropriate stage. Remove `--dry-run` and pass `--allow-weights` only after reviewing completion status. Individual training creates a new run. The matrix executor checks for matching completed or interrupted runs automatically. Use `--show-config` to validate the recipe without the dataset.
+The following direct command previews the default `convnext_dino` A6 segmented 512 seed-42 configuration. Use it in place of that row only deliberately. Individual training creates a new run; the matrix executor checks for matching completed or interrupted runs automatically. Use `--show-config` to validate the recipe without the dataset.
 
 ```bash
 python scripts/train.py --dry-run
 ```
 
-### 10. Stage 1 — aggregate raw validation results
+### 10. Aggregate raw validation results
 
-Requires six completed identities for the current source and configuration.
+Requires completed identities for every planned row in the selected stage (3 for `baseline`, 9 for `backbones`, 15 for `evidence`, 3 for `proposed`, 9 for `removals`).
 
 ```bash
-python scripts/analyze_results.py stage-results --stage representation --dry-run
-python scripts/analyze_results.py stage-results --execute-approved-spec --stage representation
+python scripts/analyze_results.py stage-results --stage baseline --dry-run
+python scripts/analyze_results.py stage-results --execute-approved-spec --stage baseline
 ```
 
-Require exactly one completed run per planned row. The collector computes missing validation predictions from best checkpoints, reuses matching cached predictions and writes `outputs/reports/stages/<digest>/{summary.json,runs.csv,arms.csv}`. Check six arms and 505 selection samples per run. Curves are in each run's `curves/`, validation results in `evaluations/val-*/`. The report uses raw probabilities. For an individual completed run, inspect validation readiness with `python scripts/evaluate.py --run-id "$rid" --partition val --dry-run`. Removing `--dry-run` writes a new evaluation. The scheduled approach above reuses an existing matching receipt. Repeat the command on interruption. An ambiguous row requires review. **Review macro-F1, exact accuracy, class and attribute performance, calibration, fallback behavior and cost before stage 2.**
+Require exactly one completed run per planned row. The collector computes missing validation predictions from best checkpoints, reuses matching cached predictions and writes `outputs/reports/stages/<digest>/{summary.json,runs.csv,arms.csv}`. Check 505 selection samples per run, the separately reported `joint_accuracy_goal_0_90` flag, and the `seed_policy` notice for single-seed arms. Curves are in each run's `curves/`, validation results in `evaluations/val-*/`. The report uses raw probabilities. For an individual completed run, inspect validation readiness with `python scripts/evaluate.py --run-id "$rid" --partition val --dry-run`. Removing `--dry-run` writes a new evaluation. Repeat the command on interruption. An ambiguous row requires review.
 
-### 11. Stage 2 — matched backbone comparisons
+### 11. Fetch remaining encoder weights before `backbones`
 
-Requires completed stage 1 review and step 8c profiles for all affected encoders. Check [licenses and pins](experiments.md#encoder-references) before downloading the three additional encoders. The environment override applies only to the fetch processes. Repeat the loop to reuse already verified files.
+Review [licenses and pins](experiments.md#encoder-references) before downloading the three additional encoders. Only `convnext_dino` is pre-verified in this checkout.
+
+> **Blocker for `maxvit_base` rows at batch 8:** In synthetic random-init profiling under deterministic BF16 at 512 px, `maxvit_base` A0 ran out of memory at batch 8 (14.16 GiB allocated on the 16 GB RTX 5070 Ti). Its rows are kept unchanged in the 39-row schedule. Running them requires a separate protocol decision (e.g., `batch=4, accumulation=8`, which fit in diagnostic profiling at 10.13 GiB / 21.09 img/s, or a larger GPU) measured before launch.
 
 ```bash
-for model in convnext_v2 swinv2_base maxvit_base; do
+for model in convnext_v2 dinov3_vit_base maxvit_base; do
   env HF_HUB_OFFLINE=0 python scripts/fetch_encoder.py --model "$model" || break
 done
 python scripts/run_experiments.py --stage backbones --dry-run | jq '.runs[]|{label,seed,native_cache}'
 ```
 
-Verify three provenance receipts under `outputs/pretrained/` and ten rows. Run sequentially and use the step 9 and 10 recovery and output rules.
+Verify three provenance receipts under `outputs/pretrained/` and nine rows. Run sequentially and use the step 9 and 10 recovery and output rules.
 
 ```bash
 python scripts/run_experiments.py --execute-approved-spec --allow-weights --stage backbones && python scripts/analyze_results.py stage-results --execute-approved-spec --stage backbones
 ```
 
-Require ten arms, 505 examples each. **Review the matched comparisons.** The selectable menu can be inspected without starting additional rows.
+The optional menu can be inspected without starting additional rows.
 
 ```bash
 python scripts/run_experiments.py --menu available --dry-run | jq '.runs[]|{label,model,variant,resolution}'
 ```
 
-### 12. Stage 3 — SEEDRA and ablations
+### 12. Remaining stages (`evidence`, `removals`) and optional controls
 
-Requires reviewed stages 1–2 and step 8c profiles for all affected variants. Use the A0 results already collected. Check 14 rows and only one relative background arm. The individual A6 command is optional before the complete suite.
-
-```bash
-python scripts/run_experiments.py --stage evidence --dry-run | jq '.runs[]|{label,background:.configuration.data.background_descriptors}'
-python scripts/run_experiments.py --execute-approved-spec --allow-weights --stage evidence --label convnext_dino-A6-segmented-384
-```
-
-```bash
-python scripts/run_experiments.py --execute-approved-spec --allow-weights --stage evidence && python scripts/analyze_results.py stage-results --execute-approved-spec --stage evidence
-```
-
-Check 14 completed rows and per-arm results as in steps 9–10. Resume by repeating the same commands. **Review the evidence comparisons** and decide whether to skip search. Additional supported formulations are available as previews, without any extra budget. For example, these show the two direct-joint A0 controls and the generic stage-query aggregation control.
+Preview and run `evidence` (15 rows) and `removals` (9 rows) using the same pattern as step 9. Additional supported formulations (including `background_descriptors=true` on unsegmented views, direct-joint A0 controls and `stage_queries`) remain available as unscheduled previews without changing the active 39-row matrix.
 
 ```bash
 for mode in joint joint_aux; do
@@ -322,9 +309,9 @@ python scripts/train.py --set model.variant=stage_queries --dry-run
 
 These one-off previews do not change the schedule. Review and approve any substitution before changing the plan. The stage collector accepts only exact scheduled identities.
 
-### 13. Stage 4 — optional Optuna
+### 13. Optional Optuna (unscheduled)
 
-Skip unless a matched search budget has been chosen. Example for A6 segmented 384, after stage 3 review.
+Skip unless a matched search budget has been chosen. Example preview for A6 segmented 512.
 
 ```bash
 python scripts/tune.py --dry-run
@@ -338,27 +325,11 @@ python scripts/tune.py --execute-approved-spec --allow-weights
 
 Check `outputs/studies/development_tpe-convnext_dino/{protocol.json,study.sqlite3,best.yaml}` and linked run IDs. Repeat with the same settings to resume the remaining budget. Orphan running trials become failed and consume trial slots. A study without completed trials may have no winner. **Stop to review.** The winner does not automatically replace a staged row or authorize another full fit. A tuned finalist needs a separately allocated matched schedule with seed 42 and its repeats.
 
-### 14. Stage 5 — selected additional seeds and model freeze
+### 14. Optional multi-seed confirmation and model freeze (unscheduled)
 
-Requires a recorded choice of unchanged finalists after stage 3 or step 13. The default matrix offers four segmented 384 arms. Select only approved labels. For example, to repeat A6 and its A0 control use the first array. Replace it with the second assignment only if all four are selected.
+The active 39-row 512 × 512 schedule has **no** confirmation repeats. Multi-seed confirmation (e.g., seeds 43 and 44) requires explicitly updating [experiments.yaml](../configs/experiments.yaml) with a `confirmation:` block naming approved 512 px labels before running `--stage confirmation`. Do not imply training-seed stability from single-seed results.
 
-```bash
-selected=(--label convnext_dino-A0-segmented-384 --label convnext_dino-A6-segmented-384)
-```
-
-```bash
-selected=(--label convnext_dino-A0-segmented-384 --label convnext_dino-A5-segmented-384 --label convnext_dino-A6-segmented-384 --label convnext_v2-A0-segmented-384)
-```
-
-```bash
-python scripts/run_experiments.py --stage confirmation "${selected[@]}" --dry-run | jq '.runs[]|{label,seed}'
-python scripts/run_experiments.py --execute-approved-spec --allow-weights --stage confirmation "${selected[@]}" && python scripts/analyze_results.py stage-results --execute-approved-spec "${selected[@]}"
-python scripts/run_experiments.py --status
-```
-
-Two new rows per selected arm (43 and 44). The report deliberately omits the stage filter to include 42. Require `arms.csv` with seeds 42,43,44 and sample SD per arm. Resume as in steps 9–10 using the same labels. **Stop and record the selection** including configuration, seeds, checkpoint hashes, comparison plan and whether supplementary temperature fitting is wanted.
-
-For each selected checkpoint, use its actual ID from the development report. **Choose exactly one policy per run and role.** Raw only is the default. Record the selected seeds and planned contrasts. No current finalist or access is implied by these examples.
+Once finalists are selected from the development report, choose **exactly one policy per run and role** (raw only is the default). Record the selected seeds and planned contrasts. No current finalist or access is implied by these examples.
 
 ```bash
 read -rp 'Selected completed run ID > ' rid
@@ -415,9 +386,9 @@ Preserve `outputs/confirmatory/{allowlist.json,access.jsonl}`, private `outputs/
 Requires completed runs. Raw calibration and uncertainty are automatically exported with validation and any authorized final evaluation. If the optional fit was chosen, step 15 also applied its existing temperatures. Do not fit after accessing final results. This paired example uses the prespecified stage 1 validation contrast at 384. It can also be run before final access. The code excludes test evaluations from paired development comparisons.
 
 ```bash
-stage1=$(python scripts/analyze_results.py stage-results --execute-approved-spec --stage representation | jq -er .output)
-left=$(jq -er '.runs[]|select(.label=="convnext_dino-A0-uncropped-384")|.evaluation' "$stage1/summary.json")
-right=$(jq -er '.runs[]|select(.label=="convnext_dino-A0-cropped-384")|.evaluation' "$stage1/summary.json")
+stage1=$(python scripts/analyze_results.py stage-results --execute-approved-spec --stage baseline | jq -er .output)
+left=$(jq -er '.runs[]|select(.label=="convnext_dino-A0-uncropped-512")|.evaluation' "$stage1/summary.json")
+right=$(jq -er '.runs[]|select(.label=="convnext_dino-A0-cropped-512")|.evaluation' "$stage1/summary.json")
 export_dir=$(mktemp -d outputs/reports/export-XXXXXXXX)
 python scripts/analyze_results.py compare --left "$left" --right "$right" --vary view > "$export_dir/paired.json" &&
   cp "$stage1"/{summary.json,runs.csv,arms.csv} "$export_dir/" &&

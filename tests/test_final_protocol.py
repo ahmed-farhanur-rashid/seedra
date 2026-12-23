@@ -146,6 +146,10 @@ def test_stage_reporting_and_optional_validation_reuse(project):
     assert not (path / "temperature").exists()
     summary = json.loads((Path(result["output"]) / "summary.json").read_text())
     assert summary["runs"][0]["samples"] == 8 and summary["arms"][0]["accuracy_sd"] is None
+    assert summary["runs"][0]["joint_accuracy_goal_0_90"] == (
+        summary["runs"][0]["accuracy"] >= 0.90
+    )
+    assert "single training seed" in summary["seed_policy"]
     records = schedule(root, "temperature", [rid], True)[1:]
     assert records[0]["result"]["identity"]["validation_reused_for_selection"]
     assert records[1]["result"]["samples"] == 8
@@ -153,7 +157,52 @@ def test_stage_reporting_and_optional_validation_reuse(project):
     assert json.loads(provenance.read_text())["assessment"] == "in_sample_reused_validation"
 
 
-def test_staged_budget_and_available_menu(monkeypatch):
+EXPECTED_SCHEDULE = [
+    ("baseline", "convnext_dino-A0-uncropped-512"),
+    ("baseline", "convnext_dino-A0-cropped-512"),
+    ("baseline", "convnext_dino-A0-segmented-512"),
+    ("backbones", "convnext_v2-A0-uncropped-512"),
+    ("backbones", "convnext_v2-A0-cropped-512"),
+    ("backbones", "convnext_v2-A0-segmented-512"),
+    ("backbones", "dinov3_vit_base-A0-uncropped-512"),
+    ("backbones", "dinov3_vit_base-A0-cropped-512"),
+    ("backbones", "dinov3_vit_base-A0-segmented-512"),
+    ("backbones", "maxvit_base-A0-uncropped-512"),
+    ("backbones", "maxvit_base-A0-cropped-512"),
+    ("backbones", "maxvit_base-A0-segmented-512"),
+    ("evidence", "convnext_dino-A1-uncropped-512"),
+    ("evidence", "convnext_dino-A1-cropped-512"),
+    ("evidence", "convnext_dino-A1-segmented-512"),
+    ("evidence", "convnext_dino-A2-uncropped-512"),
+    ("evidence", "convnext_dino-A2-cropped-512"),
+    ("evidence", "convnext_dino-A2-segmented-512"),
+    ("evidence", "convnext_dino-A3-uncropped-512"),
+    ("evidence", "convnext_dino-A3-cropped-512"),
+    ("evidence", "convnext_dino-A3-segmented-512"),
+    ("evidence", "convnext_dino-A4-uncropped-512"),
+    ("evidence", "convnext_dino-A4-cropped-512"),
+    ("evidence", "convnext_dino-A4-segmented-512"),
+    ("evidence", "convnext_dino-A5-uncropped-512"),
+    ("evidence", "convnext_dino-A5-cropped-512"),
+    ("evidence", "convnext_dino-A5-segmented-512"),
+    ("proposed", "convnext_dino-A6-uncropped-512"),
+    ("proposed", "convnext_dino-A6-cropped-512"),
+    ("proposed", "convnext_dino-A6-segmented-512"),
+    ("removals", "convnext_dino-A6-uncropped-512-minus-d"),
+    ("removals", "convnext_dino-A6-cropped-512-minus-d"),
+    ("removals", "convnext_dino-A6-segmented-512-minus-d"),
+    ("removals", "convnext_dino-A6-uncropped-512-minus-m"),
+    ("removals", "convnext_dino-A6-cropped-512-minus-m"),
+    ("removals", "convnext_dino-A6-segmented-512-minus-m"),
+    ("removals", "convnext_dino-A6-uncropped-512-minus-p"),
+    ("removals", "convnext_dino-A6-cropped-512-minus-p"),
+    ("removals", "convnext_dino-A6-segmented-512-minus-p"),
+]
+
+
+def test_staged_budget_and_available_menu(monkeypatch, tmp_path):
+    import shutil
+
     from seedra.models.registry import ENCODERS
     from seedra.schema import fingerprint
     from seedra.training import matrix
@@ -167,27 +216,146 @@ def test_staged_budget_and_available_menu(monkeypatch):
     monkeypatch.setattr(matrix, "train", preview)
     jobs = matrix.matrix(ROOT, "staged")["runs"]
     choices = matrix.matrix(ROOT, "available")["runs"]
+    assert [(r["stage"], r["label"]) for r in jobs] == EXPECTED_SCHEDULE
     assert Counter(r["stage"] for r in jobs) == {
-        "representation": 6,
-        "backbones": 10,
-        "evidence": 14,
-        "confirmation": 8,
+        "baseline": 3,
+        "backbones": 9,
+        "evidence": 15,
+        "proposed": 3,
+        "removals": 9,
     }
-    assert {(r["view"], r["resolution"]) for r in jobs[:6]} == set(
-        itertools.product(("uncropped", "cropped", "segmented"), (384, 512))
-    )
-    assert all(r["variant"] == "A0" and r["model"] == "convnext_dino" for r in jobs[:6])
-    assert [r["label"] for r in jobs if r["configuration"]["data"]["background_descriptors"]] == [
-        "convnext_dino-A6-cropped-384-true"
+    assert Counter(r["view"] for r in jobs) == {"uncropped": 13, "cropped": 13, "segmented": 13}
+    assert Counter(r["model"] for r in jobs) == {
+        "convnext_dino": 30,
+        "convnext_v2": 3,
+        "dinov3_vit_base": 3,
+        "maxvit_base": 3,
+    }
+    assert Counter(r["variant"] for r in jobs) == {
+        "A0": 12,
+        "A1": 3,
+        "A2": 3,
+        "A3": 3,
+        "A4": 3,
+        "A5": 3,
+        "A6": 12,
+    }
+    a6_intact = [
+        r for r in jobs if r["variant"] == "A6" and not r["configuration"]["model"]["remove"]
     ]
-    base = {r["label"]: r["configuration"] for r in jobs[:30] if r["seed"] == 42}
-    assert len(base) == 30
-    for r in jobs[30:]:
-        assert r["seed"] in (43, 44)
-        config = r["configuration"]
-        config["training"]["seed"] = 42
-        assert base[r["label"]] == config
-    assert [row["conditional"] for row in jobs] == [False] * 30 + [True] * 8
-    assert not any(row["conditional"] for row in choices)
+    a6_removed = [r for r in jobs if r["configuration"]["model"]["remove"]]
+    assert len(a6_intact) == 3 and {r["stage"] for r in a6_intact} == {"proposed"}
+    assert len(a6_removed) == 9 and all(r["variant"] == "A6" for r in a6_removed)
+    assert Counter(tuple(r["configuration"]["model"]["remove"]) for r in a6_removed) == {
+        ("D",): 3,
+        ("M",): 3,
+        ("P",): 3,
+    }
+    assert all(r["resolution"] == 512 and r["seed"] == 42 for r in jobs)
+    assert not any(r["configuration"]["data"]["background_descriptors"] for r in jobs)
+    assert not any(r["conditional"] for r in jobs)
+    staged_fps = {r["fingerprint"] for r in jobs}
+    assert len(staged_fps) == 39
+
+    spec = matrix.experiments(ROOT)
+    staged_labels = {label for _, label in EXPECTED_SCHEDULE}
+    explicit_fps = set()
+    for group in spec.available.values():
+        for entry in group.values():
+            if isinstance(entry, str):
+                assert entry in staged_labels
+            else:
+                explicit_fps.add(fingerprint(entry.apply(load(ROOT), 42).model_dump()))
+    assert not any(r["conditional"] for r in choices)
     assert len(choices) == 23 and {r["model"] for r in choices} == set(ENCODERS)
-    assert len({r["fingerprint"] for r in jobs + choices}) == 50
+    assert explicit_fps.isdisjoint(staged_fps)
+    assert len({r["fingerprint"] for r in jobs + choices}) == 51
+    swin = next(r for r in choices if r["model"] == "swinv2_base")
+    assert swin["resolution"] == 384 and swin["fingerprint"] not in staged_fps
+
+    (tmp_path / "configs").mkdir()
+    for name in ("study.yaml", "experiments.yaml"):
+        shutil.copyfile(ROOT / "configs" / name, tmp_path / "configs" / name)
+    assert len(matrix.matrix(tmp_path, stage="proposed")["runs"]) == 3
+    single = matrix.matrix(tmp_path, stage="proposed", labels=["convnext_dino-A6-segmented-512"])[
+        "runs"
+    ]
+    assert len(single) == 1 and single[0]["label"] == "convnext_dino-A6-segmented-512"
+    with pytest.raises(ValueError, match="no matching"):
+        matrix.matrix(tmp_path, stage="proposed", labels=["does-not-exist"])
+    assert not (tmp_path / "outputs/suites").exists()
+    assert not (tmp_path / "outputs/runs").exists()
+
+
+@pytest.mark.skipif(
+    not (ROOT / "data/splits/classification_v2/split.csv").exists(),
+    reason="private manifests absent",
+)
+def test_production_loader_counts():
+    import math
+
+    from seedra.data.datasets import loader
+
+    cfg = load(ROOT, overrides=["training.workers=0"])
+    rows, mapping, _, _ = read_split(ROOT, cfg)
+    roles = validation_roles(ROOT, cfg, mapping)
+    train_rows = [r for r in rows if mapping.get(r["sample_id"]) == "train"]
+    selection = [r for r in rows if roles.get(r["sample_id"]) == "selection"]
+    assert len(train_rows) == 3787
+    train_loader = loader(ROOT, cfg, rows, mapping, "train")
+    assert len(train_loader) == 474
+    assert math.ceil(len(train_loader) / cfg.training.accumulation) == 119
+    assert len(selection) == 505
+    val_loader = loader(ROOT, cfg, selection, mapping, "val")
+    assert len(val_loader) == 64
+
+
+def test_partial_accumulation_and_selection_tie(project, monkeypatch):
+    from conftest import write_study
+
+    from seedra.training import engine
+
+    root, _ = project
+    write_study(
+        root,
+        data={"size": 64},
+        model={"name": "mobilenetv2_100", "mode": "multi_task"},
+        training={"batch": 2, "accumulation": 4, "epochs": 3, "patience": 3},
+    )
+    cfg = load(root)
+    model = engine.Classifier(cfg, restore=True).to("cpu")
+    opt = engine.optimizer_for(model, cfg)
+    batches = []
+    for _ in range(6):
+        targets = torch.tensor([0, 7])
+        batches.append(
+            {
+                "image": torch.randn(2, 3, 64, 64),
+                "joint": targets,
+                "attributes": {
+                    a: (targets >> bit) & 1 for bit, a in enumerate(reversed(cfg.model.attributes))
+                },
+                "sample_id": ["a", "b"],
+                "fallback": ["", ""],
+            }
+        )
+    stats = engine.epoch_pass(model, batches, cfg, None, opt)
+    assert stats["batches"] == 6 and stats["optimizer_steps"] == 2
+
+    audit(root, cfg)
+    make_split(root, cfg)
+    real_val = {
+        "attributes_from_joint": {},
+        "loss": 0.5,
+        "accuracy": 0.75,
+        "macro_f1": 0.70,
+        "samples": 8,
+        "peak_cuda_bytes": None,
+        "optimizer_steps": 0,
+        "batches": 1,
+        "samples_per_second": 1.0,
+        "fallbacks": {},
+    }
+    monkeypatch.setattr(engine, "epoch_pass", lambda *a, **k: dict(real_val))
+    result = engine.train(root, cfg)
+    assert result["status"] == "completed" and result["best_epoch"] == 1

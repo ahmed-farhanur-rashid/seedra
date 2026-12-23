@@ -54,7 +54,10 @@ def test_authorization_scope_and_live_sources(tmp_path):
 
 
 def test_all_native_configurations():
-    for spec, count in (("staged", 38), ("available", 23)):
+    for spec, count, expected_sizes in (
+        ("staged", 39, {512}),
+        ("available", 23, {384, 512}),
+    ):
         from seedra.training.matrix import experiments
 
         resolved = [cfg for _, _, cfg in experiments(ROOT).rows(load(ROOT), spec)]
@@ -63,7 +66,8 @@ def test_all_native_configurations():
             cfg.data.cache_version == production.CACHE and cfg.data.view in native.VIEWS
             for cfg in resolved
         )
-        assert {cfg.data.size for cfg in resolved} == {384, 512}
+        sizes = {cfg.data.size for cfg in resolved}
+        assert sizes == expected_sizes if spec == "staged" else expected_sizes <= sizes
 
 
 def test_approved_builder_interrupt_resume_and_verify(project, monkeypatch):

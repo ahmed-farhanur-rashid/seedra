@@ -47,11 +47,12 @@ def test_only_one_recipe(tmp_path):
             load(tmp_path)
     plan = (ROOT / "configs/experiments.yaml").read_text()
     for bad in [
-        plan + "max_runs: 39\n",
+        plan + "max_runs: 40\n",
         plan.replace("variant: A0", "lr: 0.0003, variant: A0", 1),
-        plan.replace("max_runs: 38", "max_runs: 30"),
-        plan.replace("seeds: [43, 44]", "seeds: [42, 43]"),
-        plan.replace("    - convnext_dino-A0-segmented-384", "    - missing"),
+        plan.replace("max_runs: 39", "max_runs: 38"),
+        plan + "confirmation: {labels: [convnext_dino-A6-segmented-512], seeds: [42]}\n",
+        plan + "confirmation: {labels: [missing], seeds: [43]}\n",
+        plan + "confirmation: {labels: [convnext_dino-A6-segmented-512]}\n",
     ]:
         (tmp_path / "configs/experiments.yaml").write_text(bad)
         with pytest.raises(ValueError):
@@ -87,10 +88,10 @@ def test_recipe_edit_and_saved_id(tmp_path, monkeypatch, run_script):
     (folder_for_pin / "provenance.json").write_text("{}")
     run, _ = runs.create(tmp_path, old, identity)
     runs.state(run, "completed")
-    label = ["convnext_dino-A6-segmented-384"]
+    label = ["convnext_dino-A6-segmented-512"]
 
     def matched():
-        return collect(tmp_path, "staged", ["evidence"], label)["planned"][0]["completed"]
+        return collect(tmp_path, "staged", ["proposed"], label)["planned"][0]["completed"]
 
     assert matched() == [run.name]
     source = offline.implementation()
@@ -100,14 +101,15 @@ def test_recipe_edit_and_saved_id(tmp_path, monkeypatch, run_script):
     cfg = load(tmp_path)
     assert cfg.training.lr == 0.0003 and cfg.training.backbone_lr == old.training.backbone_lr
     assert preview(cfg) != identity and matched() == []
-    first = matrix.matrix(tmp_path, stage="representation")["runs"]
-    assert len(first) == 6 and all(
+    first = matrix.matrix(tmp_path, stage="baseline")["runs"]
+    assert len(first) == 3 and all(
         row["configuration"]["training"]["lr"] == 0.0003 for row in first
     )
     direct = json.loads(run_script("train", "--root", tmp_path, "--show-config").stdout)
     assert direct["configuration"] == cfg.model_dump()
-    with pytest.raises(ValueError, match="conditional"):
-        matrix.matrix(tmp_path, execute=True)
+    dry_all = matrix.matrix(tmp_path)
+    assert dry_all["full_training_runs"] == 39
+    assert not any(r["conditional"] for r in dry_all["runs"])
     assert not (tmp_path / "outputs/suites").exists()
     assert offline.implementation() == source and cfg.data == old.data and cfg.split == old.split
     saved = json.loads(

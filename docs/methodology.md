@@ -77,7 +77,7 @@ The writer verifies raw SHA-256, atomically publishes six PNGs and then each rec
 
 ## 5. Input transformation
 
-[Implementation](../src/data/transforms.py). Choose the native view and cut its corresponding support by exactly the same rectangle. Training samples independent horizontal and vertical flips with probability 0.5 each and an angle $\theta\sim U[-15^\circ,15^\circ]$. Let $(w,h)$ be view dimensions, $s$ the target side (384 or 512), $c=|\cos\theta|$, $b=|\sin\theta|$. Scale isotropically by
+[Implementation](../src/data/transforms.py). Choose the native view and cut its corresponding support by exactly the same rectangle. Training samples independent horizontal and vertical flips with probability 0.5 each and an angle $\theta\sim U[-15^\circ,15^\circ]$. Let $(w,h)$ be view dimensions, $s$ the target side (512 in the active study; 384 remains supported for optional runs), $c=|\cos\theta|$, $b=|\sin\theta|$. Scale isotropically by
 
 $$
 r=\frac{s-4\,\mathbf 1_{\theta\ne0}}{\max(wc+hb,wb+hc)}.

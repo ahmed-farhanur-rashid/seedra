@@ -6,7 +6,7 @@ import time
 from collections import defaultdict
 
 from filelock import FileLock
-from pydantic import Field, PositiveInt
+from pydantic import Field, PositiveInt, model_validator
 
 from ..config import Options, Token, load, read_yaml, resolve
 from ..schema import confined, fingerprint
@@ -36,8 +36,14 @@ class Comparison(Options):
 
 
 class Confirmation(Options):
-    labels: list[Token]
-    seeds: list[int] = Field(min_length=1)
+    labels: list[Token] = Field(default_factory=list)
+    seeds: list[int] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def require_seeds_when_active(self):
+        if self.labels and not self.seeds:
+            raise ValueError("confirmation labels require at least one seed")
+        return self
 
 
 class Experiments(Options):
@@ -45,7 +51,7 @@ class Experiments(Options):
     available_max_runs: PositiveInt
     max_seconds: PositiveInt
     staged: dict[Token, dict[Token, Comparison]]
-    confirmation: Confirmation
+    confirmation: Confirmation = Field(default_factory=Confirmation)
     available: dict[Token, dict[Token, Comparison | Token]]
     search: Search
 
@@ -204,6 +210,17 @@ def matrix(
                 raise TimeoutError("matrix time cap reached")
             resume = next((r["id"] for r in reversed(matches) if r["resumable"]), None)
             results.append(
-                train(root, cfg, resume=resume, allow_weights=allow_weights, deadline=deadline)
+                train(
+                    root,
+                    cfg,
+                    resume=resume,
+                    allow_weights=allow_weights,
+                    deadline=deadline,
+                    context={
+                        "stage": preview["stage"],
+                        "row": f"{i}/{len(jobs)}",
+                        "label": preview["label"],
+                    },
+                )
             )
     return results
