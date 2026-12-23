@@ -50,8 +50,8 @@ training:
   workers: 8
   batch: 4
   accumulation: 8
-  epochs: 20
-  patience: 6
+  epochs: 30
+  patience: 8
   lr: 0.0005
   backbone_lr: 5.0e-05
   weight_decay: 0.03
