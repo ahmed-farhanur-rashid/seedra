@@ -47,9 +47,9 @@ training:
   device: cuda
   precision: bf16
   deterministic: true
-  workers: 0
-  batch: 4
-  accumulation: 8
+  workers: 8
+  batch: 8
+  accumulation: 4
   epochs: 20
   patience: 6
   lr: 0.0005
