@@ -57,7 +57,7 @@ def test_paths(project, bad):
     if bad == "case":
         path.with_suffix(".PNG").write_bytes(path.read_bytes())
     elif bad == "symlink":
-        path.with_suffix(".link").symlink_to(root / "configs/default.yaml")
+        path.with_suffix(".link").symlink_to(root / "configs/study.yaml")
     else:
         with (root / "data/dataset.csv").open("a") as f:
             f.write(f"{bad},licensed,kumra,good\n")

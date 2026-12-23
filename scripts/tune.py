@@ -4,12 +4,13 @@ from seedra.arguments import approval, configuration, configured, run
 
 
 def tune(args):
+    from seedra.training.matrix import experiments
     from seedra.training.search import study
 
     return study(
         args.root,
         configuration(args),
-        args.spec,
+        experiments(args.root).search,
         not args.execute_approved_spec,
         args.allow_weights,
     )
@@ -17,7 +18,6 @@ def tune(args):
 
 def main(argv=None):
     parser = configured(__doc__)
-    parser.add_argument("--spec", default="configs/experiments/search.yaml")
     parser.add_argument("--allow-weights", action="store_true")
     approval(parser)
     return run(parser, tune, argv)

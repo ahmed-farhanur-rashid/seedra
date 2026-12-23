@@ -3,13 +3,12 @@
 import json
 from typing import Literal
 
-import yaml
 from filelock import FileLock
 from pydantic import Field
 
 from ..config import Options
 from ..data.holdout import approved
-from ..schema import confined, file_hash
+from ..schema import file_hash
 from ..training import runs
 from .curves import curves
 from .receipts import cached
@@ -25,8 +24,18 @@ class Schedule(Options):
     ]
 
 
-def schedule(root, spec_path, ids, execute=False, authorize_test=False):
-    spec = Schedule.model_validate(yaml.safe_load(confined(root, spec_path).read_text()))
+REPORTS = {
+    "postprocess": ["curves", "validation"],
+    "temperature": ["validation", "fit", "assessment"],
+    "final": ["test"],
+    "temperature_final": ["test", "calibrated_test"],
+}
+
+
+def schedule(root, report, ids, execute=False, authorize_test=False):
+    if report not in REPORTS:
+        raise ValueError("unknown report")
+    spec = Schedule(operations=REPORTS[report])
     return run_schedule(root, spec, ids, execute, authorize_test)
 
 

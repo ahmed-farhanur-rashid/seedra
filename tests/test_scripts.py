@@ -39,6 +39,7 @@ def test_installed_package_and_records():
     "name",
     [
         "audit_dataset",
+        "fetch_encoder",
         "preprocess",
         "verify_dataset",
         "train",
@@ -68,8 +69,8 @@ def test_schedule_requires_approval_and_preserves_default_reporting(run_script):
             "evaluate",
             "--root",
             ROOT,
-            "--spec",
-            f"configs/experiments/{name}.yaml",
+            "--report",
+            name,
             "--run-id",
             "preview",
         )
@@ -91,8 +92,6 @@ def test_profile_preview_and_recovery_guards(run_script, tmp_path):
         "profile",
         "--root",
         ROOT,
-        "--model-preset",
-        "configs/models/seedra.yaml",
         "--training",
         "--dry-run",
     )
@@ -129,3 +128,14 @@ def test_source_snapshot_includes_identity_record(tmp_path):
             == manifest.SCHEME_RECORD.read_bytes()
         )
         assert json.loads(snapshot.read("segmentation/sam_large.json")) == pins()
+
+
+def test_pins_and_scheduled_override_denial(run_script):
+    from seedra.models.pins import PINS
+
+    result = json.loads(run_script("fetch_encoder", "--root", ROOT, "--dry-run").stdout)
+    assert result["model"] == "convnext_dino" and result["sha256"] == PINS["convnext_dino"].sha256
+    run_script(
+        "fetch_encoder", "--model", "resnet18", "--revision", "wrong", "--dry-run", expected=2
+    )
+    run_script("run_experiments", "--set", "training.lr=0.001", "--dry-run", expected=2)

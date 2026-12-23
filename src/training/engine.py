@@ -119,7 +119,7 @@ def optimizer_for(model, cfg):
     for name, param in model.named_parameters():
         if param.requires_grad:
             lr = (
-                (cfg.training.backbone_lr or (5e-5 if cfg.model.pretrained else cfg.training.lr))
+                (cfg.training.backbone_lr or cfg.training.lr)
                 if name.startswith("encoder.")
                 else cfg.training.lr
             )
@@ -159,6 +159,7 @@ def train(
         raise ValueError("stop-after outside configured epochs")
     if dry:
         return {
+            "configuration": cfg.model_dump(),
             "fingerprint": runs.fingerprint(ident),
             "native_cache": ident["native_cache"],
             "partitions": ["train", "val"],

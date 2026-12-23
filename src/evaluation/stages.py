@@ -32,8 +32,8 @@ def aggregate(rows):
     return results
 
 
-def collect(root, spec, stages, labels, execute=False):
-    planned = matrix(root, spec, labels=labels)["runs"]
+def collect(root, menu, stages, labels, execute=False):
+    planned = matrix(root, menu, labels=labels)["runs"]
     jobs = [r for r in planned if not stages or r["stage"] in stages]
     if (
         not jobs

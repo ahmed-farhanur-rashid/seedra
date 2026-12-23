@@ -21,7 +21,7 @@ def configured(description):
 
 
 def configuration(args):
-    return load(args.root, args.model_preset, args.config, args.set)
+    return load(args.root, overrides=args.set)
 
 
 def preview(parser):

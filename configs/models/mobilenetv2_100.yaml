@@ -1,8 +1,0 @@
-data:
-  size: 384
-model:
-  mode: multi_task
-  name: mobilenetv2_100
-  pretrained: true
-  weights_revision: 5afa12513b048c79b9147a5d210e9bdc50035481
-  weights_sha256: 55ea4fb3a96010b933710ebf44fc965b070d5cd054d3f35e44f2d1320b4a714e

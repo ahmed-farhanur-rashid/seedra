@@ -13,11 +13,20 @@ from seedra.training.matrix import matrix
 
 
 def setup_run(root):
-    (root / "configs/default.yaml").write_text("""
-data: {size: 64, flip_h: 0.0, flip_v: 0.0, rotation: 0.0}
-model: {name: mobilenetv2_100}
-training: {epochs: 3, batch: 8, workers: 2, class_weights: true, schedule: cosine}
-""")
+    from conftest import write_study
+
+    write_study(
+        root,
+        data={"size": 64, "flip_h": 0.0, "flip_v": 0.0, "rotation": 0.0},
+        model={"name": "mobilenetv2_100"},
+        training={
+            "epochs": 3,
+            "batch": 8,
+            "workers": 2,
+            "class_weights": True,
+            "schedule": "cosine",
+        },
+    )
     cfg = load(root)
     audit(root, cfg)
     make_split(root, cfg)
@@ -80,13 +89,15 @@ def test_matrix_script(project, run_script):
     root, _ = project
     setup_run(root)
     run_script("train", "--root", root, "--dry-run")
-    spec = root / "matrix.yaml"
-    spec.write_text("entries: [{}]\nseeds: [1, 2]\nmax_runs: 2\nmax_seconds: 60")
-    assert len(matrix(root, "matrix.yaml")["runs"]) == 2
+    from conftest import fixture_plan
+
+    cfg = load(root)
+    fixture_plan(root, cfg, [43])
+    assert len(matrix(root)["runs"]) == 2
     assert not (root / "outputs").exists()
-    spec.write_text(spec.read_text().replace("1, 2", "1, 1"))
+    fixture_plan(root, cfg, [cfg.training.seed])
     with pytest.raises(ValueError, match="duplicate"):
-        matrix(root, "matrix.yaml")
+        matrix(root)
 
 
 def test_tiny_batch_overfit():

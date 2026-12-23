@@ -50,7 +50,9 @@ def test_classical_train_only(project, kind):
 
 def test_scripts_to_report(project, run_script):
     root, _ = project
-    (root / "configs/default.yaml").write_text("data: {size: 64}\nmodel: {name: resnet18}\n")
+    from conftest import write_study
+
+    write_study(root, data={"size": 64})
     common = ["--root", str(root)]
 
     def script(name, *args):
@@ -93,7 +95,7 @@ def test_scripts_to_report(project, run_script):
     pred = script("evaluate", "--image", fixture_image("val"), "--run-id", rid)
     assert len(pred["probability"]) == 8
     assert script("analyze_results", "errors", "--run-id", rid, "--limit", "2", "--cam")
-    (root / "configs/default.yaml").write_text("data: {size: 64, view: grayscale}")
+    write_study(root, data={"size": 64, "view": "grayscale"})
     r2 = script("train")["id"]
     diff = script("evaluate", "--run-id", r2)["evaluation"]
     with pytest.raises(ValueError, match="incomparable"):

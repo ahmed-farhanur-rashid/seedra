@@ -18,10 +18,10 @@ class Search(Options):
     trials: PositiveInt
     epochs: PositiveInt
     gpu_hours: PositiveFloat
-    seed: int = 42
-    startup: int = Field(3, ge=0)
-    warmup: int = Field(2, ge=0)
-    ranges: dict[str, tuple[float, float]]
+    seed: int = Field(ge=0, lt=2**32)
+    startup: int = Field(ge=0)
+    warmup: int = Field(ge=0)
+    ranges: dict[str, list[float]]
 
     @model_validator(mode="after")
     def bounds(self):
@@ -38,10 +38,7 @@ class Search(Options):
         return self
 
 
-def study(root, cfg, spec_path, dry, allow_weights=False):
-    spec = Search.model_validate(
-        yaml.safe_load(confined(root, spec_path).read_text()), strict=False
-    )
+def study(root, cfg, spec: Search, dry, allow_weights=False):
     if cfg.training.device != "cuda":
         raise ValueError("GPU-hour study requires an explicit CUDA configuration")
     original = train(root, cfg, dry=True)

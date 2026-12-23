@@ -1,0 +1,65 @@
+# Shared recipe. Encoder pins are resolved from the model name.
+data:
+  raw: data/raw
+  catalog: data/dataset.csv
+  version: primary_v1
+  split_version: classification_v2
+  cache_version: native_union_v1
+  view: segmented
+  size: 384
+  flip_h: 0.5
+  flip_v: 0.5
+  rotation: 15.0
+  translation: 0.0
+  scale: 0.0
+  background_descriptors: false
+
+model:
+  name: convnext_dino
+  pretrained: true
+  variant: A6
+  mode: multi_task
+  attributes:
+  - license_status
+  - crop_type
+  - quality
+  task_weights: null
+  aux_scale: 1.0
+  width: 192
+  tau: 4.0
+  dropout: 0.1
+  baseline_dropout: 0.0
+  remove: []
+  reference: local
+  tail: lse
+  regions: bands
+  photometry: both
+
+split:
+  kind: frozen
+  seed: 20261215
+  val: 0.1
+  test: 0.15
+  holdout_wave: null
+
+training:
+  seed: 42
+  device: cuda
+  precision: bf16
+  deterministic: true
+  workers: 0
+  batch: 4
+  accumulation: 8
+  epochs: 20
+  patience: 6
+  lr: 0.0005
+  backbone_lr: 5.0e-05
+  weight_decay: 0.03
+  clip: 1.0
+  schedule: cosine
+  warmup: 0.075
+  train_fraction: 1.0
+  class_weights: false
+  balanced_sampler: false
+  label_smoothing: 0.0
+  calibration_fraction: 0.0

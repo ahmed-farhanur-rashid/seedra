@@ -6,7 +6,6 @@ from threading import Lock
 
 import numpy as np
 import pytest
-import yaml
 from PIL import Image
 
 from seedra.config import load
@@ -36,7 +35,7 @@ def test_authorization_scope_and_live_sources(tmp_path):
     assert policy["native"] == file_hash(Path(native.__file__))
     assert policy["writer"] == file_hash(Path(offline.__file__))
     assert policy["crop_margin"] == 0.10
-    cfg = load(ROOT, experiment="configs/experiments/native.yaml")
+    cfg = load(ROOT)
     with pytest.raises(ValueError, match="specific"):
         production.protocol(ROOT, cfg, "wrong", bound["dataset"]["split"], "demo")
     with pytest.raises(ValueError, match="receipts"):
@@ -56,17 +55,9 @@ def test_authorization_scope_and_live_sources(tmp_path):
 
 def test_all_native_configurations():
     for spec, count in (("staged", 38), ("available", 23)):
-        plan = yaml.safe_load((ROOT / f"configs/experiments/{spec}.yaml").read_text())
-        resolved = [
-            load(
-                ROOT,
-                entry["model_preset"],
-                entry["config"],
-                [*entry["overrides"], f"training.seed={seed}"],
-            )
-            for entry in plan["entries"]
-            for seed in entry.get("seeds", plan["seeds"])
-        ]
+        from seedra.training.matrix import experiments
+
+        resolved = [cfg for _, _, cfg in experiments(ROOT).rows(load(ROOT), spec)]
         assert len(resolved) == count
         assert all(
             cfg.data.cache_version == production.CACHE and cfg.data.view in native.VIEWS

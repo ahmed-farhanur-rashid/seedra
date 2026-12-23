@@ -9,6 +9,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
+from seedra.config import Config
 from seedra.schema import vocabulary
 
 
@@ -19,9 +20,9 @@ def main():
     root = args.directory.resolve()
     root.mkdir(parents=True, exist_ok=False)
     (root / "configs").mkdir()
-    (root / "configs/default.yaml").write_text(
-        "data: {size: 64}\nmodel: {name: mobilenetv2_100}\ntraining: {epochs: 1, batch: 8}\n"
-    )
+    fixture = Config.model_validate({"data": {"size": 64}, "model": {"name": "mobilenetv2_100"}})
+    study = fixture.model_dump(exclude={"model": {"weights_sha256", "weights_revision"}})
+    (root / "configs/study.yaml").write_text(json.dumps(study))
     rows = []
     for label_id, (lic, crop, quality) in enumerate(vocabulary()["joint"]):
         for index in range(5):

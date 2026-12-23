@@ -40,7 +40,7 @@ The optional combination of a global reference and signed mean cancels algebraic
 
 ## Scheduled fits
 
-The [executable schedule](../configs/experiments/staged.yaml) and [shared settings](../configs/experiments/native.yaml) define the following rows. The study uses three equal-weight binary losses. Checkpoint selection maximizes eight-class validation macro-F1, then exact accuracy, then favors the earlier epoch. Compare the same views, seeds and settings across models. A single-seed ranking is a screen. Record the selection rationale before committing to repeats.
+The [executable schedule](../configs/experiments.yaml) and [shared settings](../configs/study.yaml) define the following rows. The study uses three equal-weight binary losses. Checkpoint selection maximizes eight-class validation macro-F1, then exact accuracy, then favors the earlier epoch. Compare the same views, seeds and settings across models. A single-seed ranking is a screen. Record the selection rationale before committing to repeats.
 
 | Stage | Core full runs | Conditional full runs | Other workload |
 |---|---:|---:|---|
@@ -52,7 +52,7 @@ The [executable schedule](../configs/experiments/staged.yaml) and [shared settin
 | 6. Final evaluation | 0 | 0 | Separately authorized inference only |
 | **Total** | **30** | **8** | **38 maximum full fits in this matrix** |
 
-The [selectable menu](../configs/experiments/available.yaml) exposes all 16 backbone presets and seven DINOv3 A0–A6 rows. Eleven of 23 identities overlap the staged matrix. The remaining 12 alternatives are outside the budget. There are 50 distinct identities across both files. Do not execute both suites wholesale. The 604,800-second limit applies per matrix invocation.
+The [selectable menu](../configs/experiments.yaml) exposes all 16 encoders and seven DINOv3 A0–A6 rows. Eleven of 23 identities overlap the staged matrix. The remaining 12 alternatives are outside the budget. There are 50 distinct identities across both menus. Do not execute both suites wholesale. The 604,800-second limit applies per matrix invocation.
 
 Optional aggregation, photometry and A0 output-formulation controls have no separate rows in the original 38. They remain available by explicit substitution. Optional temperature reports and comparisons add zero training runs. Any full refit after search needs an explicit row allocation. Seed confirmation must repeat the selected configuration unchanged.
 
@@ -97,25 +97,32 @@ Optional aggregation, photometry and A0 output-formulation controls have no sepa
 | 37 | confirmation | convnext_v2 | A0 | segmented | 384 | 43 | — |
 | 38 | confirmation | convnext_v2 | A0 | segmented | 384 | 44 | — |
 
+## Trial notes
+
+After a meaningful attempt, add one row here. Keep the original settings in the run metadata. Edit the same study or comparison file for the next preview. The [early experiments](../results/early-experiments/) predate these fits.
+
+| Run ID | Change and reason | Validation outcome or failure | Decision |
+|---|---|---|---|
+
 ## Encoder references
 
-Four encoders have scheduled fits. The remaining presets support separately scoped studies. The table records the checkpoint revisions and license tags in the project inventory. Verify upstream terms before use. The supported sizes reflect the registry, while the matrix determines which sizes are tested.
+Four encoders have scheduled fits. The remaining encoders support separately scoped studies. The [registry](../src/models/registry.py) defines supported sizes and normalization. [Weight pins](../src/models/pins.py) bind each encoder to one revision and SHA-256. The table links to the checkpoint revisions and records the license tags in the project inventory. Verify upstream terms before use. The supported sizes reflect the registry, while the matrix determines which sizes are tested.
 
-| Preset | Pinned checkpoint and upstream model card | Weight license | Supported square sizes | RGB normalization |
+| Encoder | Pinned checkpoint and upstream model card | Weight license | Supported square sizes | RGB normalization |
 |---|---|---|---|---|
-| [`resnet50`](../configs/models/resnet50.yaml) | [`resnet50.a1_in1k`](https://huggingface.co/timm/resnet50.a1_in1k/tree/767268603ca0cb0bfe326fa87277f19c419566ef) | apache-2.0 | 64, 224, 384, 512 | ImageNet |
-| [`dinov3_vit_base`](../configs/models/dinov3_vit_base.yaml) | [`vit_base_patch16_dinov3.lvd1689m`](https://huggingface.co/timm/vit_base_patch16_dinov3.lvd1689m/tree/c6a5fb7d12bbd3cf3b0079253141c3332aaed7da) | dinov3-license | 224, 256, 384, 512 | ImageNet |
-| [`swinv2_tiny`](../configs/models/swinv2_tiny.yaml) | [`swinv2_tiny_window8_256.ms_in1k`](https://huggingface.co/timm/swinv2_tiny_window8_256.ms_in1k/tree/9fc48f948b7a735e67e0a06a9fd5a57d9f5b26e2) | mit | 256, 512 | ImageNet |
-| [`convnext_dino`](../configs/models/convnext_dino.yaml) | [`convnext_base.dinov3_lvd1689m`](https://huggingface.co/timm/convnext_base.dinov3_lvd1689m/tree/8e953102486d832f58e073cb4080f04001bb71ca) | dinov3-license | 224, 384, 512 | ImageNet |
-| [`convnext_v2`](../configs/models/convnext_v2.yaml) | [`convnextv2_base.fcmae_ft_in22k_in1k_384`](https://huggingface.co/timm/convnextv2_base.fcmae_ft_in22k_in1k_384/tree/bea9dc139d5981aff6ce4d6d9690086e45ad8b56) | cc-by-nc-4.0 | 224, 384, 512 | ImageNet |
-| [`swinv2_base`](../configs/models/swinv2_base.yaml) | [`swinv2_base_window12to24_192to384.ms_in22k_ft_in1k`](https://huggingface.co/timm/swinv2_base_window12to24_192to384.ms_in22k_ft_in1k/tree/d03ed83269d552cabb3205adcfb1234907c77fa9) | mit | 384 | ImageNet |
-| [`maxvit_base`](../configs/models/maxvit_base.yaml) | [`maxvit_base_tf_384.in21k_ft_in1k`](https://huggingface.co/timm/maxvit_base_tf_384.in21k_ft_in1k/tree/bcf319b3225471c388bc680440f9fd45db74586d) | apache-2.0 | 384, 512 | half-range |
-| [`resnet18`](../configs/models/resnet18.yaml) | [`resnet18.a1_in1k`](https://huggingface.co/timm/resnet18.a1_in1k/tree/491b427b45c94c7fb0e78b5474cc919aff584bbf) | apache-2.0 | 64, 224, 384, 512 | ImageNet |
-| [`mobilenetv2_100`](../configs/models/mobilenetv2_100.yaml) | [`mobilenetv2_100.ra_in1k`](https://huggingface.co/timm/mobilenetv2_100.ra_in1k/tree/5afa12513b048c79b9147a5d210e9bdc50035481) | apache-2.0 | 64, 224, 384, 512 | ImageNet |
-| [`mobilenetv3_large_100`](../configs/models/mobilenetv3_large_100.yaml) | [`mobilenetv3_large_100.ra_in1k`](https://huggingface.co/timm/mobilenetv3_large_100.ra_in1k/tree/96f46a1c52932f27492dff66c72378eb99b443a7) | apache-2.0 | 64, 224, 384, 512 | ImageNet |
-| [`tf_efficientnetv2_s`](../configs/models/tf_efficientnetv2_s.yaml) | [`tf_efficientnetv2_s.in21k_ft_in1k`](https://huggingface.co/timm/tf_efficientnetv2_s.in21k_ft_in1k/tree/ea9abc143ea2b9d8e1ec1de277bce02149b9cf0e) | apache-2.0 | 224, 300, 384, 512 | half-range |
-| [`convnext_tiny`](../configs/models/convnext_tiny.yaml) | [`convnext_tiny.in12k_ft_in1k`](https://huggingface.co/timm/convnext_tiny.in12k_ft_in1k/tree/aa096f03029c7f0ec052013f64c819b34f8ad790) | apache-2.0 | 64, 224, 384, 512 | ImageNet |
-| [`deit_small_patch16_224`](../configs/models/deit_small_patch16_224.yaml) | [`deit_small_patch16_224.fb_in1k`](https://huggingface.co/timm/deit_small_patch16_224.fb_in1k/tree/91327a9c99f98fe6b524cd4d397b7226b80e1365) | apache-2.0 | 224, 384, 512 | ImageNet |
-| [`swin_tiny_patch4_window7_224`](../configs/models/swin_tiny_patch4_window7_224.yaml) | [`swin_tiny_patch4_window7_224.ms_in1k`](https://huggingface.co/timm/swin_tiny_patch4_window7_224.ms_in1k/tree/4cc3a7275b50b53a7bec45f32c236ebe64227cff) | mit | 224, 384, 512 | ImageNet |
-| [`mobilevit_s`](../configs/models/mobilevit_s.yaml) | [`mobilevit_s.cvnets_in1k`](https://huggingface.co/timm/mobilevit_s.cvnets_in1k/tree/b531fe564ef88515b1aa1743ad4c40452b9f80ee) | cvnets-license | 224, 256, 384, 512 | unit RGB |
-| [`maxvit_tiny_tf_224`](../configs/models/maxvit_tiny_tf_224.yaml) | [`maxvit_tiny_tf_224.in1k`](https://huggingface.co/timm/maxvit_tiny_tf_224.in1k/tree/041f2cce4d74c7539d63aa9fb85786e78072d487) | apache-2.0 | 224, 384, 512 | ImageNet |
+| `resnet50` | [`resnet50.a1_in1k`](https://huggingface.co/timm/resnet50.a1_in1k/tree/767268603ca0cb0bfe326fa87277f19c419566ef) | apache-2.0 | 64, 224, 384, 512 | ImageNet |
+| `dinov3_vit_base` | [`vit_base_patch16_dinov3.lvd1689m`](https://huggingface.co/timm/vit_base_patch16_dinov3.lvd1689m/tree/c6a5fb7d12bbd3cf3b0079253141c3332aaed7da) | dinov3-license | 224, 256, 384, 512 | ImageNet |
+| `swinv2_tiny` | [`swinv2_tiny_window8_256.ms_in1k`](https://huggingface.co/timm/swinv2_tiny_window8_256.ms_in1k/tree/9fc48f948b7a735e67e0a06a9fd5a57d9f5b26e2) | mit | 256, 512 | ImageNet |
+| `convnext_dino` | [`convnext_base.dinov3_lvd1689m`](https://huggingface.co/timm/convnext_base.dinov3_lvd1689m/tree/8e953102486d832f58e073cb4080f04001bb71ca) | dinov3-license | 224, 384, 512 | ImageNet |
+| `convnext_v2` | [`convnextv2_base.fcmae_ft_in22k_in1k_384`](https://huggingface.co/timm/convnextv2_base.fcmae_ft_in22k_in1k_384/tree/bea9dc139d5981aff6ce4d6d9690086e45ad8b56) | cc-by-nc-4.0 | 224, 384, 512 | ImageNet |
+| `swinv2_base` | [`swinv2_base_window12to24_192to384.ms_in22k_ft_in1k`](https://huggingface.co/timm/swinv2_base_window12to24_192to384.ms_in22k_ft_in1k/tree/d03ed83269d552cabb3205adcfb1234907c77fa9) | mit | 384 | ImageNet |
+| `maxvit_base` | [`maxvit_base_tf_384.in21k_ft_in1k`](https://huggingface.co/timm/maxvit_base_tf_384.in21k_ft_in1k/tree/bcf319b3225471c388bc680440f9fd45db74586d) | apache-2.0 | 384, 512 | half-range |
+| `resnet18` | [`resnet18.a1_in1k`](https://huggingface.co/timm/resnet18.a1_in1k/tree/491b427b45c94c7fb0e78b5474cc919aff584bbf) | apache-2.0 | 64, 224, 384, 512 | ImageNet |
+| `mobilenetv2_100` | [`mobilenetv2_100.ra_in1k`](https://huggingface.co/timm/mobilenetv2_100.ra_in1k/tree/5afa12513b048c79b9147a5d210e9bdc50035481) | apache-2.0 | 64, 224, 384, 512 | ImageNet |
+| `mobilenetv3_large_100` | [`mobilenetv3_large_100.ra_in1k`](https://huggingface.co/timm/mobilenetv3_large_100.ra_in1k/tree/96f46a1c52932f27492dff66c72378eb99b443a7) | apache-2.0 | 64, 224, 384, 512 | ImageNet |
+| `tf_efficientnetv2_s` | [`tf_efficientnetv2_s.in21k_ft_in1k`](https://huggingface.co/timm/tf_efficientnetv2_s.in21k_ft_in1k/tree/ea9abc143ea2b9d8e1ec1de277bce02149b9cf0e) | apache-2.0 | 224, 300, 384, 512 | half-range |
+| `convnext_tiny` | [`convnext_tiny.in12k_ft_in1k`](https://huggingface.co/timm/convnext_tiny.in12k_ft_in1k/tree/aa096f03029c7f0ec052013f64c819b34f8ad790) | apache-2.0 | 64, 224, 384, 512 | ImageNet |
+| `deit_small_patch16_224` | [`deit_small_patch16_224.fb_in1k`](https://huggingface.co/timm/deit_small_patch16_224.fb_in1k/tree/91327a9c99f98fe6b524cd4d397b7226b80e1365) | apache-2.0 | 224, 384, 512 | ImageNet |
+| `swin_tiny_patch4_window7_224` | [`swin_tiny_patch4_window7_224.ms_in1k`](https://huggingface.co/timm/swin_tiny_patch4_window7_224.ms_in1k/tree/4cc3a7275b50b53a7bec45f32c236ebe64227cff) | mit | 224, 384, 512 | ImageNet |
+| `mobilevit_s` | [`mobilevit_s.cvnets_in1k`](https://huggingface.co/timm/mobilevit_s.cvnets_in1k/tree/b531fe564ef88515b1aa1743ad4c40452b9f80ee) | cvnets-license | 224, 256, 384, 512 | unit RGB |
+| `maxvit_tiny_tf_224` | [`maxvit_tiny_tf_224.in1k`](https://huggingface.co/timm/maxvit_tiny_tf_224.in1k/tree/041f2cce4d74c7539d63aa9fb85786e78072d487) | apache-2.0 | 224, 384, 512 | ImageNet |

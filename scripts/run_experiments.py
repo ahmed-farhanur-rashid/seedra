@@ -14,13 +14,12 @@ def experiments(args):
         return status(args.root)
     return matrix(
         args.root,
-        args.spec,
+        args.menu,
         args.execute_approved_spec,
         args.allow_weights,
         args.stage,
         args.label,
         args.exclude_completed,
-        args.set,
     )
 
 
@@ -28,9 +27,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     project(parser)
     parser.add_argument("--status", action="store_true", help="List local runs and recovery state")
-    parser.add_argument("--spec", default="configs/experiments/staged.yaml")
+    parser.add_argument("--menu", choices=("staged", "available"), default="staged")
     parser.add_argument("--allow-weights", action="store_true")
-    parser.add_argument("--set", action="append", default=[], metavar="PATH=VALUE")
     parser.add_argument("--label", action="append", default=[])
     parser.add_argument("--exclude-completed", action="store_true")
     parser.add_argument("--stage", help="Only run the named suite stage")

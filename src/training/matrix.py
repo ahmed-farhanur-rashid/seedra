@@ -5,30 +5,97 @@ import sys
 import time
 from collections import defaultdict
 
-import yaml
 from filelock import FileLock
 from pydantic import Field, PositiveInt
 
-from ..config import Options, load
+from ..config import Options, Token, load, read_yaml, resolve
 from ..schema import confined, fingerprint
 from . import runs
 from .engine import train
+from .search import Search
 
 
-class Entry(Options):
-    label: str = ""
-    stage: str = "main"
-    seeds: list[int] | None = Field(None, min_length=1)
-    model_preset: str | None = None
-    config: str | None = None
-    overrides: list[str] = Field(default_factory=list)
+class Comparison(Options):
+    encoder: Token
+    variant: Token
+    view: Token
+    size: PositiveInt
+    background_descriptors: bool = False
+    remove: list[str] = Field(default_factory=list)
+
+    def apply(self, base, seed):
+        values = base.model_dump()
+        values["data"].update(view=self.view, size=self.size)
+        values["model"].update(name=self.encoder, variant=self.variant)
+        if "background_descriptors" in self.model_fields_set:
+            values["data"]["background_descriptors"] = self.background_descriptors
+        if "remove" in self.model_fields_set:
+            values["model"]["remove"] = self.remove
+        values["training"]["seed"] = seed
+        return resolve(values)
 
 
-class Matrix(Options):
-    entries: list[Entry] = Field(min_length=1)
+class Confirmation(Options):
+    labels: list[Token]
     seeds: list[int] = Field(min_length=1)
+
+
+class Experiments(Options):
     max_runs: PositiveInt
+    available_max_runs: PositiveInt
     max_seconds: PositiveInt
+    staged: dict[Token, dict[Token, Comparison]]
+    confirmation: Confirmation
+    available: dict[Token, dict[Token, Comparison | Token]]
+    search: Search
+
+    def rows(self, base, menu):
+        seed = base.training.seed
+        core = {}
+        rows = []
+        for stage, group in self.staged.items():
+            if stage == "confirmation" or not group:
+                raise ValueError("invalid staged group")
+            for label, comparison in group.items():
+                if label in core:
+                    raise ValueError(f"duplicate comparison label {label}")
+                core[label] = comparison
+                rows.append((label, stage, comparison, seed))
+
+        def reference(label):
+            if label not in core:
+                raise ValueError(f"unknown comparison {label}")
+            return core[label]
+
+        for label in self.confirmation.labels:
+            for repeat in self.confirmation.seeds:
+                rows.append((label, "confirmation", reference(label), repeat))
+        choices = []
+        for stage, group in self.available.items():
+            for label, entry in group.items():
+                comparison = reference(entry) if isinstance(entry, str) else entry
+                choices.append((label, stage, comparison, seed))
+        if len(rows) > self.max_runs or len(choices) > self.available_max_runs:
+            raise ValueError("matrix exceeds run cap")
+        if len({label for label, *_ in choices}) != len(choices):
+            raise ValueError("duplicate menu label")
+        if menu not in {"staged", "available"}:
+            raise ValueError("unknown experiment menu")
+        resolved = []
+        seen = set()
+        selected = rows if menu == "staged" else choices
+        for label, stage, comparison, run_seed in selected:
+            cfg = comparison.apply(base, run_seed)
+            key = fingerprint(cfg.model_dump())
+            if key in seen:
+                raise ValueError("duplicate matrix identity")
+            seen.add(key)
+            resolved.append((label, stage, cfg))
+        return resolved
+
+
+def experiments(root):
+    return Experiments.model_validate(read_yaml(root, "configs/experiments.yaml"))
 
 
 def status(root):
@@ -63,54 +130,41 @@ def status(root):
 
 def matrix(
     root,
-    path,
+    menu="staged",
     execute=False,
     allow_weights=False,
     stage=None,
     labels=(),
     exclude_completed=False,
-    overrides=(),
 ):
-    spec = Matrix.model_validate(yaml.safe_load(confined(root, path).read_text()), strict=True)
-    if any(key.partition("=")[0] == "training.seed" for key in overrides):
-        raise ValueError("set suite seeds in the specification's seeds list")
-    if sum(len(e.seeds or spec.seeds) for e in spec.entries) > spec.max_runs:
-        raise ValueError("matrix exceeds run cap")
+    spec = experiments(root)
     jobs = []
-    seen = set()
-    for entry in spec.entries:
-        if (stage and entry.stage != stage) or (labels and entry.label not in labels):
+    for label, group, cfg in spec.rows(load(root), menu):
+        if (stage and group != stage) or (labels and label not in labels):
             continue
-        for seed in entry.seeds or spec.seeds:
-            cfg = load(
-                root,
-                entry.model_preset,
-                entry.config,
-                [*entry.overrides, *overrides, f"training.seed={seed}"],
+        if execute and group == "confirmation" and stage != "confirmation":
+            raise ValueError("conditional repeats require explicit --stage confirmation")
+        preview = train(root, cfg, dry=True)
+        jobs.append(
+            (
+                cfg,
+                dict(
+                    preview,
+                    label=label,
+                    stage=group,
+                    seed=cfg.training.seed,
+                    model=cfg.model.name,
+                    variant=cfg.model.variant,
+                    view=cfg.data.view,
+                    batch=cfg.training.batch,
+                    resolution=cfg.data.size,
+                    conditional=group == "confirmation",
+                    configuration=cfg.model_dump(),
+                ),
             )
-            preview = train(root, cfg, dry=True)
-            if preview["fingerprint"] in seen:
-                raise ValueError("duplicate matrix identity")
-            seen.add(preview["fingerprint"])
-            jobs.append(
-                (
-                    cfg,
-                    dict(
-                        preview,
-                        label=entry.label,
-                        stage=entry.stage,
-                        seed=seed,
-                        model=cfg.model.name,
-                        variant=cfg.model.variant,
-                        view=cfg.data.view,
-                        batch=cfg.training.batch,
-                        resolution=cfg.data.size,
-                        configuration=cfg.model_dump(),
-                    ),
-                )
-            )
-    if not jobs:
-        raise ValueError("no matching suite entries")
+        )
+    if not jobs or set(labels) - {p["label"] for _, p in jobs}:
+        raise ValueError("no matching suite entries for requested stage or labels")
     if not execute:
         completed = (
             {r["fingerprint"] for r in status(root) if r["status"] == "completed"}
@@ -128,7 +182,9 @@ def matrix(
     lockdir = confined(root, "outputs/suites")
     lockdir.mkdir(parents=True, exist_ok=True)
     results = []
-    with FileLock(str(lockdir / (fingerprint(spec.model_dump()) + ".lock")), timeout=0):
+    with FileLock(
+        str(lockdir / (fingerprint(spec.model_dump(exclude_unset=True)) + ".lock")), timeout=0
+    ):
         existing = defaultdict(list)
         for r in status(root):
             existing[r["fingerprint"]].append(r)

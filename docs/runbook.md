@@ -6,6 +6,21 @@ Use the Python scripts from the root of a prepared checkout. The Python distribu
 
 The full workflow requires the private catalog, frozen partitions, original study receipts, archived checksums and pinned weights. Keep private records in place. The historical split reconstruction reads `no-upload/agent-reviews/results/`. Preserve the original `development_frozen_v1` bundle alongside `classification_v2`. The [research authorization](../configs/production/research_v2.json) retains the two failed checks and permits the specified classification study.
 
+## Edit and preview
+
+Edit [study.yaml](../configs/study.yaml) once for shared settings. For example, `training.lr` sets the head learning rate and `training.backbone_lr` sets the encoder rate. [experiments.yaml](../configs/experiments.yaml) lists the comparisons in execution order. Each row specifies the encoder, readout, view and size. The background switch and stream removals appear only where they vary. Confirmation labels reuse the same rows with additional seeds. Execution of conditional rows requires an explicit `--stage confirmation`. The optional menu reuses a scheduled row wherever the settings match.
+
+```bash
+python scripts/train.py --dry-run
+python scripts/run_experiments.py --stage representation --dry-run
+```
+
+Check `configuration` in the single preview and each suite row. Both previews read partition metadata. A pending cache makes the training fingerprint provisional until step 7. For one-off checks, direct scripts accept explicit `--set section.field=value` arguments. The suite accepts only its declared comparisons. Record a meaningful outcome once in [trial notes](experiments.md#trial-notes).
+
+Inspect an earlier run after editing the recipe with `python scripts/train.py --show-config --run-id "$rid"`. Evaluation and resumption read that run’s verified metadata. Stage reports match the current plan by full identity. A changed recipe or source can exclude old runs from aggregation. Resume an interrupted run by ID in its compatible environment.
+
+Keep `configs/segmentation.yaml`, the four locks and approvals under `configs/production/`, the historical split input `configs/experiments/development.yaml` and the checksum-bound `configs/models/seedra.yaml` unchanged. The latter two are evidence only. A learning-rate change creates a distinct training identity while leaving the offline recipe intact. Changes to protected data, segmentation or crop settings require separate review.
+
 ## Script interface
 
 | Script under `scripts/` | Responsibility |
@@ -63,7 +78,7 @@ shared=$(realpath -e .venv) &&
     --no-build-isolation --reinstall-package seedra --editable . &&
   hash -r &&
   python -I -c 'from pathlib import Path; import seedra; assert Path(seedra.__file__).resolve() == Path("src/__init__.py").resolve()' &&
-  python scripts/audit_dataset.py freeze --config configs/experiments/native.yaml --dry-run
+  python scripts/audit_dataset.py freeze --dry-run
 ```
 
 Resolve the environment directory before appending `bin/python`. Resolving the Python symlink itself would select the system interpreter. This command installs only the editable `seedra` distribution, without creating a command-line executable. The local package build uses the shared environment's existing setuptools and wheel. Never rewrite historical report paths or change digests to accommodate a move.
@@ -73,19 +88,19 @@ Resolve the environment directory before appending `bin/python`. Resolving the P
 Requires the private manifests, historical studies and local model pins. These are metadata, file digest and synthetic math checks. They neither redraw the split nor score human references.
 
 ```bash
-python scripts/audit_dataset.py freeze --config configs/experiments/native.yaml --dry-run
+python scripts/audit_dataset.py freeze --dry-run
 python -m pytest -q tests/test_final_protocol.py -k 'real_split or seedra_freeze or staged_budget or default_no'
 sha256sum --quiet -c outputs/reports/segmentation_v1/verification-2026-12-14/SHA256SUMS
 sha256sum --quiet -c outputs/reports/proposal_union_v1/independent_box_v1/review-2026-12-14/SHA256SUMS
 ```
 
-Require `published=true` for `data/splits/classification_v2/{split.csv,split.json}`, four passed checks without skips, silent successful archive checks, counts 3,787/505/758, groups 3,698/488/484 and zero crossed groups. The split fingerprint is `23fb2b5abf290909bec218485938e75151d1e3679cdccb092dcc653f52e267e7`. [Aggregate manifest](classification_v2.json). Repeat on interruption. On a restored checkout missing only this new bundle, the deterministic publication command is `python scripts/audit_dataset.py freeze --config configs/experiments/native.yaml`. Never regenerate the original historical split. Proceed to live binding checks.
+Require `published=true` for `data/splits/classification_v2/{split.csv,split.json}`, four passed checks without skips, silent successful archive checks, counts 3,787/505/758, groups 3,698/488/484 and zero crossed groups. The split fingerprint is `23fb2b5abf290909bec218485938e75151d1e3679cdccb092dcc653f52e267e7`. [Aggregate manifest](classification_v2.json). Repeat on interruption. On a restored checkout missing only this new bundle, the deterministic publication command is `python scripts/audit_dataset.py freeze`. Never regenerate the original historical split. Proceed to live binding checks.
 
 ### 3. Preview preprocessing and storage
 
 ```bash
-python scripts/preprocess.py freeze --config configs/experiments/native.yaml --device cuda --authorization research_v2 --dry-run
-python scripts/preprocess.py build --config configs/experiments/native.yaml --device cuda --workers 1 --dry-run
+python scripts/preprocess.py freeze --device cuda --authorization research_v2 --dry-run
+python scripts/preprocess.py build --device cuda --workers 1 --dry-run
 df -h data/preprocessed
 ```
 
@@ -96,7 +111,7 @@ The live binding check reads historical receipts, configuration and weights. Req
 Requires matching step 3 output and the operator's decision to proceed.
 
 ```bash
-python scripts/preprocess.py freeze --config configs/experiments/native.yaml --device cuda --authorization research_v2
+python scripts/preprocess.py freeze --device cuda --authorization research_v2
 ```
 
 Check the same protocol digest and `authorization.json` and `protocol.json` in `data/preprocessed/records/native_union_v1/`. Rerun the same command if interrupted. A conflicting protocol must be investigated. Proceed to the small sample.
@@ -104,7 +119,7 @@ Check the same protocol digest and `authorization.json` and `protocol.json` in `
 ### 5. Estimate encoded size on training images
 
 ```bash
-python scripts/preprocess.py build --config configs/experiments/native.yaml --device cuda --workers 1 --sample-per-class 2
+python scripts/preprocess.py build --device cuda --workers 1 --sample-per-class 2
 df -h data/preprocessed models
 ```
 
@@ -115,7 +130,7 @@ Expect `training_sample=16`, committed reusable PNGs and records, with no comple
 Requires sufficient disk and GPU memory. One worker bounds native-image memory. The supported range is 1–16. Inference is serialized.
 
 ```bash
-python scripts/preprocess.py build --config configs/experiments/native.yaml --device cuda --workers 1
+python scripts/preprocess.py build --device cuda --workers 1
 ```
 
 Monitor independently in a second terminal at the same root. Ctrl+C there ends only the monitor.
@@ -133,7 +148,7 @@ Require 5,050 records, the three `{uncropped,cropped,segmented}/native_union_v1`
 ### 7. Verify the complete dataset
 
 ```bash
-python scripts/verify_dataset.py --config configs/experiments/native.yaml --workers 1
+python scripts/verify_dataset.py --workers 1
 ```
 
 Require matching count, fallbacks and index digest. The verifier checks source hashes, lossless decoded pixels, geometry, aligned masks, regions and descriptors. It publishes `records/native_union_v1/verified.json` against the complete index. Repeat verification if interrupted. **Stop on discrepancies.** The engineering receipt leaves both scientific FAIL decisions unchanged.
@@ -145,7 +160,7 @@ Require matching count, fallbacks and index digest. The verifier checks source h
 Requires the verified cache. The six logistic probes fit on training rows and score the selection validation rows. Save the directory printed by the command. Inspect `development_fallbacks` in its `metrics.json` by partition and class for both failed segmentation and full-frame crop fallback. Keep every sample. The `mask_only` key means mask-validity-only (one binary flag).
 
 ```bash
-python scripts/analyze_results.py controls --config configs/experiments/native.yaml
+python scripts/analyze_results.py controls
 du -sh data/preprocessed/*/native_union_v1
 df -h data/preprocessed outputs models
 ```
@@ -157,17 +172,17 @@ Use the same seeded training order across views and settings. Each invocation ti
 ```bash
 for view in uncropped segmented; do
   for workers in 0 2 4; do
-    python scripts/profile.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml \
+    python scripts/profile.py \
       --set model.variant=A0 --set "data.view=$view" --set "training.workers=$workers" --loader-batches 20 || break 2
   done
 done
 ```
 
-**Stop for the measured decision.** Record the observations and set `training.workers` once under `training` in `configs/experiments/native.yaml` to the selected integer. Keep that file fixed across the matrix, profiles, collector and any resumes. The resolved value enters run and paired-comparison identities. Preprocessing concurrency in steps 3–7 is independent of this choice. Confirm the selected value and retain the configuration digest before continuing.
+**Stop for the measured decision.** Record the observations and set `training.workers` once under `training` in `configs/study.yaml` to the selected integer. Keep that file fixed across the matrix, profiles, collector and any resumes. The resolved value enters run and paired-comparison identities. Preprocessing concurrency in steps 3–7 is independent of this choice. Confirm the selected value and retain the configuration digest before continuing.
 
 ```bash
-python scripts/train.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml --show-config | jq '{workers:.configuration.training.workers,fingerprint}'
-sha256sum configs/experiments/native.yaml
+python scripts/train.py --show-config | jq '{workers:.configuration.training.workers,fingerprint}'
+sha256sum configs/study.yaml
 ```
 
 #### 8c. Deterministic BF16 and GPU memory
@@ -178,27 +193,27 @@ Use the target GPU. These profiles use random parameters, one warmup and two mea
 export CUBLAS_WORKSPACE_CONFIG=:4096:8
 for variant in A0 A6; do
   for size in 384 512; do
-    python scripts/profile.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml --training --set "model.variant=$variant" --set "data.size=$size" || break 2
+    python scripts/profile.py --training --set "model.variant=$variant" --set "data.size=$size" || break 2
   done
 done
 ```
 
 ```bash
 for model in convnext_v2 swinv2_base maxvit_base; do
-  python scripts/profile.py --model-preset "configs/models/$model.yaml" --config configs/experiments/native.yaml --training || break
+  python scripts/profile.py --set "model.name=$model" --set model.variant=A0 --training || break
 done
-python scripts/profile.py --model-preset configs/models/convnext_v2.yaml --config configs/experiments/native.yaml --set data.size=512 --training
+python scripts/profile.py --set model.name=convnext_v2 --set model.variant=A0 --set data.size=512 --training
 ```
 
 ```bash
 for variant in A1 A2 A3 A4 A5; do
-  python scripts/profile.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml --training --set "model.variant=$variant" || break
+  python scripts/profile.py --training --set "model.variant=$variant" || break
 done
-python scripts/profile.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml --training --set model.variant=A5 --set data.size=512
+python scripts/profile.py --training --set model.variant=A5 --set data.size=512
 for stream in D M P; do
-  python scripts/profile.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml --training --set "model.remove=[$stream]" || break
+  python scripts/profile.py --training --set "model.remove=[$stream]" || break
 done
-python scripts/profile.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml --training --set data.view=cropped --set data.background_descriptors=true
+python scripts/profile.py --training --set data.view=cropped --set data.background_descriptors=true
 ```
 
 #### 8d. Bounded real-cache recovery check
@@ -206,8 +221,8 @@ python scripts/profile.py --model-preset configs/models/seedra.yaml --config con
 Before stage 1, use verified weights, one accumulated training update and one validation batch. The probe saves a temporary pending checkpoint, restores model, optimizer and RNG, and checks exact validation replay. It uses the shared step and checkpoint code without running an epoch, publishing a study run or fitting calibration. It does not simulate an entire scheduler resume. The temporary directory is removed on normal exit. Record the measured checkpoint bytes, require one update, identical replay and finite validation NLL, and review disk usage again before committing to fits.
 
 ```bash
-python scripts/fetch_encoder.py --root . --model convnext_dino
-python scripts/profile.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml --set model.variant=A0 --set data.view=uncropped --scratch-recovery --allow-weights
+python scripts/fetch_encoder.py --model convnext_dino
+python scripts/profile.py --set model.variant=A0 --set data.view=uncropped --scratch-recovery --allow-weights
 df -h data/preprocessed outputs models
 ```
 
@@ -216,7 +231,7 @@ df -h data/preprocessed outputs models
 Requires verified cache, completed step 8a–8d checks for this stage, reviewed profiles, the pinned DINOv3 ConvNeXt-Base weights and the operator's training decision. Preview first.
 
 ```bash
-python scripts/fetch_encoder.py --root . --model convnext_dino
+python scripts/fetch_encoder.py --model convnext_dino
 python scripts/run_experiments.py --stage representation --dry-run | jq '{full_training_runs,runs:[.runs[]|{label,seed,native_cache}]}'
 ```
 
@@ -243,10 +258,10 @@ Proceed to reporting upon completion. All stage previews accept a single `--labe
 
 #### Single configuration outside the matrix runner
 
-The following direct command previews the existing segmented A6 384 seed-42 row from step 12. Use it in place of that row only at the appropriate stage. Remove `--dry-run` and pass `--allow-weights` only after reviewing completion status. Individual training creates a new run. The matrix executor checks for matching completed or interrupted runs automatically. Use `--show-config` to validate only configuration layers.
+The following direct command previews the existing segmented A6 384 seed-42 row from step 12. Use it in place of that row only at the appropriate stage. Remove `--dry-run` and pass `--allow-weights` only after reviewing completion status. Individual training creates a new run. The matrix executor checks for matching completed or interrupted runs automatically. Use `--show-config` to validate the recipe without the dataset.
 
 ```bash
-python scripts/train.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml --dry-run
+python scripts/train.py --dry-run
 ```
 
 ### 10. Stage 1 — aggregate raw validation results
@@ -266,7 +281,7 @@ Requires completed stage 1 review and step 8c profiles for all affected encoders
 
 ```bash
 for model in convnext_v2 swinv2_base maxvit_base; do
-  env HF_HUB_OFFLINE=0 python scripts/fetch_encoder.py --root . --model "$model" || break
+  env HF_HUB_OFFLINE=0 python scripts/fetch_encoder.py --model "$model" || break
 done
 python scripts/run_experiments.py --stage backbones --dry-run | jq '.runs[]|{label,seed,native_cache}'
 ```
@@ -280,7 +295,7 @@ python scripts/run_experiments.py --execute-approved-spec --allow-weights --stag
 Require ten arms, 505 examples each. **Review the matched comparisons.** The selectable menu can be inspected without starting additional rows.
 
 ```bash
-python scripts/run_experiments.py --spec configs/experiments/available.yaml --dry-run | jq '.runs[]|{label,model,variant,resolution}'
+python scripts/run_experiments.py --menu available --dry-run | jq '.runs[]|{label,model,variant,resolution}'
 ```
 
 ### 12. Stage 3 — SEEDRA and ablations
@@ -300,25 +315,25 @@ Check 14 completed rows and per-arm results as in steps 9–10. Resume by repeat
 
 ```bash
 for mode in joint joint_aux; do
-  python scripts/run_experiments.py --stage representation --label convnext_dino-A0-segmented-384 --set "model.mode=$mode" --dry-run
+  python scripts/train.py --set model.variant=A0 --set "model.mode=$mode" --dry-run
 done
-python scripts/run_experiments.py --stage evidence --label convnext_dino-A6-segmented-384 --set model.variant=stage_queries --dry-run
+python scripts/train.py --set model.variant=stage_queries --dry-run
 ```
 
-For any explicitly substituted row, freeze the revised matrix separately and use the same `--spec` for training and stage reports. The built-in collector uses the precise reference identities.
+These one-off previews do not change the schedule. Review and approve any substitution before changing the plan. The stage collector accepts only exact scheduled identities.
 
 ### 13. Stage 4 — optional Optuna
 
 Skip unless a matched search budget has been chosen. Example for A6 segmented 384, after stage 3 review.
 
 ```bash
-python scripts/tune.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml --spec configs/experiments/search.yaml --dry-run
+python scripts/tune.py --dry-run
 ```
 
 Require eight trials, five epochs per trial, four GPU-hours, selection-validation macro-F1 and zero full runs. Use equal budgets and distinct study names for different bases on the same encoder. Only after the decision to spend this budget run the next command.
 
 ```bash
-python scripts/tune.py --model-preset configs/models/seedra.yaml --config configs/experiments/native.yaml --spec configs/experiments/search.yaml --execute-approved-spec --allow-weights
+python scripts/tune.py --execute-approved-spec --allow-weights
 ```
 
 Check `outputs/studies/development_tpe-convnext_dino/{protocol.json,study.sqlite3,best.yaml}` and linked run IDs. Repeat with the same settings to resume the remaining budget. Orphan running trials become failed and consume trial slots. A study without completed trials may have no winner. **Stop to review.** The winner does not automatically replace a staged row or authorize another full fit. A tuned finalist needs a separately allocated matched schedule with seed 42 and its repeats.
@@ -354,7 +369,7 @@ final=final
 For the optional supplement only, fit after selection on the 505 reused validation rows. Check the `in_sample_reused_validation` label. If there are multiple validation evaluations the schedule stops. Use the specific row from the selection report and the explicit calibration commands instead. Never select a fit by directory order.
 
 ```bash
-python scripts/evaluate.py --spec configs/experiments/temperature.yaml --run-id "${rid:?}" --execute-approved-spec
+python scripts/evaluate.py --report temperature --run-id "${rid:?}" --execute-approved-spec
 ```
 
 ```bash
@@ -369,7 +384,7 @@ For either policy, preview and retain the exact intent. Confirm the run, best ch
 
 ```bash
 python scripts/evaluate.py --final-checkpoint --run-id "${rid:?}" "${policy[@]}" --dry-run
-python scripts/evaluate.py --run-id "${rid:?}" --spec "configs/experiments/${final:?}.yaml" --dry-run
+python scripts/evaluate.py --run-id "${rid:?}" --report "${final:?}" --dry-run
 ```
 
 ### 15. Stage 6 — separately authorized confirmatory evaluation
@@ -381,10 +396,10 @@ python scripts/evaluate.py --final-checkpoint --run-id "${rid:?}" "${policy[@]}"
 jq . outputs/confirmatory/allowlist.json
 ```
 
-Only once the family is complete, use each registered ID with its matching spec (`final` or `temperature_final`). The first ledger entry seals the family. The calibrated schedule verifies its exact existing fit. No new fits or policy changes can follow access.
+Only once the family is complete, use each registered ID with its matching report (`final` or `temperature_final`). The first ledger entry seals the family. The calibrated schedule verifies its exact existing fit. No new fits or policy changes can follow access.
 
 ```bash
-python scripts/evaluate.py --spec "configs/experiments/${final:?}.yaml" --run-id "${rid:?}" --execute-approved-spec --authorize-test
+python scripts/evaluate.py --report "${final:?}" --run-id "${rid:?}" --execute-approved-spec --authorize-test
 ```
 
 Verify one ledger entry per checkpoint, 758 predictions per final report, and matching access, staged and published digests. If reporting fails after staging, use the following report-only command. It never starts inference, loads images, profiles the model or fits temperatures. A recovered report explicitly omits the profile. Repeat the matching schedule for an authorized calibrated supplement after raw recovery.

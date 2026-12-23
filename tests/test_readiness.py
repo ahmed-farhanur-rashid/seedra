@@ -75,10 +75,9 @@ def test_sqlite_wrapper_with_mock_trainer(tmp_path, monkeypatch):
     pytest.importorskip("optuna")
     cfg = Config.model_validate({"training": {"device": "cuda"}})
     spec = yaml.safe_load(
-        (Path(__file__).resolve().parents[1] / "configs/experiments/search.yaml").read_text()
+        (Path(__file__).resolve().parents[1] / "configs/experiments.yaml").read_text()
     )
-    spec.update(trials=2, epochs=2)
-    (tmp_path / "search.yaml").write_text(yaml.safe_dump(spec))
+    spec = search.Search.model_validate(dict(spec["search"], trials=2, epochs=2))
     calls = []
 
     def stub(root, cfg, dry=False, **opts):
@@ -93,9 +92,9 @@ def test_sqlite_wrapper_with_mock_trainer(tmp_path, monkeypatch):
         return {"status": "completed", "id": rid}
 
     monkeypatch.setattr(search, "train", stub)
-    assert search.study(tmp_path, cfg, "search.yaml", True)["optimization_trials"] == 2
-    result = search.study(tmp_path, cfg, "search.yaml", False)
-    search.study(tmp_path, cfg, "search.yaml", False)
+    assert search.study(tmp_path, cfg, spec, True)["optimization_trials"] == 2
+    result = search.study(tmp_path, cfg, spec, False)
+    search.study(tmp_path, cfg, spec, False)
     assert len(calls) == 2 and [c.training.seed for c in calls] == [42, 43]
     best = Config.model_validate(
         yaml.safe_load((tmp_path / result["full_training_config"]).read_text())
@@ -118,9 +117,9 @@ def test_end_to_end_cached_calibration(tmp_path):
     manifest.audit(root, cfg)
     make_split(root, cfg)
     rid = train(root, cfg)["id"]
-    spec = root / "post.yaml"
-    spec.write_text("operations: [curves, validation, fit, assessment]")
-    results = schedule(root, "post.yaml", [rid], True)
+    results = (
+        schedule(root, "postprocess", [rid], True) + schedule(root, "temperature", [rid], True)[1:]
+    )
     assert len(results) == 4
     path = results[-1]["result"]["output"]
     for kind in ("raw", "calibrated"):
@@ -131,13 +130,12 @@ def test_end_to_end_cached_calibration(tmp_path):
     assert calibration_job(root, val, val)["status"] == "verified existing"
     from seedra.data.holdout import allow_checkpoint
 
-    spec.write_text("operations: [test, calibrated_test]")
     assert not allow_checkpoint(root, rid, "best")["authorized"]
     allow_checkpoint(root, rid, "best", authorize=True, policy="raw_and_calibrated", validation=val)
     with pytest.raises(ValueError, match="explicit operator"):
-        schedule(root, "post.yaml", [rid], True)
-    final = schedule(root, "post.yaml", [rid], True, authorize_test=True)
-    again = schedule(root, "post.yaml", [rid], True, authorize_test=True)
+        schedule(root, "temperature_final", [rid], True)
+    final = schedule(root, "temperature_final", [rid], True, authorize_test=True)
+    again = schedule(root, "temperature_final", [rid], True, authorize_test=True)
     assert final[0] == again[0] and again[1]["result"]["status"] == "verified existing"
     assert len((root / "outputs/confirmatory/access.jsonl").read_text().splitlines()) == 1
     fitted = root / val / "temperature/fit.json"

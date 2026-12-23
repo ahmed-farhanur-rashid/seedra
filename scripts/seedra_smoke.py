@@ -10,18 +10,15 @@ import torch
 
 from seedra.config import Config
 from seedra.models.classifier import Classifier, objective
-from seedra.models.registry import ENCODERS
+from seedra.models.pins import PINS
 from seedra.training.engine import initialize
 
 
 def smoke(root, weights, deterministic):
     modelcfg = {"name": "convnext_dino", "variant": "A6", "mode": "multi_task"}
     if weights:
-        p = root / "outputs/pretrained" / ENCODERS[modelcfg["name"]].weights / "provenance.json"
-        pin = json.loads(p.read_text())
-        modelcfg.update(
-            pretrained=True, weights_revision=pin["revision"], weights_sha256=pin["sha256"]
-        )
+        pin = PINS[modelcfg["name"]]
+        modelcfg.update(pretrained=True, weights_revision=pin.revision, weights_sha256=pin.sha256)
     cfg = Config.model_validate(
         {
             "model": modelcfg,

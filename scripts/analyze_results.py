@@ -11,7 +11,7 @@ def analyze(args):
     if args.operation == "stage-results":
         from seedra.evaluation.stages import collect
 
-        return collect(root, args.spec, args.stage, args.label, args.execute_approved_spec)
+        return collect(root, args.menu, args.stage, args.label, args.execute_approved_spec)
     if args.operation == "curves":
         from seedra.evaluation.curves import curves
 
@@ -44,7 +44,7 @@ def main(argv=None):
         "stage-results", help="Collect raw validation reports for exact matrix identities"
     )
     project(stages)
-    stages.add_argument("--spec", default="configs/experiments/staged.yaml")
+    stages.add_argument("--menu", choices=("staged", "available"), default="staged")
     stages.add_argument("--stage", action="append", default=[])
     stages.add_argument("--label", action="append", default=[])
     approval(stages)

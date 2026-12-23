@@ -1,8 +1,0 @@
-data:
-  size: 512
-model:
-  mode: multi_task
-  name: swinv2_tiny
-  pretrained: true
-  weights_revision: 9fc48f948b7a735e67e0a06a9fd5a57d9f5b26e2
-  weights_sha256: c47f52b4556ff4436aa9502f5efbc93aac77fdab42d9d70dd845931757ff5d65

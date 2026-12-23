@@ -1,8 +1,0 @@
-data:
-  size: 384
-model:
-  mode: multi_task
-  name: tf_efficientnetv2_s
-  pretrained: true
-  weights_revision: ea9abc143ea2b9d8e1ec1de277bce02149b9cf0e
-  weights_sha256: 6f1933fb6c0d760eae03863ad0110570393e16c0610f8fe94dc9f978e52ec59c

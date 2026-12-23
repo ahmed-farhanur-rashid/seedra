@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 import torch
-import yaml
 
 from seedra.config import load
 from seedra.data import classification, holdout, production
@@ -42,7 +41,7 @@ def test_group_selection_and_quota_rounding():
     not (ROOT / "data/splits/classification_v2").exists(), reason="private manifests absent"
 )
 def test_real_split_metadata_only():
-    cfg = load(ROOT, experiment="configs/experiments/native.yaml")
+    cfg = load(ROOT)
     rows, m, manifest, digest = read_split(ROOT, cfg)
     bound = production.approval(ROOT)["bindings"]["dataset"]
     assert (digest, manifest) == (bound["split"], bound["manifest"])
@@ -71,7 +70,7 @@ def test_seedra_freeze_and_joint_math():
     lock = json.loads((ROOT / "configs/production/seedra_v2.json").read_text())
     for path, digest in lock["source_sha256"].items():
         assert file_hash(ROOT / path) == digest
-    cfg = load(ROOT, "configs/models/seedra.yaml", "configs/experiments/native.yaml")
+    cfg = load(ROOT)
     from seedra.training.runs import prediction_abi
 
     original = ROOT / "configs/production/seedra_v1.json"
@@ -113,41 +112,41 @@ def test_seedra_freeze_and_joint_math():
 
 
 def test_default_no_reservation_or_temperature_fit():
-    arm = load(ROOT, experiment="configs/experiments/native.yaml")
+    from seedra.evaluation.suite import REPORTS
+
+    arm = load(ROOT)
     assert arm.training.train_fraction == 1 and arm.training.calibration_fraction == 0
-    assert arm == load(ROOT, experiment="configs/experiments/reserved.yaml")
+    assert arm.training.device == "cuda"
     for name in ("postprocess", "final"):
-        ops = yaml.safe_load((ROOT / f"configs/experiments/{name}.yaml").read_text())["operations"]
+        ops = REPORTS[name]
         assert set(ops) <= {"validation", "curves", "test"}
     with pytest.raises(ValueError, match="validation"):
         temperatures([{"partition": "test"}], ATTRS)
 
 
 def test_stage_reporting_and_optional_validation_reuse(project):
+    from conftest import fixture_plan, write_study
+
     from seedra.evaluation.suite import schedule
     from seedra.training.engine import train
 
     root, _ = project
-    (root / "configs/default.yaml").write_text(
-        "data: {size: 64}\nmodel: {name: mobilenetv2_100, mode: multi_task}"
-    )
+
+    write_study(root, data={"size": 64}, model={"name": "mobilenetv2_100", "mode": "multi_task"})
     cfg = load(root)
     audit(root, cfg)
     make_split(root, cfg)
-    (root / "suite.yaml").write_text(
-        "entries: [{label: fixture}]\nseeds: [42]\nmax_runs: 1\nmax_seconds: 60"
-    )
+    fixture_plan(root, cfg)
     with pytest.raises(ValueError, match="completed"):
-        collect(root, "suite.yaml", [], [], True)
+        collect(root, "staged", [], [], True)
     rid = train(root, cfg)["id"]
-    result = collect(root, "suite.yaml", [], [], True)
-    assert collect(root, "suite.yaml", [], [], True) == result
+    result = collect(root, "staged", [], [], True)
+    assert collect(root, "staged", [], [], True) == result
     path = root / result["evaluations"][rid]
     assert not (path / "temperature").exists()
     summary = json.loads((Path(result["output"]) / "summary.json").read_text())
     assert summary["runs"][0]["samples"] == 8 and summary["arms"][0]["accuracy_sd"] is None
-    (root / "optional.yaml").write_text("operations: [fit, assessment]")
-    records = schedule(root, "optional.yaml", [rid], True)
+    records = schedule(root, "temperature", [rid], True)[1:]
     assert records[0]["result"]["identity"]["validation_reused_for_selection"]
     assert records[1]["result"]["samples"] == 8
     provenance = Path(records[1]["result"]["output"]) / "provenance.json"
@@ -166,8 +165,8 @@ def test_staged_budget_and_available_menu(monkeypatch):
         return {"fingerprint": fingerprint(cfg.model_dump())}
 
     monkeypatch.setattr(matrix, "train", preview)
-    jobs = matrix.matrix(ROOT, "configs/experiments/staged.yaml")["runs"]
-    choices = matrix.matrix(ROOT, "configs/experiments/available.yaml")["runs"]
+    jobs = matrix.matrix(ROOT, "staged")["runs"]
+    choices = matrix.matrix(ROOT, "available")["runs"]
     assert Counter(r["stage"] for r in jobs) == {
         "representation": 6,
         "backbones": 10,
@@ -188,5 +187,7 @@ def test_staged_budget_and_available_menu(monkeypatch):
         config = r["configuration"]
         config["training"]["seed"] = 42
         assert base[r["label"]] == config
+    assert [row["conditional"] for row in jobs] == [False] * 30 + [True] * 8
+    assert not any(row["conditional"] for row in choices)
     assert len(choices) == 23 and {r["model"] for r in choices} == set(ENCODERS)
     assert len({r["fingerprint"] for r in jobs + choices}) == 50

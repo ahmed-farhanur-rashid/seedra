@@ -238,13 +238,11 @@ def test_raw_only_cli_and_pre_read_denials(scratch, run_script, monkeypatch):
     args = ["--root", str(root), "--run-id", rid]
     run_script("evaluate", *args, "--final-checkpoint", "--authorize-test")
     path = final(root, rid)[0]["result"]
-    (root / "temp.yaml").write_text("operations: [validation, fit, assessment]")
-    (root / "late.yaml").write_text("operations: [test, calibrated_test]")
-    for spec in ("temp.yaml", "late.yaml"):
+    for spec in ("temperature", "temperature_final"):
         result = run_script(
             "evaluate",
             *args,
-            "--spec",
+            "--report",
             spec,
             "--execute-approved-spec",
             "--authorize-test",

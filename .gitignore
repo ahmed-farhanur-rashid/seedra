@@ -22,3 +22,4 @@ dist/
 *.npz
 *.heic
 *.dng
+.codex/

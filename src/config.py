@@ -1,4 +1,4 @@
-"""Layered, validated experiment configuration."""
+"""Strict study settings, resolved encoder pins and explicit one-off settings."""
 
 import argparse
 from pathlib import Path
@@ -7,8 +7,9 @@ from typing import Annotated, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, PositiveInt, model_validator
 
+from .models.pins import PINS
 from .models.registry import ENCODERS
-from .schema import ATTRS, confined
+from .schema import ATTRS, confined, file_hash
 
 Token = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")]
 Probability = Annotated[float, Field(ge=0, le=1)]
@@ -178,40 +179,105 @@ class Config(Options):
         return self
 
 
-def merge(base, overlay):
-    if not isinstance(overlay, dict):
-        raise TypeError("expected a mapping")
-    for key, value in overlay.items():
-        if isinstance(base.get(key), dict) and isinstance(value, dict):
-            merge(base[key], value)
-        else:
-            base[key] = value
-    return base
+class UniqueLoader(yaml.SafeLoader):
+    """Reject duplicate names at every depth, including YAML merge keys."""
+
+    def construct_mapping(self, node, deep=False):
+        mapping = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, str) or key in mapping:
+                raise ValueError(
+                    f"invalid or duplicate key {key!r} at line {key_node.start_mark.line + 1}"
+                )
+            mapping[key] = self.construct_object(value_node, deep=deep)
+        return mapping
 
 
-def load(root, model=None, experiment=None, overrides=()):
-    values = Config().model_dump()
-    for name in ("configs/default.yaml", model, experiment):
-        if name:
-            merge(values, yaml.safe_load(confined(root, name).read_text()))
+def read_yaml(root, path):
+    values = yaml.load(confined(root, path).read_text(), Loader=UniqueLoader)
+    if not isinstance(values, dict):
+        raise TypeError(f"expected a mapping in {path}")
+    return values
+
+
+def resolve(values):
+    """Only new runs resolve registry pins. Saved identities retain their original pins."""
+    model = values["model"]
+    pin = PINS.get(model["name"]) if isinstance(model["name"], str) else None
+    if not pin:
+        raise ValueError(f"unknown encoder {model['name']}")
+    pretrained = model["pretrained"]
+    model.update(
+        weights_revision=pin.revision if pretrained else None,
+        weights_sha256=pin.sha256 if pretrained else None,
+    )
+    cfg = Config.model_validate(values)
+    if pretrained and cfg.training.backbone_lr is None:
+        raise ValueError("specify training.backbone_lr for pretrained models")
+    if cfg.model.remove and (
+        cfg.model.variant != "A6" or len(set(cfg.model.remove)) != len(cfg.model.remove)
+    ):
+        raise ValueError("stream removals require A6 and distinct streams")
+    return cfg
+
+
+def load(root, *, overrides=(), experiment=None):
+    # The checksum-bound cohort reader calls this exact historical path. It is
+    # never a selectable study, and never inherits the current study settings.
+    if experiment is not None:
+        if (
+            experiment != "configs/experiments/development.yaml"
+            or overrides
+            or file_hash(confined(root, experiment))
+            != "ff45bb075df6c60649c0584036e9699c306551dd1899baec9a5d6b0428719c58"
+        ):
+            raise ValueError("invalid historical development protocol")
+        return Config.model_validate(read_yaml(root, experiment))
+
+    values = read_yaml(root, "configs/study.yaml")
+    for section, schema in (
+        ("data", Data),
+        ("model", Model),
+        ("training", Training),
+        ("split", Protocol),
+    ):
+        fields = set(schema.model_fields) - {"weights_revision", "weights_sha256"}
+        table = values.get(section)
+        if not isinstance(table, dict) or fields != table.keys():
+            actual = set(table) if isinstance(table, dict) else set()
+            raise ValueError(
+                f"{section}: missing {sorted(fields - actual)}, unknown {sorted(actual - fields)}"
+            )
+    seen = set()
     for assignment in overrides:
-        key, sep, value = assignment.partition("=")
-        leaf = values
-        parts = key.split(".")
-        for part in parts[:-1]:
-            if not isinstance(leaf, dict) or part not in leaf:
-                raise ValueError(f"unknown override {key}")
-            leaf = leaf[part]
-        if not sep or not isinstance(leaf, dict) or parts[-1] not in leaf:
-            raise ValueError(f"unknown override {key}")
-        leaf[parts[-1]] = yaml.safe_load(value)
-    return Config.model_validate(values, strict=True)
+        key, sep, raw = assignment.partition("=")
+        section, dot, field = key.partition(".")
+        if key in seen:
+            raise ValueError(f"duplicate override {key}")
+        if (
+            not sep
+            or not dot
+            or not raw.strip()
+            or section not in {"model", "data", "training"}
+            or field not in values[section]
+            or key
+            in {
+                "data.raw",
+                "data.catalog",
+                "data.version",
+                "data.split_version",
+                "data.cache_version",
+            }
+        ):
+            raise ValueError(f"unknown or protected override {key}")
+        seen.add(key)
+        values[section][field] = yaml.load(raw, Loader=UniqueLoader)
+    return resolve(values)
 
 
 def options(parser: argparse.ArgumentParser):
     parser.add_argument(
         "--root", default=Path("."), type=Path, help="Project root (default: current directory)"
     )
-    parser.add_argument("--model-preset")
-    parser.add_argument("--config", help="Experiment overlay relative to root")
-    parser.add_argument("--set", action="append", default=[], metavar="PATH=VALUE")
+    parser.add_argument("--set", action="append", default=[], metavar="SECTION.FIELD=VALUE")

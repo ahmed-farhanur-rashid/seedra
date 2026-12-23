@@ -6,6 +6,7 @@ SEEDRA studies whether local defects, seed structure and color help a single net
 
 | Question | Where to look |
 |---|---|
+| What did the early controls and segmentation candidates score? | [Early experiments](results/early-experiments/) |
 | Why use these views, resolutions and models? What did the pilot show? | [Evidence and design choices](docs/evidence.md) |
 | How do we go from a photograph to eight class probabilities? | [Methods and equations](docs/methodology.md) |
 | Which runs answer which questions? | [Experiments and controls](docs/experiments.md) |
@@ -21,6 +22,15 @@ A source prediction concerns the supplied dataset label. Agricultural certificat
 
 ## Reproduction
 
-Python 3.12 runs the entry points under [scripts](scripts/). [Model and experiment settings](configs/) define the study. [Source](src/) and [tests](tests/) contain the implementation and checks. The full workflow requires the private data and frozen evidence described in the runbook. The synthetic example there can run without the seed photographs.
+Python 3.12 runs the entry points under [scripts](scripts/). Edit [the shared recipe](configs/study.yaml) for one run or the entire study. [The comparison plan](configs/experiments.yaml) defines the scheduled differences, repeats and optional search. [Segmentation](configs/segmentation.yaml) is frozen. [Source](src/) and [tests](tests/) contain the implementation and checks. The full workflow requires the private data and frozen evidence described in the runbook. The synthetic example there can run without the seed photographs.
+
+Preview the current run and the first six comparisons without writing training artifacts.
+
+```bash
+python scripts/train.py --dry-run
+python scripts/run_experiments.py --stage representation --dry-run
+```
+
+For a settings-only check without private data, use `python scripts/train.py --show-config`.
 
 The [seven diagrams](docs/methodology.md#figures) have editable SVGs and one Python generator. Check the upstream weight terms before fetching a model.

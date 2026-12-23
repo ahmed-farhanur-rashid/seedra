@@ -8,17 +8,17 @@ from seedra.arguments import approval, project, run
 def evaluate(args):
     if (args.analysis_policy or args.validation) and not args.final_checkpoint:
         raise ValueError("analysis policy and validation path belong to --final-checkpoint")
-    if args.spec and (args.partition != "val" or args.checkpoint != "best"):
+    if args.report and (args.partition != "val" or args.checkpoint != "best"):
         raise ValueError("a schedule specifies its own operations and checkpoint")
-    if args.spec:
+    if args.report:
         from seedra.evaluation.suite import schedule
 
         return schedule(
-            args.root, args.spec, args.run_id, args.execute_approved_spec, args.authorize_test
+            args.root, args.report, args.run_id, args.execute_approved_spec, args.authorize_test
         )
 
     if len(args.run_id) != 1 or args.execute_approved_spec:
-        raise ValueError("provide one --run-id, or use --spec for a scheduled report")
+        raise ValueError("provide one --run-id, or use --report for a scheduled report")
     if args.image and (
         args.dry_run or args.authorize_test or args.partition != "val" or args.checkpoint != "best"
     ):
@@ -64,7 +64,11 @@ def main(argv=None):
         "--run-id", action="append", default=[], help="Repeat only for a scheduled report"
     )
     action = parser.add_mutually_exclusive_group()
-    action.add_argument("--spec", help="Postprocessing YAML, previewed by default")
+    from seedra.evaluation.suite import REPORTS
+
+    action.add_argument(
+        "--report", choices=list(REPORTS), help="Named operations, previewed by default"
+    )
     action.add_argument(
         "--final-checkpoint",
         action="store_true",
