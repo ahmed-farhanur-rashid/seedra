@@ -24,11 +24,11 @@ A source prediction concerns the supplied dataset label. Agricultural certificat
 
 Python 3.12 runs the entry points under [scripts](scripts/). Edit [the shared recipe](configs/study.yaml) for one run or the entire study. [The comparison plan](configs/experiments.yaml) defines the scheduled differences, repeats and optional search. [Segmentation](configs/segmentation.yaml) is frozen. [Source](src/) and [tests](tests/) contain the implementation and checks. The full workflow requires the private data and frozen evidence described in the runbook. The synthetic example there can run without the seed photographs.
 
-Preview the current run and the first proposed stage without writing training artifacts.
+Preview the full 39-run schedule or a single proposed fit without writing training artifacts.
 
 ```bash
-python scripts/train.py --dry-run
-python scripts/run_experiments.py --stage proposed --label convnext_dino-A6-segmented-512 --dry-run
+python scripts/train.py --all --dry-run
+python scripts/train.py --model A6 --view segmented --dry-run
 ```
 
 For a settings-only check without private data, use `python scripts/train.py --show-config`.

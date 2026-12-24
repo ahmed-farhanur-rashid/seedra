@@ -11,11 +11,11 @@ The full workflow requires the private catalog, frozen partitions, original stud
 Edit [study.yaml](../configs/study.yaml) once for shared settings. For example, `training.lr` sets the head learning rate and `training.backbone_lr` sets the encoder rate. [experiments.yaml](../configs/experiments.yaml) lists the 39 active 512 × 512 comparisons under five stages (`baseline`, `backbones`, `evidence`, `proposed`, `removals`), all with seed 42 and `background_descriptors=false`. There are no conditional repeats or extra training seeds in the active schedule. The optional menu reuses a scheduled row wherever the settings match.
 
 ```bash
-python scripts/run_experiments.py --dry-run | jq '{count:.full_training_runs, rows:[.runs[]|{label,seed,resolution,stage}]}'
-python scripts/run_experiments.py --stage proposed --label convnext_dino-A6-segmented-512 --dry-run
+python scripts/train.py --all --dry-run | jq '{count:.full_training_runs, rows:[.runs[]|{label,seed,resolution,stage}]}'
+python scripts/train.py --model A6 --view segmented --dry-run
 ```
 
-On an interactive terminal, training renders a rate-limited Rich progress table on stderr showing stage/row, model/view, epoch, phase, batch progress, phase and session elapsed time, phase ETA, ETA to the epoch cap (from recent completed epochs including checkpoint writes; labelled as approximate on resume), throughput, loss, joint accuracy, validation macro-F1, best epoch, patience, learning rates, peak allocated VRAM and host load. Stdout stays pure JSON. Redirected stderr stays plain epoch lines. Set `SEEDRA_PROGRESS=0` to force plain stderr output on a terminal.
+On an interactive terminal, training renders a single stable Rich Live dashboard on stderr with graphical epoch and phase-batch progress bars, a ticking elapsed/phase-ETA/estimated-remaining clock (no `0/0` during loader startup or checkpoint saving), side-by-side train and validation metrics preserved across phases, best/last validation macro-F1, patience used, 90% accuracy target indicator, throughput, updates, learning rates and peak VRAM. A concise completion summary replaces the live panel on exit. Stdout stays pure JSON. Redirected stderr stays plain epoch lines. Set `SEEDRA_PROGRESS=0` to force plain stderr output on a terminal.
 
 Check `configuration` in the single preview and each suite row. Both previews read partition metadata. A pending cache makes the training fingerprint provisional until step 7. For one-off checks, direct scripts accept explicit `--set section.field=value` arguments. The suite accepts only its declared comparisons. Record a meaningful outcome once in [trial notes](experiments.md#trial-notes).
 
@@ -30,8 +30,7 @@ Keep `configs/segmentation.yaml`, the four locks and approvals under `configs/pr
 | `audit_dataset.py` | Inventory, relocation checks and partition publication |
 | `preprocess.py` and `verify_dataset.py` | Protocol freeze, build, sample and integrity verification |
 | `profile.py` | Synthetic profiling, bounded development loading and scratch recovery |
-| `train.py` and `resume.py` | One fit and recovery |
-| `run_experiments.py` | Sequential planned runs and status |
+| `train.py` | Single fits, scheduled views/stages/suites, status, previews and recovery |
 | `tune.py` | Bounded development search |
 | `evaluate.py` | Individual evaluation, prediction, scheduled reports and final checkpoint authorization |
 | `analyze_results.py` | Stage summaries, curves, calibration, paired results, errors and classical controls |
@@ -51,7 +50,7 @@ export MPLCONFIGDIR="${XDG_CACHE_HOME:-$HOME/.cache}/seedra/matplotlib"
 set -o pipefail
 jq --version
 uv lock --check --offline
-python scripts/run_experiments.py --help
+python scripts/train.py --help
 python - <<'PY'
 import sys, tomllib, torch
 from importlib.metadata import version
@@ -226,35 +225,36 @@ df -h data/preprocessed outputs models
 Requires verified cache, completed step 8 checks, reviewed profiles, the pinned weights for each encoder you run and the operator's decision to start. Only `convnext_dino` weights are verified locally; fetch `convnext_v2`, `dinov3_vit_base` and `maxvit_base` manually after reviewing [licenses and pins](experiments.md#encoder-references) before running `--stage backbones`.
 
 ```bash
-python scripts/run_experiments.py --dry-run | jq '{count:.full_training_runs, rows:[.runs[]|{label,seed,resolution,stage}]}'
-python scripts/run_experiments.py --stage proposed --label convnext_dino-A6-segmented-512 --dry-run
+python scripts/train.py --all --dry-run | jq '{count:.full_training_runs, rows:[.runs[]|{label,seed,resolution,stage}]}'
+python scripts/train.py --model A6 --view segmented --dry-run
 ```
 
-Start with the full A6 segmented fit by label, then run the remainder of `proposed` (which reuses the completed label by fingerprint). Other stage names are `baseline`, `backbones`, `evidence` and `removals`.
+Start with the default A6 segmented fit, select individual scheduled rows with `--model` and `--view` (or `--label` for removals), or run a stage or all 39 rows sequentially. Verified local weights are loaded automatically; missing weights fail with the exact `fetch_encoder.py` command. Other stage names are `baseline`, `backbones`, `evidence` and `removals`.
 
 ```bash
-python scripts/run_experiments.py --stage proposed --label convnext_dino-A6-segmented-512 --execute-approved-spec --allow-weights
-python scripts/run_experiments.py --stage proposed --execute-approved-spec --allow-weights
-python scripts/run_experiments.py --status
+python scripts/train.py
+python scripts/train.py --model A6 --view cropped
+python scripts/train.py --model maxvit_base --view segmented
+python scripts/train.py --stage proposed
+python scripts/train.py --all
+python scripts/train.py --status
 python scripts/analyze_results.py stage-results --stage proposed --dry-run
 python scripts/analyze_results.py stage-results --stage proposed --execute-approved-spec
 ```
 
-**Planning estimate (assumptions, not observed full-epoch timings):** 10 `convnext_dino` uncropped runs at 3–4 min/epoch, 20 cropped/segmented `convnext_dino` runs at 1.5–2.25 min/epoch, and 9 other-backbone runs at 2–5 min/epoch. That yields 78–130 min for one epoch across all 39 fits, or 26–43.3 hours for 20 epochs across the full grid (excluding setup, downloads, profiling, interruptions and reporting). Replace these assumptions with observed epoch durations as soon as real runs complete.
-
-**Recovery for all training stages.** Repeat the exact `python scripts/run_experiments.py` command after the previous writer exits. The suite skips completed matching identities, resumes committed checkpoints and begins a new run if no checkpoint was committed. A repeated full stage after the individual row will reuse that row. Do not change code, runtime, weights, cache or settings mid-stage. Check `outputs/runs/<id>/{metadata,state,history,events}.json` and `models/<encoder>/<id>/{best,last}.pt`. Require `completed` for each expected row. The suite time cap is 604,800 seconds per invocation. To resume just one run shown as resumable, use this alternative.
+**Recovery for all training stages.** Repeating a single launch refuses to duplicate an active, completed or resumable matching run (printing the exact `--resume` command if resumable). Repeating a stage or `--all` skips completed matching identities and resumes interrupted committed checkpoints. Do not change code, runtime, weights, cache or settings mid-stage. Check `outputs/runs/<id>/{metadata,state,history,events}.json` and `models/<encoder>/<id>/{best,last}.pt`. Require `completed` for each expected row. The suite time cap is 604,800 seconds per invocation. To resume just one run shown as resumable:
 
 ```bash
 read -rp 'Interrupted run ID > ' interrupted
-python scripts/resume.py --run-id "$interrupted" --dry-run
-python scripts/resume.py --run-id "$interrupted"
+python scripts/train.py --resume "$interrupted" --dry-run
+python scripts/train.py --resume "$interrupted"
 ```
 
-Note that `train.py --resume "$interrupted"` accepts the same run ID. Proceed to reporting upon completion. All stage previews accept one or more `--label` arguments.
+All previews accept `--stage`, `--model`, `--view` or one or more `--label` arguments.
 
-#### Single configuration outside the matrix runner
+#### Single configuration preview
 
-The following direct command previews the default `convnext_dino` A6 segmented 512 seed-42 configuration. Use it in place of that row only deliberately. Individual training creates a new run; the matrix executor checks for matching completed or interrupted runs automatically. Use `--show-config` to validate the recipe without the dataset.
+The following command previews the default `convnext_dino` A6 segmented 512 seed-42 configuration. Use `--show-config` to validate the recipe without the dataset.
 
 ```bash
 python scripts/train.py --dry-run
@@ -281,19 +281,19 @@ Review [licenses and pins](experiments.md#encoder-references) before downloading
 for model in convnext_v2 dinov3_vit_base maxvit_base; do
   env HF_HUB_OFFLINE=0 python scripts/fetch_encoder.py --model "$model" || break
 done
-python scripts/run_experiments.py --stage backbones --dry-run | jq '.runs[]|{label,seed,native_cache}'
+python scripts/train.py --stage backbones --dry-run | jq '.runs[]|{label,seed,native_cache}'
 ```
 
 Verify three provenance receipts under `outputs/pretrained/` and nine rows. Run sequentially and use the step 9 and 10 recovery and output rules.
 
 ```bash
-python scripts/run_experiments.py --execute-approved-spec --allow-weights --stage backbones && python scripts/analyze_results.py stage-results --execute-approved-spec --stage backbones
+python scripts/train.py --stage backbones && python scripts/analyze_results.py stage-results --execute-approved-spec --stage backbones
 ```
 
 The optional menu can be inspected without starting additional rows.
 
 ```bash
-python scripts/run_experiments.py --menu available --dry-run | jq '.runs[]|{label,model,variant,resolution}'
+python scripts/train.py --menu available --dry-run | jq '.runs[]|{label,model,variant,resolution}'
 ```
 
 ### 12. Remaining stages (`evidence`, `removals`) and optional controls
