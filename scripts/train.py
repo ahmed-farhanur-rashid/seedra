@@ -265,6 +265,35 @@ def fit(args):
     from seedra.training import runs
     from seedra.training.engine import resume_run, train
 
+    if args.rgb_campaign:
+        if any(
+            (
+                args.status,
+                args.run_id,
+                args.show_config,
+                args.set,
+                args.all,
+                args.stage,
+                args.label,
+                args.model,
+                args.view,
+                args.menu,
+                args.stop_after,
+            )
+        ):
+            raise ValueError("--rgb-campaign accepts only --only, --dry-run, --smoke, --resume")
+        from _rgb_seedra.campaign import run_campaign
+
+        return run_campaign(
+            args.root,
+            only=args.only,
+            dry_run=args.dry_run,
+            smoke=args.smoke,
+            resume_arg=args.resume,
+        )
+    if args.only is not None or args.smoke:
+        raise ValueError("--only and --smoke require --rgb-campaign")
+
     if args.status:
         if (
             args.all
@@ -303,6 +332,8 @@ def fit(args):
         }
 
     if args.resume:
+        if args.resume == "auto":
+            raise ValueError("--resume requires RUN_ID outside --rgb-campaign")
         if (
             args.set
             or args.show_config
@@ -434,7 +465,21 @@ def main(argv=None):
     parser.add_argument(
         "--status", action="store_true", help="List runs, saved epoch, status, and resumability"
     )
-    parser.add_argument("--resume", metavar="RUN_ID", help="Resume one run from its saved settings")
+    parser.add_argument(
+        "--resume",
+        nargs="?",
+        const="auto",
+        default=None,
+        metavar="RUN_ID",
+        help="Resume one run (or campaign rows)",
+    )
+    parser.add_argument(
+        "--rgb-campaign", action="store_true", help="Run the 6-row RGB-only SEEDRA study"
+    )
+    parser.add_argument("--only", type=int, choices=range(1, 7), help="Single RGB campaign row 1-6")
+    parser.add_argument(
+        "--smoke", action="store_true", help="Scratch smoke test for --rgb-campaign"
+    )
     parser.add_argument(
         "--show-config", action="store_true", help="Validate settings without opening the dataset"
     )
