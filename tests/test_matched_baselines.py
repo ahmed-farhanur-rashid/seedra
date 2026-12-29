@@ -63,12 +63,15 @@ from seedra.data.split_burst import (
     EXPECTED_ANNOTATED,
     EXPECTED_NEAR_PAIRS,
     HOLDOUT_SHA256,
+    MIN_PER_CLASS_PARTITION,
+    PREVIOUS_V4_ARCHIVE,
     SPLIT_FINGERPRINT,
     SPLIT_VERSION,
     TARGET_GROUPS,
     TARGET_TEST,
     TARGET_TRAIN,
     TARGET_VAL,
+    generate_split_burst,
     load_split_burst,
     split_burst_dir,
 )
@@ -92,6 +95,7 @@ from seedra.training.campaign import (
     VAL_METRICS_SCHEMA,
     VIEW_CAM_BASE,
     TrainingPolicy,
+    _group_bootstrap,
     build_report_and_zip,
     compute_bad_usta_recall,
     compute_quality_errors,
@@ -110,7 +114,7 @@ from seedra.training.dashboard import TrainingDashboard
 from seedra.training.plots import JOINT_SHORT_LABELS, joint_class_labels
 
 ROOT = Path(__file__).resolve().parents[1]
-HAS_REAL_DATA = (ROOT / "data/splits/classification_v4_burst_grouped/split.json").is_file()
+HAS_REAL_DATA = (ROOT / "data/splits/classification_v4_burst_70_15_15/split.json").is_file()
 HAS_V3_DATA = (ROOT / "data/splits/classification_v3_70_15_15/split.json").is_file()
 
 
@@ -184,30 +188,55 @@ def test_historical_split70_remains_intact():
     assert not (set(dev_waves) & set(test_ids))
 
 
-@pytest.mark.skipif(not HAS_REAL_DATA, reason="burst-grouped v4 split not present")
+@pytest.mark.skipif(not HAS_REAL_DATA, reason="burst-grouped 70/15/15 split not present")
 def test_split_burst_v4_integrity_leakage_and_routing_guard():
     rows, mapping, groups, dev_waves, index, _, split_fp, audit = load_split_burst(ROOT)
     assert split_fp == SPLIT_FINGERPRINT
+    assert audit["samples"] == {"train": 3535, "val": 757, "test": 758}
     assert audit["samples"] == {"train": TARGET_TRAIN, "val": TARGET_VAL, "test": TARGET_TEST}
     assert audit["eligible_total"] == TARGET_ELIGIBLE
     assert audit["quarantined_excluded"] == TARGET_QUARANTINED
     assert audit["total_burst_supergroups"] == TARGET_GROUPS
     assert audit["cross_partition_groups"] == 0
-    assert audit["cross_partition_exact_dups"] == 0
-    assert audit["cross_partition_same_class_same_day_near_pairs"] == 0
-    assert audit["val_leakage_audit"]["train_adj1_frames"] == 0
-    assert audit["test_leakage_audit"]["train_adj1_frames"] == 0
-    assert audit["val_leakage_audit"]["different_calendar_day_from_train"] == 299
-    assert audit["test_leakage_audit"]["different_calendar_day_from_train"] == 260
+    assert audit["cross_partition_byte_dups"] == 0
+    assert audit["cross_partition_pixel_dups"] == 0
+    assert audit["cross_partition_dct_phash_d0"] == 0
+    assert audit["cross_partition_dct_phash_le4"]["same_class_same_day"] == 0
+    assert audit["adjacent_same_class_frame_edges_crossing"]["same_calendar_day"] == 0
+    assert audit["adjacent_same_class_frame_edges_crossing"]["all_days"] == 1
+    assert audit["val_leakage_audit"]["same_day_train_adj1_frames"] == 0
+    assert audit["val_leakage_audit"]["all_day_train_adj1_frames"] == 1
+    assert audit["test_leakage_audit"]["same_day_train_adj1_frames"] == 0
+    assert audit["test_leakage_audit"]["all_day_train_adj1_frames"] == 0
+    assert audit["single_group_classes"]["val"] == []
+    assert audit["distinct_groups"]["val"] == 32
     assert audit["eligible_near_pairs"] == EXPECTED_NEAR_PAIRS
     assert audit["annotated_total"] == EXPECTED_ANNOTATED
     assert fingerprint(index) == NATIVE_INDEX_SHA256
+
+    # Every class has >= 15 images in every partition and >= 50% in train.
+    by_p = audit["partition_counts_by_class"]
+    for c in range(8):
+        tot_c = by_p["train"][c] + by_p["val"][c] + by_p["test"][c]
+        assert by_p["train"][c] >= max(MIN_PER_CLASS_PARTITION, math.ceil(0.5 * tot_c))
+        assert by_p["val"][c] >= MIN_PER_CLASS_PARTITION
+        assert by_p["test"][c] >= MIN_PER_CLASS_PARTITION
+
+    # Archived prior v4 split remains preserved intact.
+    arch_p = ROOT / PREVIOUS_V4_ARCHIVE["archived_path"] / "split.json"
+    assert arch_p.is_file()
+    assert json.loads(arch_p.read_text())["fingerprint"] == PREVIOUS_V4_ARCHIVE["fingerprint"]
 
     sdoc = json.loads((split_burst_dir(ROOT) / "split.json").read_text())
     assert sdoc["version"] == SPLIT_VERSION
     assert sdoc["parent_fingerprint"] == PARENT_FINGERPRINT
     assert sdoc["holdout_sha256"] == HOLDOUT_SHA256
     assert sdoc["fingerprint"] == split_fp
+
+    # Deterministic MILP allocation check across two independent calls.
+    gen1 = generate_split_burst(ROOT)
+    gen2 = generate_split_burst(ROOT)
+    assert gen1 == gen2 and gen1["fingerprint"] == SPLIT_FINGERPRINT
 
     # Test IDs never appear in dev_waves and differ from legacy v2/v3 holdout.
     test_ids = sorted(sid for sid, p in mapping.items() if p == "test")
@@ -219,7 +248,7 @@ def test_split_burst_v4_integrity_leakage_and_routing_guard():
     train_ids = {sid for sid, p in mapping.items() if p == "train"}
     val_ids = sorted(sid for sid, p in mapping.items() if p == "val")
     assert not (set(val_ids) & train_ids)
-    assert len({groups[sid] for sid in val_ids}) == 21
+    assert len({groups[sid] for sid in val_ids}) == 32
     row_by_id = {str(r["sample_id"]): r for r in rows}
     leaked_row = [row_by_id[val_ids[0]]]
     cfg = build_model_config(
@@ -228,13 +257,110 @@ def test_split_burst_v4_integrity_leakage_and_routing_guard():
     with pytest.raises(ValueError, match="partition routing violation"):
         RgbDataset(ROOT, cfg, leaked_row, "train", index=index, allowed_ids=train_ids)
 
-    # Recomputed class weights on the 3,958 training rows have exact unit sample mean.
+    # Recomputed class weights on the 3,535 training rows have exact unit sample mean.
     train_rows = [row_by_id[sid] for sid in sorted(train_ids)]
     w = compute_joint_class_weights(train_rows, ATTRS)
     counts = torch.bincount(
         torch.tensor([joint_id([r[a] for a in ATTRS], ATTRS) for r in train_rows]), minlength=8
     ).float()
     assert float((counts * w).sum() / counts.sum()) == pytest.approx(1.0, abs=1e-5)
+
+
+@pytest.mark.skipif(not HAS_REAL_DATA, reason="burst-grouped 70/15/15 split not present")
+def test_split_burst_pin_enforcement_rejects_tampered_train_val(tmp_path, monkeypatch):
+    """Negative regression test: tampered train/val assignment with unchanged test IDs, unchanged
+    counts, and a recomputed locally-valid fingerprint MUST be rejected by load_split_burst."""
+    import seedra.data.split_burst as sb_mod
+
+    orig_doc = json.loads((split_burst_dir(ROOT) / "split.json").read_text())
+    tampered = json.loads(json.dumps(orig_doc))
+    tampered.pop("fingerprint")
+    mapping = tampered["mapping"]
+    groups = tampered["groups"]
+
+    # Find two 1-image groups (one in train, one in val) and swap them to keep counts, test IDs,
+    # and group indivisibility completely unchanged!
+    g_members: dict[str, list[str]] = {}
+    for sid, gid in groups.items():
+        g_members.setdefault(gid, []).append(sid)
+    tr_single = next(
+        sids[0] for sids in g_members.values() if len(sids) == 1 and mapping[sids[0]] == "train"
+    )
+    va_single = next(
+        sids[0] for sids in g_members.values() if len(sids) == 1 and mapping[sids[0]] == "val"
+    )
+    mapping[tr_single], mapping[va_single] = "val", "train"
+    tampered["fingerprint"] = fingerprint(tampered)
+    assert tampered["fingerprint"] != SPLIT_FINGERPRINT
+    assert tampered["holdout_sha256"] == HOLDOUT_SHA256
+
+    fake_dir = tmp_path / SPLIT_VERSION
+    fake_dir.mkdir()
+    (fake_dir / "split.json").write_text(json.dumps(tampered))
+    monkeypatch.setattr(sb_mod, "split_burst_dir", lambda _root: fake_dir)
+
+    with pytest.raises(ValueError, match="pinned SPLIT_FINGERPRINT mismatch"):
+        load_split_burst(ROOT)
+
+
+@pytest.mark.skipif(not HAS_REAL_DATA, reason="burst-grouped 70/15/15 split not present")
+def test_class_stratified_whole_group_bootstrap_properties():
+    """Verify class-stratified whole-group bootstrap on live 32 val groups & single-group cohort:
+    perfect predictions -> [1, 1], paired identical -> [0, 0], preserved class support, warnings."""
+    rows, mapping, groups, _, _, _, _, _ = load_split_burst(ROOT)
+    row_by_id = {str(r["sample_id"]): r for r in rows}
+    val_ids = sorted(sid for sid, p in mapping.items() if p == "val")
+    y_val = np.array([int(row_by_id[s]["joint"]) for s in val_ids], dtype=int)
+    g_val = [groups[s] for s in val_ids]
+
+    # 1. Perfect predictions must yield exact 1.0 macro-F1 with [1.0, 1.0] CI and 0 absent classes.
+    perf = _group_bootstrap(y_val, y_val.copy(), g_val, reps=500, seed=42)
+    assert perf["method"] == "class_stratified_whole_group_bootstrap"
+    assert perf["resampling_groups"] == 32
+    assert perf["single_group_classes"] == []
+    assert perf["absent_class_replicates"] == 0
+    assert perf["accuracy"] == pytest.approx(1.0)
+    assert perf["macro_f1"] == pytest.approx(1.0)
+    assert perf["accuracy_ci95"] == [pytest.approx(1.0), pytest.approx(1.0)]
+    assert perf["macro_f1_ci95"] == [pytest.approx(1.0), pytest.approx(1.0)]
+    assert "conditional on the sampled whole capture-burst groups" in str(
+        perf["conditional_scope_note"]
+    )
+
+    # 2. Paired identical imperfect predictions must yield exact 0.0 deltas and [0.0, 0.0] CIs.
+    rng = np.random.default_rng(7)
+    imperfect = y_val.copy()
+    flip_idx = rng.choice(len(imperfect), size=80, replace=False)
+    imperfect[flip_idx] = (imperfect[flip_idx] + 1) % 8
+    nll_v = rng.uniform(0.05, 1.5, size=len(y_val))
+    br_v = rng.uniform(0.01, 0.8, size=len(y_val))
+    paired_id = _group_bootstrap(
+        y_val,
+        imperfect,
+        g_val,
+        preds_right=imperfect.copy(),
+        nll_pair=(nll_v, nll_v.copy()),
+        brier_pair=(br_v, br_v.copy()),
+        reps=500,
+        seed=42,
+    )
+    assert paired_id["absent_class_replicates"] == 0
+    assert paired_id["accuracy_delta"] == pytest.approx(0.0)
+    assert paired_id["macro_f1_delta"] == pytest.approx(0.0)
+    assert paired_id["accuracy_ci95"] == [pytest.approx(0.0), pytest.approx(0.0)]
+    assert paired_id["macro_f1_ci95"] == [pytest.approx(0.0), pytest.approx(0.0)]
+    assert paired_id["nll_ci95"] == [pytest.approx(0.0), pytest.approx(0.0)]
+    assert paired_id["brier_ci95"] == [pytest.approx(0.0), pytest.approx(0.0)]
+
+    # 3. Synthetic cohort with a 1-group class (class 1) still preserves support & emits warning.
+    syn_y = np.array([0, 0, 0, 0, 1, 1, 2, 2, 2, 2], dtype=int)
+    syn_g = ["g0a", "g0a", "g0b", "g0b", "g1_only", "g1_only", "g2a", "g2a", "g2b", "g2b"]
+    syn_perf = _group_bootstrap(syn_y, syn_y.copy(), syn_g, reps=400, seed=42)
+    assert syn_perf["absent_class_replicates"] == 0
+    assert syn_perf["macro_f1"] == pytest.approx(1.0)
+    assert syn_perf["macro_f1_ci95"] == [pytest.approx(1.0), pytest.approx(1.0)]
+    assert syn_perf["single_group_classes"] == [1]
+    assert "cannot estimate between-group variation" in str(syn_perf["single_group_warning"])
 
 
 @pytest.mark.skipif(not HAS_REAL_DATA, reason="burst-grouped v4 split not present")
@@ -985,12 +1111,15 @@ def test_patience8_resume_skip_eval_non_overwrite_hf_export_and_sanitized_zip(
     )
     assert tmeta["dilation_px"] == 2 and tiled_u8.shape == (224, 224, 3)
 
-    # Verify stale schema=2 val_metrics.json regenerates cleanly from saved records.
+    # Verify stale schema=3 pooled-bootstrap val_metrics.json regenerates cleanly to schema=4.
     val_p = r_base / "seedra/val_metrics.json"
     orig_doc = json.loads(val_p.read_text())
     assert orig_doc["schema"] == VAL_METRICS_SCHEMA
-    stale_doc = dict(orig_doc, schema=2)
-    stale_doc.pop("vocabulary", None)
+    assert orig_doc["group_interval"]["method"] == "class_stratified_whole_group_bootstrap"
+    stale_doc = dict(orig_doc, schema=3)
+    stale_doc["group_interval"] = {
+        k: v for k, v in orig_doc["group_interval"].items() if k != "method"
+    }
     val_p.write_text(json.dumps(stale_doc))
     regen = evaluate_model_val(
         ROOT,
@@ -1005,8 +1134,9 @@ def test_patience8_resume_skip_eval_non_overwrite_hf_export_and_sanitized_zip(
         results_base=r_base,
         refresh_hf=False,
     )
-    assert (r_base / "seedra/val_metrics.schema2.bak.json").is_file()
+    assert (r_base / "seedra/val_metrics.schema3.bak.json").is_file()
     assert regen["schema"] == VAL_METRICS_SCHEMA
+    assert regen["group_interval"]["method"] == "class_stratified_whole_group_bootstrap"
     assert regen["quality_errors"] == orig_doc["quality_errors"]
 
 

@@ -54,7 +54,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser = argparse.ArgumentParser(
         prog="src/train.py",
-        description="Unified 224x224 trainer for Revised SEEDRA and seven matched RGB baselines (burst-grouped v4).",
+        description="Unified 224x224 trainer for Revised SEEDRA and seven matched RGB baselines (burst-grouped 70/15/15).",
         epilog=epilog,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -252,7 +252,7 @@ def _print_status(root: Path, results_base: Path | None = None) -> dict[str, obj
                 else None,
             }
         )
-    return {"campaign": "seedra_224_burst_8model_v1", "models": rows}
+    return {"campaign": "seedra_224_burst_70_15_15_v1", "models": rows}
 
 
 def main(argv: list[str] | None = None) -> int:

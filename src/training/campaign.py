@@ -105,19 +105,22 @@ DEFAULT_EFFECTIVE_BATCH = 32
 DEFAULT_SEED = 42
 DEFAULT_SIZE = 224
 DEFAULT_WORKERS = 8
-SEEDRA_TARGET_CORRECT = math.ceil(0.90 * TARGET_VAL)  # 492/546 = 90.11%
+SEEDRA_TARGET_CORRECT = math.ceil(0.90 * TARGET_VAL)  # 682/757 = 90.09%
 SPARSE_CELL_THRESHOLD = 10
-VAL_METRICS_SCHEMA = 3
+VAL_METRICS_SCHEMA = 4
 
 VIEW_CAM_BASE: dict[str, float] = {"original": 0.05, "cropped": 0.025, "segmented": 0.0}
 
 HISTORICAL_CONTEXT: dict[str, object] = {
     "note": (
-        "Earlier campaigns used near-duplicate-only splits (classification_v2 75/10/15, n_val=505; "
-        "classification_v3_70_15_15, n_val=757) where 89.8% of validation images had a same-class "
-        "training photo within +/-1 consecutive shutter frame. They are preserved strictly as "
-        "historical context and are not directly comparable to the burst-grouped "
-        "classification_v4_burst_grouped (n_train=3,958, n_val=546, n_test=546) campaign."
+        "Earlier campaigns used 64-bit DCT perceptual-hash similarity grouping only "
+        "(classification_v2 75/10/15, n_val=505; classification_v3_70_15_15, n_val=757), which "
+        "kept exact duplicates and all 648 near_pairs.csv links inside partitions while sharing "
+        "consecutive filename runs across train and validation (680/757 within +/-1 filename number; "
+        "filename proximity alone does not prove duplicate physical specimens). The archived prior "
+        "v4 split (classification_v4_burst_grouped, 3,958/546/546, 11bfdbac...) is superseded by "
+        "the rebalanced 70/15/15 burst-grouped split (classification_v4_burst_70_15_15, "
+        "3,535/757/758). All prior splits remain preserved as historical context."
     ),
     "historical_preprocessing_fails": {
         "segmentation_v1": "FAIL — min_crop_containment = 0.7000 < 0.95 (7 other criteria passed).",
@@ -367,8 +370,8 @@ def _model_identity(
     """Canonical compatibility identity covering split, policy, encoder pin, and code digest."""
     enc = ALL_ENCODERS[model_spec.encoder_key]
     return {
-        "schema": 3,
-        "campaign": "seedra_224_burst_8model_v1",
+        "schema": VAL_METRICS_SCHEMA,
+        "campaign": "seedra_224_burst_70_15_15_v1",
         "model": model_spec.to_dict(),
         "config": cfg.model_dump(),
         "training_policy": policy.to_dict(),
@@ -1619,11 +1622,18 @@ def _group_bootstrap(
     reps: int = 1000,
     seed: int = 42,
 ) -> dict[str, object]:
-    """1,000-draw whole-similarity-group bootstrap (single model or paired right minus left)."""
+    """1,000-draw class-stratified whole-group bootstrap (single model or paired right minus left).
+
+    Samples each class's original group count with replacement using identical group draws for
+    both arms in paired comparisons. Preserves class support in every replicate so present classes
+    never drop out and score zero F1. Intervals are conditional on the sampled whole groups under
+    single-seed evaluation; any one-group class cannot estimate between-group variation.
+    """
     gid_to_idx: dict[str, int] = {}
     cm_list: list[np.ndarray] = []
     nll_g: list[list[float]] = []
     br_g: list[list[float]] = []
+    group_classes: list[set[int]] = []
     n_arm = 2 if preds_right is not None else 1
 
     for i, g in enumerate(groups):
@@ -1632,16 +1642,34 @@ def _group_bootstrap(
             cm_list.append(np.zeros((n_arm, 8, 8), dtype=np.int64))
             nll_g.append([0.0, 0.0])
             br_g.append([0.0, 0.0])
+            group_classes.append(set())
         gi = gid_to_idx[g]
-        cm_list[gi][0, y[i], preds_left[i]] += 1
+        yi = int(y[i])
+        group_classes[gi].add(yi)
+        cm_list[gi][0, yi, int(preds_left[i])] += 1
         if preds_right is not None:
-            cm_list[gi][1, y[i], preds_right[i]] += 1
+            cm_list[gi][1, yi, int(preds_right[i])] += 1
         if nll_pair is not None:
             nll_g[gi][0] += float(nll_pair[0][i])
             nll_g[gi][1] += float(nll_pair[1][i])
         if brier_pair is not None:
             br_g[gi][0] += float(brier_pair[0][i])
             br_g[gi][1] += float(brier_pair[1][i])
+
+    class_to_groups: dict[int, list[int]] = {}
+    for gi, cs in enumerate(group_classes):
+        if len(cs) != 1:
+            raise ValueError(
+                f"class-stratified whole-group bootstrap requires class-pure groups; "
+                f"group index {gi} spans classes {sorted(cs)}"
+            )
+        cid = next(iter(cs))
+        class_to_groups.setdefault(cid, []).append(gi)
+
+    present_classes = sorted(class_to_groups)
+    class_group_arrays = [np.asarray(class_to_groups[c], dtype=np.int64) for c in present_classes]
+    groups_per_class = {f"c{c}": len(class_to_groups[c]) for c in present_classes}
+    single_group_classes = [int(c) for c in present_classes if len(class_to_groups[c]) == 1]
 
     tables = np.asarray(cm_list, dtype=np.int64)
     n_groups = len(tables)
@@ -1653,20 +1681,23 @@ def _group_bootstrap(
         tp = np.diagonal(cm, axis1=-2, axis2=-1)
         acc = tp.sum(-1) / np.maximum(cm.sum((-1, -2)), 1)
         denom = cm.sum(-1) + cm.sum(-2)
-        f1 = (2.0 * tp / np.maximum(denom, 1)).mean(-1)
+        f1 = (2.0 * tp / np.maximum(denom, 1))[:, present_classes].mean(-1)
         return acc, f1
 
     obs_acc, obs_f1 = _scores(tables.sum(0))
     rng = np.random.default_rng(seed)
-    idx_draws = rng.integers(0, n_groups, size=(reps, n_groups))
     acc_draws = np.empty(reps, dtype=np.float64)
     f1_draws = np.empty(reps, dtype=np.float64)
     nll_draws = np.empty(reps, dtype=np.float64) if nll_pair is not None else None
     br_draws = np.empty(reps, dtype=np.float64) if brier_pair is not None else None
+    absent_class_replicates = 0
 
     for r in range(reps):
-        sel = idx_draws[r]
+        sel_parts = [arr[rng.integers(0, len(arr), size=len(arr))] for arr in class_group_arrays]
+        sel = np.concatenate(sel_parts)
         cm_d = tables[sel].sum(0)
+        if np.any(cm_d[0].sum(axis=1)[present_classes] <= 0):
+            absent_class_replicates += 1
         a_d, f_d = _scores(cm_d)
         if preds_right is None:
             acc_draws[r], f1_draws[r] = a_d[0], f_d[0]
@@ -1680,8 +1711,28 @@ def _group_bootstrap(
                 s_br = br_arr[sel].sum(0) / tot_n
                 br_draws[r] = s_br[1] - s_br[0]
 
+    single_group_warning = (
+        f"Classes {single_group_classes} have only 1 sampled group and cannot estimate "
+        "between-group variation under whole-group resampling."
+        if single_group_classes
+        else (
+            "All present classes have >=2 sampled groups; note that any one-group class in a "
+            "subset or alternative cohort cannot estimate between-group variation."
+        )
+    )
+
     out: dict[str, object] = {
+        "method": "class_stratified_whole_group_bootstrap",
         "resampling_groups": n_groups,
+        "groups_per_class": groups_per_class,
+        "single_group_classes": single_group_classes,
+        "single_group_warning": single_group_warning,
+        "absent_class_replicates": absent_class_replicates,
+        "conditional_scope_note": (
+            "95% percentile intervals are conditional on the sampled whole capture-burst groups "
+            "under single-seed evaluation (seed=42); they do not capture seed-to-seed training "
+            "variance or generalization to unseen external acquisition domains."
+        ),
         "replicates": reps,
         "accuracy_ci95": np.quantile(acc_draws, [0.025, 0.975]).tolist(),
         "macro_f1_ci95": np.quantile(f1_draws, [0.025, 0.975]).tolist(),
@@ -1918,7 +1969,7 @@ def evaluate_model_val(
     results_base: Path | None = None,
     refresh_hf: bool = True,
 ) -> dict[str, object]:
-    """Evaluate one model's best checkpoint on deterministic cropped RGB validation (n=546)."""
+    """Evaluate one model's best checkpoint on deterministic cropped RGB validation (n=757)."""
     root = Path(root).resolve()
     hf_dir, ckpt_dir, res_dir = _model_dirs(
         root, model_spec, models_base=models_base, results_base=results_base
@@ -1953,6 +2004,8 @@ def evaluate_model_val(
                 cached.get("schema") == VAL_METRICS_SCHEMA
                 and cached.get("vocabulary") == expected_vocab
                 and "bad_usta" in cached
+                and cached.get("group_interval", {}).get("method")
+                == "class_stratified_whole_group_bootstrap"
             ):
                 if not rel_path.is_file() and cached.get("records"):
                     save_reliability_diagram(
@@ -3012,15 +3065,18 @@ def build_report_and_zip(
     )
 
     summary_json = {
-        "schema": 3,
-        "campaign": "seedra_224_burst_8model_v1",
+        "schema": VAL_METRICS_SCHEMA,
+        "campaign": "seedra_224_burst_70_15_15_v1",
         "cohort": "development_validation",
         "exploratory_only": True,
+        "uncertainty_method": "class_stratified_whole_group_bootstrap",
         "multiple_comparison_policy": (
             "Primary architectural contrast is seedra minus convnext_tiny (same backbone, unadjusted 95% "
-            "group-bootstrap CI). The six cross-backbone baseline contrasts are exploratory; any inferential "
-            "claim across them requires Holm-Bonferroni family-wise adjustment across m=6 exploratory pairs "
-            "(nominal alpha/m = 0.05/6 = 0.00833 for the smallest p-value)."
+            "class-stratified whole-group bootstrap CI). The six cross-backbone baseline contrasts are "
+            "exploratory; any inferential claim across them requires Holm-Bonferroni family-wise adjustment "
+            "across m=6 exploratory pairs (nominal alpha/m = 0.05/6 = 0.00833 for the smallest p-value). "
+            "Intervals are conditional on the sampled capture-burst groups under single-seed training "
+            "(seed=42); any class with only 1 sampled group cannot estimate between-group variation."
         ),
         "generated_utc": _utc(),
         "split_version": SPLIT_VERSION,
@@ -3047,12 +3103,16 @@ def build_report_and_zip(
     rec_cam = first_prov.get("view_cam_base") or VIEW_CAM_BASE
     rec_epochs = first_prov.get("epochs") or policy.epochs
     rec_patience = first_prov.get("patience") or policy.patience
+    sa = preflight_info["split_audit"]
+    vl_a = sa["val_leakage_audit"]
+    adj_a = sa["adjacent_same_class_frame_edges_crossing"]
+    ann_a = sa["annotated_partitions"]
     lines: list[str] = [
         "# SEEDRA 224×224 Eight-Model Campaign — Development Validation Report",
         "",
-        f"> **Cohort Label:** **DEVELOPMENT VALIDATION ONLY** (`{SPLIT_VERSION}`, `n={TARGET_VAL}`, 21 burst super-groups, 54.8% photographed on calendar days absent from class training, deterministic cached cropped RGB with local background and full-frame localization fallback kept in denominator, single seed `42`).",
-        f"> This burst-grouped partition isolates all 76 contiguous shutter bursts (`gap <= 1`) and same-class same-day near-duplicates (`d <= 4`) strictly inside single splits (`0` cross-partition bursts, `0/{TARGET_VAL}` `±1`-frame validation neighbors). Historical splits (`classification_v2`, `classification_v3_70_15_15`) and the prior seven-model test ledger (`outputs/confirmatory/access.jsonl`, 7 closed events) remain untouched; this campaign performs no test inference and reports development validation results only. Single-seed intervals reflect 1,000-draw whole-burst-supergroup resampling on development validation, not seed variance or external out-of-lab generalization.",
-        "> **Scope & Non-Comparability:** Classifiers accept pre-cropped RGB with localization as an upstream dependency for full photographs. **Do not compare burst-grouped `classification_v4_burst_grouped` scores directly to historical leaky `classification_v2`/`v3` or 512×512 runs.**",
+        f"> **Cohort Label:** **INTERNAL DEVELOPMENT VALIDATION ONLY** (`{SPLIT_VERSION}`, `n={TARGET_VAL}`, `{sa['distinct_groups']['val']}` whole burst super-groups across all 8 classes, `{vl_a['different_calendar_day_from_train']}/{vl_a['samples']}` (`{vl_a['different_calendar_day_frac']:.1%}`) on calendar days absent from class training, deterministic cached cropped RGB with local background and full-frame localization fallback kept in denominator, single seed `42`).",
+        f"> **Split & Leakage Disclosure:** This internal grouped split keeps all 76 class-pure capture-burst super-groups indivisible (`0` cross-partition byte/pixel duplicates, `0` same-class same-day 64-bit DCT perceptual-hash `d <= 4` crossings, `0` same-day adjacent-frame crossings, `{adj_a['all_days']}` all-day adjacent-frame crossing across the midnight calendar-day boundary `IMG_3041`/`IMG_3042`, and `{ann_a.get('test', 0)}` historical preprocessing references in internal test / `{ann_a.get('val', 0)}` in val). It is **not** a session-independent or untouched confirmatory test. Historical splits (`classification_v2`, `classification_v3_70_15_15`, archived prior v4 `11bfdbac…`) and `outputs/confirmatory/access.jsonl` (7 closed events) remain untouched; the upcoming 200 independent external photographs remain completely separate for one locked post-freeze evaluation.",
+        "> **Uncertainty & Scope:** 95% CIs use 1,000-draw **class-stratified whole-group bootstrap** (sampling each class's original group count with replacement using identical draws for both arms), conditional on the sampled groups under single-seed training (`seed=42`). Any class with only 1 sampled group cannot estimate between-group variation. Classifiers accept pre-cropped RGB with localization as an upstream dependency. **Do not infer an architectural gain by comparing this 224×224 burst-grouped campaign directly to historical 512×512 or similarity-only runs.**",
         "",
         f"- **Generated (UTC):** `{_utc()}`",
         f"- **Code digest:** `{code_digest(root)}`",
@@ -3092,9 +3152,10 @@ def build_report_and_zip(
     lines.extend(
         [
             "",
-            "## 2. Paired Comparisons (SEEDRA minus Baseline, 1,000 Group-Bootstrap Draws)",
-            f"- **Primary architectural comparison:** `{primary_right}` vs `{primary_left}` (identical `convnext_tiny` backbone; unadjusted 95% group-bootstrap CI).",
-            "- **Exploratory cross-backbone comparisons:** `seedra` vs the 6 remaining baselines (`m=6`); any inferential claim across exploratory pairs requires Holm–Bonferroni family-wise adjustment (`α/6 = 0.00833` for the smallest p-value). Single-seed dev intervals do not establish external generalization.",
+            "## 2. Paired Comparisons (SEEDRA minus Baseline, 1,000 Class-Stratified Whole-Group Bootstrap Draws)",
+            f"- **Primary architectural comparison:** `{primary_right}` vs `{primary_left}` (identical `convnext_tiny` backbone; unadjusted 95% class-stratified whole-group bootstrap CI, conditional on sampled groups).",
+            f"- **Validation groups per class:** `{sa['partition_groups_per_class']['val']}` (single-group val classes: `{sa['single_group_classes']['val']}`; note that any one-group class cannot estimate between-group variation).",
+            "- **Exploratory cross-backbone comparisons:** `seedra` vs the 6 remaining baselines (`m=6`); any inferential claim across exploratory pairs requires Holm–Bonferroni family-wise adjustment (`α/6 = 0.00833` for the smallest p-value). Single-seed conditional dev intervals do not establish external generalization.",
             "",
             "| Tier | Comparison | Outcome | Δ Correct | Δ Qual Err | Δ Bad Usta Rec | Acc Δ (95% CI) | Macro-F1 Δ (95% CI) | NLL Δ (95% CI) | Brier Δ (95% CI) |",
             "|---|---|---|---:|---:|---:|---|---|---|---|",
@@ -3356,7 +3417,11 @@ def build_report_and_zip(
         manifest_lines.append(f"{d}  {name}")
     entries["MANIFEST.sha256"] = ("\n".join(manifest_lines) + "\n").encode("utf-8")
     entries["manifest.json"] = canonical(
-        {"schema": 3, "campaign": "seedra_224_burst_8model_v1", "files": manifest_map}
+        {
+            "schema": VAL_METRICS_SCHEMA,
+            "campaign": "seedra_224_burst_70_15_15_v1",
+            "files": manifest_map,
+        }
     ).encode("utf-8")
 
     with (
@@ -3674,7 +3739,7 @@ def _preview_queue(
     )
     return {
         "mode": "dry_run",
-        "campaign": "seedra_224_burst_8model_v1",
+        "campaign": "seedra_224_burst_70_15_15_v1",
         "writes": False,
         "split_version": SPLIT_VERSION,
         "split_fingerprint": pf["split_fingerprint"],
@@ -3784,8 +3849,8 @@ def run_queue(
             runs.put_json(
                 r_root / "study_settings.json",
                 {
-                    "schema": 3,
-                    "campaign": "seedra_224_burst_8model_v1",
+                    "schema": VAL_METRICS_SCHEMA,
+                    "campaign": "seedra_224_burst_70_15_15_v1",
                     "code_digest": code_digest(root),
                     "split_version": SPLIT_VERSION,
                     "split_fingerprint": split_fp,

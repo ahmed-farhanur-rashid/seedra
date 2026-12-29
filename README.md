@@ -4,7 +4,7 @@
 
 Revised SEEDRA predicts its own foreground support internally via a lightweight multi-scale FPN mask head, derives differentiable interior/boundary bands via soft erosion, extracts FP32 Lab/HSV foreground colour moments directly from RGB, and fuses multi-stage local-deviation, regional, deep, and colour tokens through 4-head cross-attention. At inference time, it accepts an ordinary RGB image with **zero** SAM, cached mask, or external metadata dependency.
 
-**Study status · 29 December 2026** — Dataset audit, `native_union_v1` preprocessing cache, deterministic burst-grouped split (`classification_v4_burst_grouped`), and the unified 8-model 224×224 training/evaluation pipeline (`src/train.py`) are verified and ready for full training. Both earlier independent preprocessing checks (`segmentation_v1` and `proposal_union_v1 / independent_box_v1`) retain their historical FAIL decisions and are documented alongside the study.
+**Study status · 29 December 2026** — Dataset audit, `native_union_v1` preprocessing cache, deterministic 70/15/15 burst-grouped split (`classification_v4_burst_70_15_15`), and the unified 8-model 224×224 training/evaluation pipeline (`src/train.py`) are verified and ready for full training. Both earlier independent preprocessing checks (`segmentation_v1` and `proposal_union_v1 / independent_box_v1`) retain their historical FAIL decisions and are documented alongside the study.
 
 ![SEEDRA architecture](docs/figures/03-seedra.svg)
 
@@ -22,15 +22,17 @@ Revised SEEDRA predicts its own foreground support internally via a lightweight 
 
 Of **5,190** inventoried files, **5,050** are eligible after excluding **140** quarantined records.
 
-| Split Version | Role | Train | Validation | Test (Holdout) | Distinct Groups (Tr / Va / Te) | Fingerprint |
+| Split Version | Role | Train | Validation | Test (Internal) | Distinct Groups (Tr / Va / Te) | Fingerprint |
 |---|---|---:|---:|---:|---|---|
-| **`classification_v4_burst_grouped`** *(active in `src/train.py`)* | Active burst-grouped split (76 capture-burst super-groups) | **3,958** (78.4%) | **546** (10.8%) | **546** (10.8%) | `26 / 21 / 29` burst super-groups | `11bfdbac…` |
-| `classification_v3_70_15_15` *(archived)* | Prior near-dup-only 70/15/15 split (`89.8%` `±1`-frame val overlap) | 3,535 (70.0%) | 757 (15.0%) | 758 (15.0%) | `3,453 / 733 / 484` | `04c1d75e…` |
+| **`classification_v4_burst_70_15_15`** *(active in `src/train.py`)* | Active burst-grouped 70/15/15 split (76 capture-burst super-groups, exact HiGHS MILP) | **3,535** (70.0%) | **757** (15.0%) | **758** (15.0%) | `17 / 32 / 27` burst super-groups | `119b450c…` |
+| `classification_v4_burst_grouped` *(archived)* | Prior SA burst-grouped split (`data/splits/archive/`) | 3,958 (78.4%) | 546 (10.8%) | 546 (10.8%) | `26 / 21 / 29` burst super-groups | `11bfdbac…` |
+| `classification_v3_70_15_15` *(archived)* | Prior DCT pHash similarity-only 70/15/15 split | 3,535 (70.0%) | 757 (15.0%) | 758 (15.0%) | `3,453 / 733 / 484` | `04c1d75e…` |
 | `classification_v2` *(frozen parent)* | Parent protocol for `native_union_v1` | 3,787 (75.0%) | 505 (10.0%) | 758 (15.0%) | `3,698 / 488 / 484` | `23fb2b5a…` |
 
-- `classification_v4_burst_grouped` groups exact/pixel duplicates (`d == 0`), consecutive iPhone shutter bursts (`gap <= 1` on `IMG_<n>` within class and EXIF calendar day), and same-class same-day near-duplicates (`distance <= 4` in `primary_v1/near_pairs.csv`) into **76 indivisible, class-pure capture-burst super-groups**, then allocates whole super-groups deterministically (seed `20261229`) with wave-diversity and val/test symmetry constraints.
-- **Zero within-burst leakage:** `0` cross-partition burst super-groups, `0` cross-partition exact duplicates, `0` cross-partition same-class same-day `d <= 4` near-duplicates, and `0/546` `±1`-frame validation (and test) neighbors. **54.8%** of validation (`299/546`) and **47.6%** of test (`260/546`) images were photographed on calendar days absent from class training.
-- Historical splits (`classification_v2`, `classification_v3_70_15_15`) and the prior seven-model test ledger (`outputs/confirmatory/access.jsonl`, 7 closed events) remain completely untouched. This campaign performs no test inference and reports development validation results only.
+- `classification_v4_burst_70_15_15` keeps all **76 indivisible, class-pure capture-burst super-groups** intact (byte/pixel duplicates + 64-bit DCT perceptual hash `d == 0` + consecutive `IMG_<n>` filename runs with `gap <= 1` within class and EXIF calendar day + same-class same-day 64-bit DCT perceptual hash `d <= 4`), allocated deterministically via SciPy HiGHS MILP to exact **3,535 / 757 / 758** (`>= 15` per class in every partition, `>= 50%` per class in training, `>= 2` validation groups in all 8 classes).
+- **Direct crossing & overlap disclosures:** `0` byte duplicates, `0` pixel duplicates, `0` DCT pHash `d == 0` crossings, `0` same-class same-day DCT pHash `d <= 4` crossings (`1` same-class cross-day + `35` cross-class = `36` total DCT pHash crossings), `0` same-day adjacent-frame crossings, and **`1` all-day adjacent-frame crossing** (`licensed/usta/bad/IMG_3041` on `2026-04-18 23:58` in `val` vs. `IMG_3042` on `2026-04-19 00:00` in `train` across midnight). Historical preprocessing references (`264` total) overlap partitions (`143` train / `60` val / `61` internal test), so this internal test is **not** a session-independent or untouched confirmatory holdout.
+- **Independent external test:** The upcoming **200** independently collected photographs remain completely outside this manifest, preprocessing, normalization, validation, and checkpoint selection, reserved for one locked comparison of all 8 frozen models.
+- Historical splits (`classification_v2`, `classification_v3_70_15_15`, archived `classification_v4_burst_grouped`) and the prior seven-model test ledger (`outputs/confirmatory/access.jsonl`, 7 closed events) remain completely untouched. This campaign performs no test inference and reports internal development validation results with class-stratified whole-group bootstrap intervals (conditional on sampled groups, single seed `42`).
 - Aggregate counts for the parent split are published in [docs/classification_v2.json](docs/classification_v2.json). Primary images, specimen-level records, annotations, and checkpoints remain private.
 - Source predictions reflect the recorded dataset labels; external out-of-lab generalization on unseen cameras/surfaces remains a stated limitation requiring fresh external data.
 
@@ -38,7 +40,7 @@ Of **5,190** inventoried files, **5,050** are eligible after excluding **140** q
 
 ## Eight-Model 224×224 Matched-Baselines Suite
 
-All eight models train at `224 × 224`, `BF16`, deterministic CUDA, AdamW (backbone LR `5e-5`, head LR `5e-4`, weight decay `0.03`), effective batch `32` (`4 × 8`), max `30` epochs, early-stopping patience `8`, seed `42`, under identical keyed crop-first pre-normalization RGB draws (50% cropped / 50% segmented selected first, followed by an independent 50% intact protection gate per view), inverse-square-root joint-class weighting, and cosine-decayed signed-magnitude Grad-CAM background supervision (`0.05` original fallback / `0.025` crop / `0.0` segmented → `0.0` at epoch 30, resolution-scaled `2 px` dilation). Validation uses deterministic cached cropped RGB with automatic full-frame fallback (all 546 validation images retained). Only `seedra` adds the learned FPN foreground head and `0.1` auxiliary mask loss.
+All eight models train at `224 × 224`, `BF16`, deterministic CUDA, AdamW (backbone LR `5e-5`, head LR `5e-4`, weight decay `0.03`), effective batch `32` (`4 × 8`), max `30` epochs, early-stopping patience `8`, seed `42`, under identical keyed crop-first pre-normalization RGB draws (50% cropped / 50% segmented selected first, followed by an independent 50% intact protection gate per view), inverse-square-root joint-class weighting, and cosine-decayed signed-magnitude Grad-CAM background supervision (`0.05` original fallback / `0.025` crop / `0.0` segmented → `0.0` at epoch 30, resolution-scaled `2 px` dilation). Validation uses deterministic cached cropped RGB with automatic full-frame fallback (all 757 validation images retained). Only `seedra` adds the learned FPN foreground head and `0.1` auxiliary mask loss.
 
 | Order | `--model` Key | Model | Encoder Key | Head | Normalization (`mean` / `std`) |
 |---:|---|---|---|---|---|
@@ -134,7 +136,7 @@ python scripts/preprocess.py freeze --dry-run
 python scripts/preprocess.py build --dry-run
 python scripts/verify_dataset.py --device cuda
 
-# Derive / verify the burst-grouped v4 split (classification_v4_burst_grouped) bound to native_union_v1:
+# Derive / verify the burst-grouped 70/15/15 split (classification_v4_burst_70_15_15) bound to native_union_v1:
 python -c "from pathlib import Path; from seedra.data.split_burst import publish_split_burst, format_split_burst_report; print(format_split_burst_report(publish_split_burst(Path('.'))))"
 ```
 

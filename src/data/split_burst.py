@@ -1,12 +1,18 @@
-"""Burst-grouped, leakage-controlled split (classification_v4_burst_grouped) bound to native_union_v1.
+"""Burst-grouped 70/15/15 split (classification_v4_burst_70_15_15) bound to native_union_v1.
 
-Eliminates within-burst consecutive-shutter-frame leakage (gap <= 1 on IMG_<n> within class and
-EXIF calendar day) and same-class same-day near-duplicate leakage (distance <= 4 from
-primary_v1/near_pairs.csv), while preserving historical classification_v2, classification_v3_70_15_15,
-and outputs/confirmatory/ completely untouched.
+Keeps all 76 class-pure capture-burst super-groups indivisible:
+  1. Exact byte/pixel duplicates (sha256, pixel_sha256) and 64-bit DCT perceptual hash d == 0.
+  2. Consecutive IMG_<n> filename runs (gap <= 1) within (joint_class, EXIF calendar day).
+  3. Same-class, same-day 64-bit DCT perceptual hash links (distance <= 4 in near_pairs.csv).
 
-Never reads test images for model evaluation, never touches test labels outside split construction,
-and never accesses outputs/confirmatory/.
+Uses deterministic constrained integer linear programming (SciPy HiGHS MILP) over metadata only
+to hit the exact 70/15/15 target (3,535 train / 757 val / 758 internal test) while guaranteeing
+>= 15 images per joint class in every partition and >= 50% of each class in training, and
+optimizing class distribution, acquisition-wave coverage, and multi-group class representation.
+
+Preserves historical classification_v2, classification_v3_70_15_15, archived prior v4
+(classification_v4_burst_grouped, fingerprint 11bfdbac...), and outputs/confirmatory/ untouched.
+Never reads test predictions or accesses outputs/confirmatory/.
 """
 
 from __future__ import annotations
@@ -20,6 +26,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 from pillow_heif import register_heif_opener
+from scipy.optimize import Bounds, LinearConstraint, milp
 
 from seedra.config import Config, load
 from seedra.data import classification as parent_cls
@@ -31,33 +38,54 @@ from seedra.schema import canonical, confined, file_hash, fingerprint, vocabular
 
 register_heif_opener()
 
-SPLIT_VERSION = "classification_v4_burst_grouped"
+SPLIT_VERSION = "classification_v4_burst_70_15_15"
 PARENT_VERSION = parent_cls.VERSION  # "classification_v2"
 PARENT_FINGERPRINT = (
     parent_cls.IDENTITY
 )  # 23fb2b5abf290909bec218485938e75151d1e3679cdccb092dcc653f52e267e7
 NATIVE_INDEX_SHA256 = "acd7af5ac2efd2835e786a363bb8cc7b8b19e204c39f296ab047b96a15360743"
-HOLDOUT_SHA256 = "050613630dbd0b1e5070fb883641a03e1f0b52d6280c8f6f4b1dbeb3ce7b12ba"
-SPLIT_FINGERPRINT = "11bfdbacfafa6be5f70d9dde268c3a0d7d6b794f452377cb341208a6f57a6891"
-ALLOCATOR_SEED = 20261229
+
+PREVIOUS_V4_ARCHIVE: dict[str, str] = {
+    "version": "classification_v4_burst_grouped",
+    "fingerprint": "11bfdbacfafa6be5f70d9dde268c3a0d7d6b794f452377cb341208a6f57a6891",
+    "holdout_sha256": "050613630dbd0b1e5070fb883641a03e1f0b52d6280c8f6f4b1dbeb3ce7b12ba",
+    "archived_path": "data/splits/archive/2026-12-29_classification_v4_burst_grouped_11bfdbac",
+}
+
+# Independently pinned full-document fingerprint & internal test holdout digest (verified separate
+# from allocation during both publication and every load).
+SPLIT_FINGERPRINT = "119b450c9954ee134bf4deac4e018d04b877adcd07e86789751c0545eb9e068f"
+HOLDOUT_SHA256 = "9c243eaca1e40dae1581a3dc99a181e7dcb4e043be8c10065432211c8e68bfbc"
 
 MAX_FRAME_GAP = 1
 SAME_DAY_NEAR_DUP_DISTANCE = 4
-SA_RESTARTS = 32
-SA_STEPS = 10000
+MIN_PER_CLASS_PARTITION = 15
+MIN_TRAIN_CLASS_FRACTION = 0.50
 
 TARGET_ELIGIBLE = 5050
 TARGET_QUARANTINED = 140
 TARGET_GROUPS = 76
-TARGET_TRAIN = 3958
-TARGET_VAL = 546
-TARGET_TEST = 546
+REQUESTED_RATIOS: dict[str, float] = {"train": 0.70, "val": 0.15, "test": 0.15}
+TARGET_TRAIN = 3535
+TARGET_VAL = 757
+TARGET_TEST = 758
 EXPECTED_NEAR_PAIRS = 648
 EXPECTED_ANNOTATED = 264
 
 EARLY_MONTHS = frozenset({"2026-01", "2026-04"})
 LATE_MONTHS = frozenset({"2026-09", "2026-10"})
 _IMG_RE = re.compile(r"IMG_(\d+)", re.IGNORECASE)
+
+MILP_WEIGHTS: dict[str, float] = {
+    "class_ratio_l1": 1.0,
+    "class_ratio_linf": 1.5,
+    "single_group_val": 3.0,
+    "single_group_test": 1.5,
+    "train_wave_shortfall": 2.0,
+    "val_test_class_symmetry": 0.5,
+    "val_test_late_symmetry": 2.0,
+    "lexicographic_tie_break": 1e-7,
+}
 
 
 def _read_exif_day_and_wave(path: Path) -> tuple[str, str]:
@@ -96,9 +124,9 @@ def _build_burst_supergroups(
     """Construct indivisible, class-pure capture-burst super-groups.
 
     Unions:
-      1. Exact duplicates (sha256, pixel_sha256) and full-frame dHash distance == 0.
-      2. Consecutive shutter bursts (|IMG_a - IMG_b| <= MAX_FRAME_GAP) within (joint_class, day).
-      3. Same-class, same-day near-duplicate pairs (distance <= SAME_DAY_NEAR_DUP_DISTANCE).
+      1. Exact byte/pixel duplicates (sha256, pixel_sha256) and 64-bit DCT perceptual hash d == 0.
+      2. Consecutive IMG_<n> filename runs (|IMG_a - IMG_b| <= MAX_FRAME_GAP) within (joint, day).
+      3. Same-class, same-day 64-bit DCT perceptual hash links (d <= SAME_DAY_NEAR_DUP_DISTANCE).
     """
     eligible = sorted((r for r in rows if r["eligible"]), key=lambda r: str(r["sample_id"]))
     by_sid = {str(r["sample_id"]): r for r in eligible}
@@ -115,7 +143,7 @@ def _build_burst_supergroups(
         if ra != rb:
             parent[max(ra, rb)] = min(ra, rb)
 
-    # 1. Exact file/pixel hash duplicates.
+    # 1. Exact byte/pixel hash duplicates.
     seen: dict[tuple[str, str], str] = {}
     for r in eligible:
         sid = str(r["sample_id"])
@@ -125,7 +153,7 @@ def _build_burst_supergroups(
                 other = seen.setdefault((key, str(val)), sid)
                 union(sid, other)
 
-    # 2. Consecutive IMG_<n> shutter bursts within (joint_class, exif_day).
+    # 2. Consecutive IMG_<n> runs within (joint_class, EXIF calendar day).
     by_cd: dict[tuple[int, str], list[dict[str, object]]] = defaultdict(list)
     for r in eligible:
         sid = str(r["sample_id"])
@@ -140,7 +168,7 @@ def _build_burst_supergroups(
             if int(frames[sb]) - int(frames[sa]) <= MAX_FRAME_GAP:
                 union(sa, sb)
 
-    # 3. Exact d==0 near-duplicates + same-class same-day near-duplicates (d <= 4).
+    # 3. Exact 64-bit DCT pHash d == 0 + same-class same-day DCT pHash d <= 4.
     for a, b, dist in sorted(near_pairs):
         if a not in by_sid or b not in by_sid:
             continue
@@ -170,15 +198,28 @@ def _build_burst_supergroups(
     return groups, ordered_groups
 
 
-def _allocate_burst_groups(
+def _allocate_burst_groups_milp(
     ordered_groups: list[list[dict[str, object]]],
     waves: dict[str, str],
     *,
-    seed: int = ALLOCATOR_SEED,
-    restarts: int = SA_RESTARTS,
-    steps: int = SA_STEPS,
+    target_totals: tuple[int, int, int] = (TARGET_TRAIN, TARGET_VAL, TARGET_TEST),
+    min_per_cell: int = MIN_PER_CLASS_PARTITION,
+    min_train_frac: float = MIN_TRAIN_CLASS_FRACTION,
 ) -> tuple[dict[str, str], float]:
-    """Deterministic multi-start simulated annealing assigning whole burst super-groups."""
+    """Deterministic constrained MILP (SciPy HiGHS) assigning whole burst super-groups.
+
+    Hard constraints:
+      - Every group assigned to exactly one of (train, val, test).
+      - Exact global totals == target_totals (3,535 / 757 / 758).
+      - Every joint class has >= min_per_cell (15) images in every partition.
+      - Every joint class has >= ceil(min_train_frac * N_c) (50%) images in train.
+
+    Objective (metadata only; deterministic unique optimum via tiny lexicographic tie-breaker):
+      - Minimize per-(split, class) relative deviation (L1 + Linf) from 70/15/15.
+      - Penalize single-group classes in validation and internal test.
+      - Encourage >= 25% of each capture wave in training when >= 50 images exist.
+      - Balance val/test per-class counts and overall late-wave shares.
+    """
     n_g = len(ordered_groups)
     g_cls = np.array([int(g[0]["joint"]) for g in ordered_groups], dtype=np.int64)
     g_sz = np.array([len(g) for g in ordered_groups], dtype=np.float64)
@@ -191,179 +232,387 @@ def _allocate_burst_groups(
         dtype=np.float64,
     )
 
-    total_n = float(g_sz.sum())
-    cls_tot = np.zeros(8, dtype=np.float64)
-    cls_e_tot = np.zeros(8, dtype=np.float64)
-    cls_l_tot = np.zeros(8, dtype=np.float64)
-    for gi in range(n_g):
-        c = g_cls[gi]
-        cls_tot[c] += g_sz[gi]
-        cls_e_tot[c] += g_early[gi]
-        cls_l_tot[c] += g_late[gi]
+    total_n = round(float(g_sz.sum()))
+    if sum(target_totals) != total_n:
+        raise ValueError(f"target_totals {target_totals} sum != {total_n}")
 
-    ratios = np.array([0.70, 0.15, 0.15], dtype=np.float64)
+    cls_tot = np.array([float(g_sz[g_cls == c].sum()) for c in range(8)], dtype=np.float64)
+    cls_e = np.array([float(g_early[g_cls == c].sum()) for c in range(8)], dtype=np.float64)
+    cls_l = np.array([float(g_late[g_cls == c].sum()) for c in range(8)], dtype=np.float64)
+    ratios = np.array(target_totals, dtype=np.float64) / float(total_n)
     tgt = np.outer(ratios, cls_tot)
-    sz_tgt = ratios * total_n
 
-    def eval_cost(ch: np.ndarray) -> float:
-        cnt = np.zeros((3, 8), dtype=np.float64)
-        e_tr = np.zeros(8, dtype=np.float64)
-        l_tr = np.zeros(8, dtype=np.float64)
-        for gi in range(n_g):
-            s = int(ch[gi])
-            c = int(g_cls[gi])
-            cnt[s, c] += g_sz[gi]
-            if s == 0:
-                e_tr[c] += g_early[gi]
-                l_tr[c] += g_late[gi]
+    off_d = 3 * n_g
+    off_dmax = off_d + 24
+    off_u = off_dmax + 1  # 16 binary single-group indicators (8 classes x val/test)
+    off_wtr = off_u + 16  # 16 train wave-coverage shortfalls
+    off_vtd = off_wtr + 16  # 1 |val_late/N_val - test_late/N_test|
+    off_vt_cls = off_vtd + 1  # 8 |N_{val,c} - N_{test,c}| / (0.15 * N_c)
+    n_vars = off_vt_cls + 8
 
-        sc = 0.0
+    c_obj = np.zeros(n_vars, dtype=np.float64)
+    integrality = np.zeros(n_vars, dtype=np.int64)
+    lb = np.zeros(n_vars, dtype=np.float64)
+    ub = np.full(n_vars, np.inf, dtype=np.float64)
+
+    integrality[: 3 * n_g] = 1
+    ub[: 3 * n_g] = 1.0
+    integrality[off_u : off_u + 16] = 1
+    ub[off_u : off_u + 16] = 1.0
+
+    # Unique deterministic lexicographic tie-breaker on binary group decisions.
+    tie = MILP_WEIGHTS["lexicographic_tie_break"]
+    for g in range(n_g):
         for s in range(3):
-            for c in range(8):
-                goal = tgt[s, c]
-                actual = cnt[s, c]
-                if actual <= 0:
-                    sc += 100.0
-                else:
-                    sc += abs(actual - goal) / goal
-                    floor = 0.5 * goal
-                    if actual < floor:
-                        sc += 25.0 * (floor - actual) / floor
+            c_obj[3 * g + s] = tie * (3 * g + s + 1)
 
-        # Smoothly encourage train to cover >= 25% of each capture wave when >= 50 images exist.
-        for c in range(8):
-            if cls_e_tot[c] >= 50.0:
-                want = 0.25 * cls_e_tot[c]
-                if e_tr[c] < want:
-                    sc += 2.5 * (want - e_tr[c]) / want
-            if cls_l_tot[c] >= 50.0:
-                want = 0.25 * cls_l_tot[c]
-                if l_tr[c] < want:
-                    sc += 2.5 * (want - l_tr[c]) / want
+    c_obj[off_d : off_d + 24] = MILP_WEIGHTS["class_ratio_l1"]
+    c_obj[off_dmax] = MILP_WEIGHTS["class_ratio_linf"]
+    for c in range(8):
+        c_obj[off_u + 2 * c] = MILP_WEIGHTS["single_group_val"]
+        c_obj[off_u + 2 * c + 1] = MILP_WEIGHTS["single_group_test"]
+        c_obj[off_wtr + 2 * c] = MILP_WEIGHTS["train_wave_shortfall"]
+        c_obj[off_wtr + 2 * c + 1] = MILP_WEIGHTS["train_wave_shortfall"]
+        c_obj[off_vt_cls + c] = MILP_WEIGHTS["val_test_class_symmetry"]
+    c_obj[off_vtd] = MILP_WEIGHTS["val_test_late_symmetry"]
 
-        tot_s = cnt.sum(axis=1)
+    rows_a: list[np.ndarray] = []
+    lb_a: list[float] = []
+    ub_a: list[float] = []
+
+    def add_con(coeffs: dict[int, float], lo: float, hi: float) -> None:
+        row = np.zeros(n_vars, dtype=np.float64)
+        for idx, val in coeffs.items():
+            row[idx] = val
+        rows_a.append(row)
+        lb_a.append(lo)
+        ub_a.append(hi)
+
+    # 1. Whole-group assignment: sum_s x[g, s] == 1.
+    for g in range(n_g):
+        add_con({3 * g: 1.0, 3 * g + 1: 1.0, 3 * g + 2: 1.0}, 1.0, 1.0)
+
+    # 2. Exact global totals.
+    for s in range(3):
+        add_con(
+            {3 * g + s: g_sz[g] for g in range(n_g)},
+            float(target_totals[s]),
+            float(target_totals[s]),
+        )
+
+    # 3. Per-class coverage, ratio deviations, multi-group indicators, and wave balance.
+    for c in range(8):
+        c_gs = [g for g in range(n_g) if g_cls[g] == c]
         for s in range(3):
-            sc += 4.0 * abs(tot_s[s] - sz_tgt[s]) / sz_tgt[s]
+            lo = max(
+                float(min_per_cell),
+                float(np.ceil(min_train_frac * cls_tot[c])) if s == 0 else 0.0,
+            )
+            add_con({3 * g + s: g_sz[g] for g in c_gs}, lo, np.inf)
 
-        # Keep val and test symmetric in total size and late-wave share.
-        va_sz, te_sz = max(tot_s[1], 1.0), max(tot_s[2], 1.0)
-        sc += 3.0 * abs(tot_s[1] - tot_s[2]) / ((va_sz + te_sz) * 0.5)
-        va_late = g_late[ch == 1].sum() / va_sz
-        te_late = g_late[ch == 2].sum() / te_sz
-        sc += 3.0 * abs(va_late - te_late)
-        return float(sc)
+            d_idx = off_d + 8 * s + c
+            inv_t = 1.0 / tgt[s, c]
+            co1 = {3 * g + s: g_sz[g] * inv_t for g in c_gs}
+            co1[d_idx] = -1.0
+            add_con(co1, -np.inf, 1.0)
+            co2 = {3 * g + s: -g_sz[g] * inv_t for g in c_gs}
+            co2[d_idx] = -1.0
+            add_con(co2, -np.inf, -1.0)
+            add_con({d_idx: 1.0, off_dmax: -1.0}, -np.inf, 0.0)
 
-    rng = np.random.default_rng(seed)
-    best_ch: np.ndarray | None = None
-    best_sc = float("inf")
+        for si, s in enumerate((1, 2)):
+            co = {3 * g + s: 1.0 for g in c_gs}
+            co[off_u + 2 * c + si] = 1.0
+            add_con(co, 2.0, np.inf)
 
-    for _ in range(restarts):
-        ch = np.zeros(n_g, dtype=np.int64)
-        seen_c: set[int] = set()
-        for gi in range(n_g):
-            c = int(g_cls[gi])
-            if c not in seen_c:
-                ch[gi] = 0
-                seen_c.add(c)
-            else:
-                ch[gi] = int(rng.integers(0, 3))
-        cur = eval_cost(ch)
-        temp = 2.0
-        for _ in range(steps):
-            temp *= 0.9994
-            if rng.random() < 0.4:
-                i, j = rng.choice(n_g, size=2, replace=False)
-                if ch[i] == ch[j]:
-                    continue
-                ch[i], ch[j] = ch[j], ch[i]
-                nc = eval_cost(ch)
-                if nc <= cur or rng.random() < np.exp(-(nc - cur) / max(temp, 1e-4)):
-                    cur = nc
-                    if cur < best_sc:
-                        best_sc, best_ch = cur, ch.copy()
-                else:
-                    ch[i], ch[j] = ch[j], ch[i]
-            else:
-                i = int(rng.integers(0, n_g))
-                old = int(ch[i])
-                nxt = (old + int(rng.integers(1, 3))) % 3
-                ch[i] = nxt
-                nc = eval_cost(ch)
-                if nc <= cur or rng.random() < np.exp(-(nc - cur) / max(temp, 1e-4)):
-                    cur = nc
-                    if cur < best_sc:
-                        best_sc, best_ch = cur, ch.copy()
-                else:
-                    ch[i] = old
+        for wi, (g_w, tot_w) in enumerate(((g_early, cls_e[c]), (g_late, cls_l[c]))):
+            if tot_w >= 50.0:
+                want = 0.25 * tot_w
+                co = {3 * g: g_w[g] / want for g in c_gs}
+                co[off_wtr + 2 * c + wi] = 1.0
+                add_con(co, 1.0, np.inf)
 
-    if best_ch is None:
-        raise RuntimeError("burst-group allocation failed to find a valid assignment")
+        inv_15 = 1.0 / (0.15 * cls_tot[c])
+        co_p = {3 * g + 1: g_sz[g] * inv_15 for g in c_gs}
+        co_p.update({3 * g + 2: -g_sz[g] * inv_15 for g in c_gs})
+        co_p[off_vt_cls + c] = -1.0
+        add_con(co_p, -np.inf, 0.0)
+        co_m = {3 * g + 1: -g_sz[g] * inv_15 for g in c_gs}
+        co_m.update({3 * g + 2: g_sz[g] * inv_15 for g in c_gs})
+        co_m[off_vt_cls + c] = -1.0
+        add_con(co_m, -np.inf, 0.0)
+
+    inv_v, inv_t = 1.0 / float(target_totals[1]), 1.0 / float(target_totals[2])
+    co_vp: dict[int, float] = {off_vtd: -1.0}
+    co_vm: dict[int, float] = {off_vtd: -1.0}
+    for g in range(n_g):
+        if g_late[g] > 0:
+            co_vp[3 * g + 1] = g_late[g] * inv_v
+            co_vp[3 * g + 2] = -g_late[g] * inv_t
+            co_vm[3 * g + 1] = -g_late[g] * inv_v
+            co_vm[3 * g + 2] = g_late[g] * inv_t
+    add_con(co_vp, -np.inf, 0.0)
+    add_con(co_vm, -np.inf, 0.0)
+
+    res = milp(
+        c=c_obj,
+        integrality=integrality,
+        bounds=Bounds(lb, ub),
+        constraints=LinearConstraint(np.vstack(rows_a), lb_a, ub_a),
+        options={"time_limit": 30.0, "mip_rel_gap": 0.0},
+    )
+    if res.status != 0 or res.x is None:
+        raise RuntimeError(f"constrained MILP allocation infeasible/failed: {res.message}")
+
+    x = np.round(res.x[: 3 * n_g]).astype(np.int64).reshape(n_g, 3)
+    if not np.all(x.sum(axis=1) == 1):
+        raise RuntimeError("MILP returned non-integrally assigned group")
 
     mapping: dict[str, str] = {}
-    for members, split_idx in zip(ordered_groups, best_ch, strict=True):
-        part = PARTS[int(split_idx)]
+    for members, row_x in zip(ordered_groups, x, strict=True):
+        part = PARTS[int(np.argmax(row_x))]
         for r in members:
             mapping[str(r["sample_id"])] = part
-    return dict(sorted(mapping.items())), best_sc
+    return dict(sorted(mapping.items())), float(res.fun)
 
 
-def _dev_wave_class_summary(
+def _partition_structural_summary(
     rows_by_id: dict[str, dict[str, object]],
     mapping: dict[str, str],
-    dev_waves: dict[str, str],
+    waves: dict[str, str],
     groups: dict[str, str],
 ) -> dict[str, object]:
-    """Compute development wave, class, joint class x wave, and distinct burst-group counts."""
-    by_class: dict[str, list[int]] = {}
+    """Derive actual counts, ratios, class/group counts, wave coverage, and single-group classes."""
+    total = len(mapping)
+    samples = {p: sum(1 for v in mapping.values() if v == p) for p in PARTS}
+    actual_ratios = {p: round(samples[p] / max(1, total), 6) for p in PARTS}
     distinct_groups: dict[str, int] = {}
+    counts_by_class: dict[str, list[int]] = {}
     groups_per_class: dict[str, list[int]] = {}
+    single_group_classes: dict[str, list[int]] = {}
+    wave_totals: dict[str, dict[str, int]] = {}
+    wave_by_joint: dict[str, dict[str, list[int]]] = {}
+    missing_waves_by_class: dict[str, dict[str, list[str]]] = {}
+
+    # Waves actually present in the full eligible dataset per class.
+    present_waves_all: dict[int, set[str]] = defaultdict(set)
+    for sid in mapping:
+        w = waves[sid]
+        if w in ("early", "late"):
+            present_waves_all[int(rows_by_id[sid]["joint"])].add(w)
 
     for part in PARTS:
         ids = [sid for sid, p in mapping.items() if p == part]
         distinct_groups[part] = len({groups[sid] for sid in ids})
-        if part in ("train", "val"):
-            by_class[part] = [
-                sum(1 for sid in ids if int(rows_by_id[sid]["joint"]) == c) for c in range(8)
-            ]
-            groups_per_class[part] = [
-                len({groups[sid] for sid in ids if int(rows_by_id[sid]["joint"]) == c})
-                for c in range(8)
-            ]
-        else:
-            by_class[part] = []
-            groups_per_class[part] = []
+        counts_by_class[part] = [
+            sum(1 for sid in ids if int(rows_by_id[sid]["joint"]) == c) for c in range(8)
+        ]
+        groups_per_class[part] = [
+            len({groups[sid] for sid in ids if int(rows_by_id[sid]["joint"]) == c})
+            for c in range(8)
+        ]
+        single_group_classes[part] = [c for c in range(8) if groups_per_class[part][c] == 1]
 
-    wave_totals: dict[str, dict[str, int]] = {"train": {}, "val": {}}
-    wave_by_joint: dict[str, dict[str, list[int]]] = {"train": {}, "val": {}}
-    for part in ("train", "val"):
         w_cnt: Counter[str] = Counter()
         w_cls: dict[str, list[int]] = {}
-        for sid, p in mapping.items():
-            if p != part:
-                continue
-            w = dev_waves[sid]
+        for sid in ids:
+            w = waves[sid]
             c = int(rows_by_id[sid]["joint"])
             w_cnt[w] += 1
             w_cls.setdefault(w, [0] * 8)[c] += 1
         wave_totals[part] = dict(sorted(w_cnt.items()))
         wave_by_joint[part] = {w: w_cls[w] for w in sorted(w_cls)}
 
+        miss_part: dict[str, list[str]] = {}
+        for c in range(8):
+            seen_w = {
+                waves[sid]
+                for sid in ids
+                if int(rows_by_id[sid]["joint"]) == c and waves[sid] in ("early", "late")
+            }
+            missing = sorted(present_waves_all[c] - seen_w)
+            if missing:
+                miss_part[f"c{c}"] = missing
+        missing_waves_by_class[part] = miss_part
+
     return {
-        "samples": {p: sum(1 for v in mapping.values() if v == p) for p in PARTS},
+        "samples": samples,
+        "requested_ratios": dict(REQUESTED_RATIOS),
+        "actual_ratios": actual_ratios,
         "distinct_groups": distinct_groups,
-        "dev_counts_by_class": {"train": by_class["train"], "val": by_class["val"]},
+        "partition_counts_by_class": counts_by_class,
+        "partition_groups_per_class": groups_per_class,
+        "single_group_classes": single_group_classes,
+        "partition_wave_totals": wave_totals,
+        "partition_wave_by_joint_class": wave_by_joint,
+        "missing_waves_by_partition": missing_waves_by_class,
+        "dev_counts_by_class": {
+            "train": counts_by_class["train"],
+            "val": counts_by_class["val"],
+        },
         "dev_groups_per_class": {
             "train": groups_per_class["train"],
             "val": groups_per_class["val"],
         },
-        "dev_wave_totals": wave_totals,
-        "dev_wave_by_joint_class": wave_by_joint,
-        "test_labels_reported": False,
+        "dev_wave_totals": {
+            "train": wave_totals["train"],
+            "val": wave_totals["val"],
+        },
+        "dev_wave_by_joint_class": {
+            "train": wave_by_joint["train"],
+            "val": wave_by_joint["val"],
+        },
+    }
+
+
+def _direct_crossing_audit(
+    rows_by_id: dict[str, dict[str, object]],
+    mapping: dict[str, str],
+    days: dict[str, str],
+    frames: dict[str, int | None],
+    near_pairs: list[tuple[str, str, int]],
+) -> dict[str, object]:
+    """Directly audit byte/pixel duplicates, all 648 DCT pHash links, and frame adjacency."""
+    # 1. Byte (sha256) and pixel (pixel_sha256) duplicate crossings.
+    seen_sha: dict[str, str] = {}
+    seen_px: dict[str, str] = {}
+    byte_cross = 0
+    pixel_cross = 0
+    for sid in sorted(mapping):
+        r = rows_by_id[sid]
+        sha = str(r.get("sha256") or "")
+        if sha:
+            prev = seen_sha.get(sha)
+            if prev is not None and mapping[prev] != mapping[sid]:
+                byte_cross += 1
+            seen_sha.setdefault(sha, sid)
+        px = str(r.get("pixel_sha256") or "")
+        if px:
+            prev = seen_px.get(px)
+            if prev is not None and mapping[prev] != mapping[sid]:
+                pixel_cross += 1
+            seen_px.setdefault(px, sid)
+
+    # 2. All 648 64-bit DCT perceptual-hash links (distance <= 4) broken down by class and day.
+    ph_d0_cross = 0
+    ph_sc_sd_cross = 0
+    ph_sc_cd_cross = 0
+    ph_cc_sd_cross = 0
+    ph_cc_cd_cross = 0
+    for a, b, dist in near_pairs:
+        if mapping[a] == mapping[b]:
+            continue
+        if dist == 0:
+            ph_d0_cross += 1
+        same_cls = int(rows_by_id[a]["joint"]) == int(rows_by_id[b]["joint"])
+        same_day = days[a] == days[b]
+        if same_cls and same_day:
+            ph_sc_sd_cross += 1
+        elif same_cls and not same_day:
+            ph_sc_cd_cross += 1
+        elif (not same_cls) and same_day:
+            ph_cc_sd_cross += 1
+        else:
+            ph_cc_cd_cross += 1
+
+    # 3. Adjacent same-class frame numbers (|IMG_a - IMG_b| <= 1) WITH and WITHOUT day filter.
+    by_c: dict[int, list[tuple[int, str]]] = defaultdict(list)
+    for sid in sorted(mapping):
+        if frames[sid] is not None:
+            by_c[int(rows_by_id[sid]["joint"])].append((int(frames[sid]), sid))
+
+    same_day_adj_edges: list[dict[str, object]] = []
+    all_day_adj_edges: list[dict[str, object]] = []
+    for cid, items in sorted(by_c.items()):
+        items.sort()
+        for (n1, s1), (n2, s2) in pairwise(items):
+            if n2 - n1 <= MAX_FRAME_GAP and mapping[s1] != mapping[s2]:
+                edge_rec = {
+                    "joint": cid,
+                    "first_frame": n1,
+                    "second_frame": n2,
+                    "first_partition": mapping[s1],
+                    "second_partition": mapping[s2],
+                    "first_day": days[s1],
+                    "second_day": days[s2],
+                    "same_calendar_day": days[s1] == days[s2],
+                }
+                all_day_adj_edges.append(edge_rec)
+                if days[s1] == days[s2]:
+                    same_day_adj_edges.append(edge_rec)
+
+    # 4. Per-partition sample adjacency to training (same-day and all-day separately).
+    tr_days: dict[int, set[str]] = defaultdict(set)
+    tr_frames_sd: dict[tuple[int, str], set[int]] = defaultdict(set)
+    tr_frames_all: dict[int, set[int]] = defaultdict(set)
+    for sid, part in mapping.items():
+        if part == "train":
+            cid = int(rows_by_id[sid]["joint"])
+            tr_days[cid].add(days[sid])
+            if frames[sid] is not None:
+                tr_frames_sd[(cid, days[sid])].add(int(frames[sid]))
+                tr_frames_all[cid].add(int(frames[sid]))
+
+    def _part_adj(part: str) -> dict[str, int | float]:
+        sd_adj1 = sd_adj3 = all_adj1 = all_adj3 = diff_day = total = 0
+        for sid, p in mapping.items():
+            if p != part:
+                continue
+            total += 1
+            cid = int(rows_by_id[sid]["joint"])
+            if days[sid] not in tr_days[cid]:
+                diff_day += 1
+            if frames[sid] is not None:
+                fnum = int(frames[sid])
+                fs_sd = tr_frames_sd[(cid, days[sid])]
+                fs_all = tr_frames_all[cid]
+                if any((fnum + off) in fs_sd for off in (-1, 0, 1)):
+                    sd_adj1 += 1
+                if any((fnum + off) in fs_sd for off in range(-3, 4)):
+                    sd_adj3 += 1
+                if any((fnum + off) in fs_all for off in (-1, 0, 1)):
+                    all_adj1 += 1
+                if any((fnum + off) in fs_all for off in range(-3, 4)):
+                    all_adj3 += 1
+        return {
+            "samples": total,
+            "same_day_train_adj1_frames": sd_adj1,
+            "same_day_train_adj3_frames": sd_adj3,
+            "all_day_train_adj1_frames": all_adj1,
+            "all_day_train_adj3_frames": all_adj3,
+            "different_calendar_day_from_train": diff_day,
+            "different_calendar_day_frac": round(diff_day / max(1, total), 6),
+        }
+
+    return {
+        "cross_partition_byte_dups": byte_cross,
+        "cross_partition_pixel_dups": pixel_cross,
+        "cross_partition_dct_phash_d0": ph_d0_cross,
+        "cross_partition_dct_phash_le4": {
+            "total": ph_sc_sd_cross + ph_sc_cd_cross + ph_cc_sd_cross + ph_cc_cd_cross,
+            "same_class_same_day": ph_sc_sd_cross,
+            "same_class_cross_day": ph_sc_cd_cross,
+            "cross_class_same_day": ph_cc_sd_cross,
+            "cross_class_cross_day": ph_cc_cd_cross,
+            "cross_class_total": ph_cc_sd_cross + ph_cc_cd_cross,
+        },
+        "adjacent_same_class_frame_edges_crossing": {
+            "same_calendar_day": len(same_day_adj_edges),
+            "all_days": len(all_day_adj_edges),
+            "all_day_details": all_day_adj_edges,
+            "calendar_day_boundary_note": (
+                "Calendar-day grouping uses EXIF YYYY-MM-DD, so consecutive frames straddling "
+                "midnight (notably licensed/usta/bad IMG_3041 on 2026-04-18 23:58 vs IMG_3042 on "
+                "2026-04-19 00:00) sit in separate calendar-day groups and are reported explicitly."
+            ),
+        },
+        "val_leakage_audit": _part_adj("val"),
+        "test_leakage_audit": _part_adj("test"),
     }
 
 
 def generate_split_burst(root: Path, *, cfg: Config | None = None) -> dict[str, object]:
-    """Deterministically build classification_v4_burst_grouped anchored to primary_v1 & native_union_v1."""
+    """Deterministically build classification_v4_burst_70_15_15 (allocation kept separate from pins)."""
     from seedra.crop import study
     from seedra.crop.evidence import historical
 
@@ -414,7 +663,7 @@ def generate_split_burst(root: Path, *, cfg: Config | None = None) -> dict[str, 
         waves[sid] = wave
         frames[sid] = _parse_frame_num(rel)
 
-    # 5. Load verified eligible near_pairs.csv (648 pairs).
+    # 5. Load verified eligible 64-bit DCT perceptual-hash near_pairs.csv (648 pairs).
     pairs_path = manifest_dir(root, parent_cfg) / "near_pairs.csv"
     near_pairs = [
         (str(p["first"]), str(p["second"]), int(p["distance"]))
@@ -426,96 +675,55 @@ def generate_split_burst(root: Path, *, cfg: Config | None = None) -> dict[str, 
         f"eligible near_pairs count {len(near_pairs)} != {EXPECTED_NEAR_PAIRS}",
     )
 
-    # 6. Build indivisible capture-burst super-groups and allocate deterministically.
+    # 6. Build indivisible capture-burst super-groups and solve exact 70/15/15 MILP.
     groups, ordered_groups = _build_burst_supergroups(rows, days, frames, near_pairs)
     holdout.verify(
         len(ordered_groups) == TARGET_GROUPS,
         f"burst super-group count {len(ordered_groups)} != {TARGET_GROUPS}",
     )
-    mapping, alloc_cost = _allocate_burst_groups(ordered_groups, waves, seed=ALLOCATOR_SEED)
+    mapping, alloc_obj = _allocate_burst_groups_milp(
+        ordered_groups,
+        waves,
+        target_totals=(TARGET_TRAIN, TARGET_VAL, TARGET_TEST),
+        min_per_cell=MIN_PER_CLASS_PARTITION,
+        min_train_frac=MIN_TRAIN_CLASS_FRACTION,
+    )
 
-    # 7. Exhaustive leakage and integrity verification.
-    part_counts = Counter(mapping.values())
+    # 7. Derive actual counts directly from the assignment and audit all invariants.
+    actual_counts = Counter(mapping.values())
     holdout.verify(
-        part_counts["train"] == TARGET_TRAIN
-        and part_counts["val"] == TARGET_VAL
-        and part_counts["test"] == TARGET_TEST,
-        f"unexpected burst split counts: {dict(part_counts)}",
+        actual_counts["train"] == TARGET_TRAIN
+        and actual_counts["val"] == TARGET_VAL
+        and actual_counts["test"] == TARGET_TEST,
+        f"actual counts {dict(actual_counts)} missed requested 70/15/15 target",
     )
     counts = validate(rows, mapping)
 
-    # Zero burst super-groups crossing partitions.
     group_parts: dict[str, set[str]] = defaultdict(set)
     for sid, part in mapping.items():
         group_parts[groups[sid]].add(part)
     holdout.verify(
-        all(len(parts) == 1 for parts in group_parts.values()),
+        len(group_parts) == TARGET_GROUPS and all(len(ps) == 1 for ps in group_parts.values()),
         "burst super-group cut across partitions",
     )
 
-    # Zero exact/d=0 pairs and zero same-class same-day near_pairs (d<=4) crossing partitions.
-    cross_exact = sum(1 for a, b, d in near_pairs if d == 0 and mapping[a] != mapping[b])
-    cross_same_cls_same_day = sum(
-        1
-        for a, b, d in near_pairs
-        if d <= SAME_DAY_NEAR_DUP_DISTANCE
-        and int(rows_by_id[a]["joint"]) == int(rows_by_id[b]["joint"])
-        and days[a] == days[b]
-        and mapping[a] != mapping[b]
-    )
-    cross_same_cls_any_day = sum(
-        1
-        for a, b, _ in near_pairs
-        if int(rows_by_id[a]["joint"]) == int(rows_by_id[b]["joint"]) and mapping[a] != mapping[b]
-    )
-    holdout.verify(cross_exact == 0, f"exact d=0 pair crossed partition: {cross_exact}")
+    crossing = _direct_crossing_audit(rows_by_id, mapping, days, frames, near_pairs)
     holdout.verify(
-        cross_same_cls_same_day == 0,
-        f"same-class same-day d<=4 pair crossed partition: {cross_same_cls_same_day}",
+        crossing["cross_partition_byte_dups"] == 0
+        and crossing["cross_partition_pixel_dups"] == 0
+        and crossing["cross_partition_dct_phash_d0"] == 0,
+        f"exact duplicate crossed partition: {crossing}",
     )
-
-    # Zero +/-1 consecutive shutter-click neighbors between train and val (and between train and test).
-    tr_frames: dict[tuple[int, str], set[int]] = defaultdict(set)
-    tr_days: dict[int, set[str]] = defaultdict(set)
-    for sid, part in mapping.items():
-        if part == "train":
-            cid = int(rows_by_id[sid]["joint"])
-            tr_days[cid].add(days[sid])
-            if frames[sid] is not None:
-                tr_frames[(cid, days[sid])].add(int(frames[sid]))
-
-    def _adjacency_audit(part: str) -> dict[str, int | float]:
-        adj1 = adj3 = diff_day = total = 0
-        for sid, p in mapping.items():
-            if p != part:
-                continue
-            total += 1
-            cid = int(rows_by_id[sid]["joint"])
-            if days[sid] not in tr_days[cid]:
-                diff_day += 1
-            elif frames[sid] is not None:
-                fset = tr_frames[(cid, days[sid])]
-                fnum = int(frames[sid])
-                if any((fnum + off) in fset for off in (-1, 0, 1)):
-                    adj1 += 1
-                if any((fnum + off) in fset for off in range(-3, 4)):
-                    adj3 += 1
-        return {
-            "samples": total,
-            "train_adj1_frames": adj1,
-            "train_adj3_frames": adj3,
-            "different_calendar_day_from_train": diff_day,
-            "different_calendar_day_frac": round(diff_day / max(1, total), 6),
-        }
-
-    val_leak_audit = _adjacency_audit("val")
-    test_leak_audit = _adjacency_audit("test")
     holdout.verify(
-        val_leak_audit["train_adj1_frames"] == 0 and test_leak_audit["train_adj1_frames"] == 0,
-        f"consecutive shutter frame leaked across split: val={val_leak_audit}, test={test_leak_audit}",
+        crossing["cross_partition_dct_phash_le4"]["same_class_same_day"] == 0,
+        f"same-class same-day DCT pHash<=4 crossed partition: {crossing}",
+    )
+    holdout.verify(
+        crossing["adjacent_same_class_frame_edges_crossing"]["same_calendar_day"] == 0,
+        f"same-day adjacent frame crossed partition: {crossing}",
     )
 
-    # Record transparent provenance of the 264 historical preprocessing-audit annotations.
+    # Record transparent overlap of the 264 historical preprocessing references by partition.
     _, hist_idx, _ = historical(root)
     folder_box, boxes, _, _ = study.load(root)
     sealed = json.loads((folder_box / "sealed.json").read_text())
@@ -531,34 +739,40 @@ def generate_split_burst(root: Path, *, cfg: Config | None = None) -> dict[str, 
     dev_waves = {sid: waves[sid] for sid, p in sorted(mapping.items()) if p in ("train", "val")}
     test_ids = sorted(sid for sid, p in mapping.items() if p == "test")
     holdout_sha = fingerprint(test_ids)
-    summary = _dev_wave_class_summary(rows_by_id, mapping, dev_waves, groups)
+    summary = _partition_structural_summary(rows_by_id, mapping, waves, groups)
 
     result: dict[str, object] = {
-        "schema": 2,
+        "schema": 3,
         "version": SPLIT_VERSION,
-        "algorithm": 5,
+        "algorithm": 6,
         "parent_version": PARENT_VERSION,
         "parent_fingerprint": PARENT_FINGERPRINT,
+        "previous_v4_archive": PREVIOUS_V4_ARCHIVE,
         "manifest": manifest_sha,
         "partition_sha256": holdout.PARTITION,
         "native_index_version": parent_cfg.data.cache_version,
         "native_index_sha256": index_sha,
         "holdout_sha256": holdout_sha,
         "historical_v2_holdout_sha256": parent_cls.HOLDOUT,
-        "allocator_seed": ALLOCATOR_SEED,
-        "allocator_cost": round(float(alloc_cost), 6),
+        "allocator": "scipy_highs_milp",
+        "allocator_objective": round(float(alloc_obj), 8),
         "protocol": {
-            "kind": "burst_grouped_3way",
+            "kind": "burst_grouped_milp_70_15_15",
             "max_frame_gap": MAX_FRAME_GAP,
             "same_day_near_dup_distance": SAME_DAY_NEAR_DUP_DISTANCE,
+            "perceptual_hash": "64-bit DCT perceptual hash (cv2.dct 32x32 -> 8x8 median)",
             "exact_dup_distance": 0,
-            "sa_seed": ALLOCATOR_SEED,
-            "sa_restarts": SA_RESTARTS,
-            "sa_steps": SA_STEPS,
-            "target_ratios": {"train": 0.70, "val": 0.15, "test": 0.15},
-            "train": TARGET_TRAIN,
-            "val": TARGET_VAL,
-            "test": TARGET_TEST,
+            "min_per_class_partition": MIN_PER_CLASS_PARTITION,
+            "min_train_class_fraction": MIN_TRAIN_CLASS_FRACTION,
+            "requested_ratios": dict(REQUESTED_RATIOS),
+            "requested_counts": {
+                "train": TARGET_TRAIN,
+                "val": TARGET_VAL,
+                "test": TARGET_TEST,
+            },
+            "actual_counts": dict(summary["samples"]),
+            "actual_ratios": dict(summary["actual_ratios"]),
+            "milp_weights": dict(MILP_WEIGHTS),
             "ignore_predictions": True,
         },
         "labels": vocabulary(),
@@ -568,23 +782,20 @@ def generate_split_burst(root: Path, *, cfg: Config | None = None) -> dict[str, 
         "dev_waves": dev_waves,
         "audit": {
             **summary,
+            **crossing,
             "quarantined_excluded": len(quarantined_ids),
             "eligible_total": len(eligible_ids),
             "total_burst_supergroups": len(ordered_groups),
             "near_pairs_sha256": file_hash(pairs_path),
             "eligible_near_pairs": len(near_pairs),
             "cross_partition_groups": 0,
-            "cross_partition_exact_dups": cross_exact,
-            "cross_partition_same_class_same_day_near_pairs": cross_same_cls_same_day,
-            "cross_partition_same_class_any_day_near_pairs": cross_same_cls_any_day,
-            "val_leakage_audit": val_leak_audit,
-            "test_leakage_audit": test_leak_audit,
             "annotated_total": len(annotated),
             "annotated_partitions": dict(sorted(ann_parts.items())),
             "annotated_note": (
-                "The 264 historical preprocessing-audit annotations were stratified randomly over "
-                "classification_v2 dev and span nearly every capture burst; classification training "
-                "uses frozen automated native_union_v1 masks exclusively and never reads human masks."
+                "Historical preprocessing-audit references (200 segmentation calibration + 64 crop "
+                "validation boxes) overlap the internal test partition; this split is an internal "
+                "grouped benchmark, NOT a session-independent or untouched confirmatory test. "
+                "Classification training uses frozen automated native_union_v1 masks exclusively."
             ),
         },
     }
@@ -592,14 +803,56 @@ def generate_split_burst(root: Path, *, cfg: Config | None = None) -> dict[str, 
     return result
 
 
+def verify_pinned_split_document(
+    raw_without_fp: dict[str, object],
+    stored_fp: str,
+    *,
+    expected_pin: str = SPLIT_FINGERPRINT,
+    expected_holdout: str = HOLDOUT_SHA256,
+) -> str:
+    """Verify full computed fingerprint against BOTH stored digest and independent code pin.
+
+    Kept strictly separate from allocation so any tampering with train/val/test membership—even
+    with unchanged counts, unchanged test IDs, and a recomputed local digest—is rejected.
+    """
+    computed_fp = fingerprint(raw_without_fp)
+    holdout.verify(
+        computed_fp == stored_fp,
+        f"{SPLIT_VERSION} local fingerprint mismatch: computed={computed_fp} != stored={stored_fp}",
+    )
+    holdout.verify(
+        computed_fp == expected_pin and stored_fp == expected_pin,
+        f"{SPLIT_VERSION} pinned SPLIT_FINGERPRINT mismatch: computed={computed_fp} != pin={expected_pin}",
+    )
+    mapping = raw_without_fp.get("mapping")
+    holdout.verify(isinstance(mapping, dict), f"{SPLIT_VERSION} missing mapping")
+    test_ids = sorted(sid for sid, p in mapping.items() if p == "test")
+    computed_holdout = fingerprint(test_ids)
+    holdout.verify(
+        computed_holdout == raw_without_fp.get("holdout_sha256")
+        and computed_holdout == expected_holdout,
+        f"{SPLIT_VERSION} test holdout SHA-256 mismatch: computed={computed_holdout} != pin={expected_holdout}",
+    )
+    return computed_fp
+
+
 def split_burst_dir(root: Path) -> Path:
     return confined(Path(root).resolve(), f"data/splits/{SPLIT_VERSION}")
 
 
-def publish_split_burst(root: Path, *, dry: bool = False) -> dict[str, object]:
-    """Publish data/splits/classification_v4_burst_grouped/ atomically (idempotent if present)."""
+def publish_split_burst(
+    root: Path,
+    *,
+    dry: bool = False,
+    enforce_pin: bool = True,
+) -> dict[str, object]:
+    """Publish data/splits/classification_v4_burst_70_15_15/ atomically (idempotent if present)."""
     root = Path(root).resolve()
     result = generate_split_burst(root)
+    if enforce_pin:
+        raw_check = {k: v for k, v in result.items() if k != "fingerprint"}
+        verify_pinned_split_document(raw_check, str(result["fingerprint"]))
+
     folder = split_burst_dir(root)
     table = [
         {"sample_id": sid, "partition": part, "group": result["groups"][sid]}
@@ -608,8 +861,12 @@ def publish_split_burst(root: Path, *, dry: bool = False) -> dict[str, object]:
     existing = folder.is_dir() and (folder / "split.json").is_file()
     if existing:
         saved = json.loads((folder / "split.json").read_text())
+        saved_fp = str(saved.get("fingerprint", ""))
+        saved_no_fp = {k: v for k, v in saved.items() if k != "fingerprint"}
+        if enforce_pin:
+            verify_pinned_split_document(saved_no_fp, saved_fp)
         holdout.verify(
-            saved.get("fingerprint") == result["fingerprint"]
+            saved_fp == result["fingerprint"]
             and saved == json.loads(canonical(result))
             and holdout.table(folder / "split.csv") == table,
             f"existing {SPLIT_VERSION} differs from deterministic derivation",
@@ -626,6 +883,7 @@ def publish_split_burst(root: Path, *, dry: bool = False) -> dict[str, object]:
                         "parent_fingerprint": PARENT_FINGERPRINT,
                         "holdout_sha256": result["holdout_sha256"],
                         "native_index_sha256": NATIVE_INDEX_SHA256,
+                        "previous_v4_archive": PREVIOUS_V4_ARCHIVE,
                         "split_json_sha256": file_hash(stage / "split.json"),
                         "split_csv_sha256": file_hash(stage / "split.csv"),
                     }
@@ -659,7 +917,7 @@ def load_split_burst(
     str,
     dict[str, object],
 ]:
-    """Load and verify classification_v4_burst_grouped + verified native_union_v1 index.
+    """Load and pin-verify classification_v4_burst_70_15_15 + verified native_union_v1 index.
 
     Returns:
         (rows, mapping, groups, dev_waves, index, manifest_sha, split_fp, audit)
@@ -677,7 +935,8 @@ def load_split_burst(
             publish_split_burst(root, dry=False)
         else:
             raise FileNotFoundError(
-                f"burst-grouped split {SPLIT_VERSION} not found at {folder}; call publish_split_burst(root)"
+                f"burst-grouped split {SPLIT_VERSION} not found at {folder}; "
+                "call publish_split_burst(root)"
             )
 
     rows, _, manifest_sha, parent_fp = read_split(root, parent_cfg)
@@ -687,8 +946,8 @@ def load_split_burst(
     holdout.verify(index_sha == NATIVE_INDEX_SHA256, "native_union_v1 index SHA-256 mismatch")
 
     raw = json.loads((folder / "split.json").read_text())
-    expected_fp = raw.pop("fingerprint")
-    holdout.verify(fingerprint(raw) == expected_fp, f"{SPLIT_VERSION} digest mismatch")
+    stored_fp = str(raw.pop("fingerprint", ""))
+    verified_fp = verify_pinned_split_document(raw, stored_fp)
     holdout.verify(
         raw.get("version") == SPLIT_VERSION
         and raw.get("parent_fingerprint") == PARENT_FINGERPRINT
@@ -708,21 +967,15 @@ def load_split_burst(
         and counts["test"] == TARGET_TEST,
         f"unexpected burst-grouped split counts: {dict(counts)}",
     )
-    test_ids = sorted(sid for sid, p in mapping.items() if p == "test")
+    test_ids = {sid for sid, p in mapping.items() if p == "test"}
     holdout.verify(
-        fingerprint(test_ids) == raw.get("holdout_sha256")
-        and raw.get("holdout_sha256") == HOLDOUT_SHA256,
-        f"{SPLIT_VERSION} test holdout SHA-256 mismatch",
-    )
-    holdout.verify(
-        not (set(dev_waves) & set(test_ids)),
+        not (set(dev_waves) & test_ids),
         f"{SPLIT_VERSION} dev_waves leaked test IDs",
     )
     holdout.verify(
         all(sid in index["records"] for sid in mapping),
         f"{SPLIT_VERSION} contains ID missing from verified native_union_v1 index",
     )
-    # Zero burst super-groups crossing partitions.
     gparts: dict[str, set[str]] = defaultdict(set)
     for sid, part in mapping.items():
         gparts[groups[sid]].add(part)
@@ -731,23 +984,30 @@ def load_split_burst(
         f"{SPLIT_VERSION} burst super-group integrity violation",
     )
     validate(rows, mapping)
-    return rows, mapping, groups, dev_waves, index, manifest_sha, expected_fp, raw["audit"]
+    return rows, mapping, groups, dev_waves, index, manifest_sha, verified_fp, raw["audit"]
 
 
 def format_split_burst_report(info: dict[str, object]) -> str:
-    """Human-readable audit summary for classification_v4_burst_grouped."""
+    """Human-readable audit summary for classification_v4_burst_70_15_15."""
     audit = info["audit"]
     vl = audit["val_leakage_audit"]
     tl = audit["test_leakage_audit"]
+    ph = audit["cross_partition_dct_phash_le4"]
+    adj = audit["adjacent_same_class_frame_edges_crossing"]
+    req = audit["requested_ratios"]
+    act = audit["actual_ratios"]
     lines = [
-        f"Split: {info['version']} (fingerprint={info['fingerprint']})",
+        f"Split: {info['version']} (pinned fingerprint={info['fingerprint']})",
         f"Parent manifest/protocol: {PARENT_VERSION} (fingerprint={info['parent_fingerprint']})",
-        f"New v4 holdout SHA-256: {info['holdout_sha256']} (test untouched during dev)",
+        f"Prior v4 archive: {PREVIOUS_V4_ARCHIVE['version']} ({PREVIOUS_V4_ARCHIVE['fingerprint'][:12]}...) at {PREVIOUS_V4_ARCHIVE['archived_path']}",
+        f"Internal test holdout SHA-256: {info['holdout_sha256']} (internal grouped split; not untouched/session-independent)",
         f"Native index SHA-256: {info['native_index_sha256']}",
         (
-            f"Totals: train={audit['samples']['train']} val={audit['samples']['val']} "
-            f"test={audit['samples']['test']} eligible={audit['eligible_total']} "
-            f"quarantined_excluded={audit['quarantined_excluded']}"
+            f"Requested ratios: train={req['train']:.2%} val={req['val']:.2%} test={req['test']:.2%} | "
+            f"Actual: train={audit['samples']['train']} ({act['train']:.2%}), "
+            f"val={audit['samples']['val']} ({act['val']:.2%}), "
+            f"test={audit['samples']['test']} ({act['test']:.2%}) "
+            f"[eligible={audit['eligible_total']}, quarantined_excluded={audit['quarantined_excluded']}]"
         ),
         (
             f"Burst super-groups ({audit['total_burst_supergroups']} total): "
@@ -755,42 +1015,63 @@ def format_split_burst_report(info: dict[str, object]) -> str:
             f"test={audit['distinct_groups']['test']} (cross_partition={audit['cross_partition_groups']})"
         ),
         (
-            f"Leakage checks: exact_dups_cross={audit['cross_partition_exact_dups']}, "
-            f"same_cls_same_day_d4_cross={audit['cross_partition_same_class_same_day_near_pairs']}, "
-            f"val_adj1={vl['train_adj1_frames']}/{vl['samples']}, "
-            f"val_diff_day={vl['different_calendar_day_from_train']}/{vl['samples']} "
-            f"({vl['different_calendar_day_frac']:.1%}), "
-            f"test_adj1={tl['train_adj1_frames']}/{tl['samples']}, "
-            f"test_diff_day={tl['different_calendar_day_from_train']}/{tl['samples']} "
+            f"Direct crossing counts: byte_dups={audit['cross_partition_byte_dups']}, "
+            f"pixel_dups={audit['cross_partition_pixel_dups']}, "
+            f"dct_phash_d0={audit['cross_partition_dct_phash_d0']}, "
+            f"dct_phash_le4={ph['total']} "
+            f"(same_cls_same_day={ph['same_class_same_day']}, "
+            f"same_cls_cross_day={ph['same_class_cross_day']}, "
+            f"cross_cls={ph['cross_class_total']})"
+        ),
+        (
+            f"Adjacent same-class frame edges (|dIMG|<=1) crossing: "
+            f"same_day={adj['same_calendar_day']}, all_days={adj['all_days']}"
+        ),
+        (
+            f"Val vs train adjacency: same_day_adj1={vl['same_day_train_adj1_frames']}/{vl['samples']}, "
+            f"all_day_adj1={vl['all_day_train_adj1_frames']}/{vl['samples']}, "
+            f"diff_calendar_day={vl['different_calendar_day_from_train']}/{vl['samples']} "
+            f"({vl['different_calendar_day_frac']:.1%})"
+        ),
+        (
+            f"Test vs train adjacency: same_day_adj1={tl['same_day_train_adj1_frames']}/{tl['samples']}, "
+            f"all_day_adj1={tl['all_day_train_adj1_frames']}/{tl['samples']}, "
+            f"diff_calendar_day={tl['different_calendar_day_from_train']}/{tl['samples']} "
             f"({tl['different_calendar_day_frac']:.1%})"
         ),
+        f"Historical 264 preprocessing references by partition: {audit['annotated_partitions']}",
+        f"Single-group classes: {audit['single_group_classes']}",
+        f"Missing waves by partition: {audit['missing_waves_by_partition']}",
         (
-            f"Dev counts by joint class (0..7): train={audit['dev_counts_by_class']['train']} "
-            f"val={audit['dev_counts_by_class']['val']}"
+            f"Counts by class (0..7): train={audit['partition_counts_by_class']['train']} "
+            f"val={audit['partition_counts_by_class']['val']} "
+            f"test={audit['partition_counts_by_class']['test']}"
         ),
         (
-            f"Dev burst groups by class:        train={audit['dev_groups_per_class']['train']} "
-            f"val={audit['dev_groups_per_class']['val']}"
+            f"Groups by class (0..7): train={audit['partition_groups_per_class']['train']} "
+            f"val={audit['partition_groups_per_class']['val']} "
+            f"test={audit['partition_groups_per_class']['test']}"
         ),
-        (
-            f"Dev wave totals: train={audit['dev_wave_totals']['train']} "
-            f"val={audit['dev_wave_totals']['val']}"
-        ),
+        f"Wave totals by partition: {audit['partition_wave_totals']}",
     ]
     return "\n".join(lines)
 
 
 __all__ = [
-    "ALLOCATOR_SEED",
     "EARLY_MONTHS",
     "EXPECTED_ANNOTATED",
     "EXPECTED_NEAR_PAIRS",
     "HOLDOUT_SHA256",
     "LATE_MONTHS",
     "MAX_FRAME_GAP",
+    "MILP_WEIGHTS",
+    "MIN_PER_CLASS_PARTITION",
+    "MIN_TRAIN_CLASS_FRACTION",
     "NATIVE_INDEX_SHA256",
     "PARENT_FINGERPRINT",
     "PARENT_VERSION",
+    "PREVIOUS_V4_ARCHIVE",
+    "REQUESTED_RATIOS",
     "SAME_DAY_NEAR_DUP_DISTANCE",
     "SPLIT_FINGERPRINT",
     "SPLIT_VERSION",
@@ -805,4 +1086,5 @@ __all__ = [
     "load_split_burst",
     "publish_split_burst",
     "split_burst_dir",
+    "verify_pinned_split_document",
 ]
