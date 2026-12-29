@@ -92,8 +92,8 @@ from seedra.training.dashboard import TrainingDashboard
 from seedra.training.engine import initialize
 from seedra.training.plots import save_confusion_matrix, save_training_curve
 
-DEFAULT_EPOCHS = 50
-DEFAULT_PATIENCE = 12
+DEFAULT_EPOCHS = 30
+DEFAULT_PATIENCE = 8
 DEFAULT_BATCH = 4
 DEFAULT_ACCUM = 8
 DEFAULT_EFFECTIVE_BATCH = 32

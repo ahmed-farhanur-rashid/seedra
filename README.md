@@ -35,7 +35,7 @@ Of **5,190** inventoried files, **5,050** are eligible after excluding **140** q
 
 ## Eight-Model Matched-Baselines Suite
 
-All eight models train at `512 × 512`, `BF16`, deterministic CUDA, AdamW (backbone LR `5e-5`, head LR `5e-4`, weight decay `0.03`), effective batch `32` (`4 × 8`), max `50` epochs, early-stopping patience `12`, seed `42`, under identical keyed pre-normalization RGB data draws, inverse-square-root joint-class weighting, and cosine-decayed signed-magnitude Grad-CAM background supervision. Only `seedra` adds the learned FPN foreground head and `0.1` auxiliary mask loss.
+All eight models train at `512 × 512`, `BF16`, deterministic CUDA, AdamW (backbone LR `5e-5`, head LR `5e-4`, weight decay `0.03`), effective batch `32` (`4 × 8`), max `30` epochs, early-stopping patience `8`, seed `42`, under identical keyed pre-normalization RGB data draws, inverse-square-root joint-class weighting, and cosine-decayed signed-magnitude Grad-CAM background supervision. Only `seedra` adds the learned FPN foreground head and `0.1` auxiliary mask loss.
 
 | Order | `--model` Key | Model | Registry Encoder | Head | Normalization (`mean` / `std`) |
 |---:|---|---|---|---|---|
@@ -192,7 +192,7 @@ python src/train.py --model seedra \
   --no-mask-loss
 ```
 
-Additional runtime overrides: `--epochs 50`, `--patience 12`, `--batch-size 4`, `--accum 8`, `--workers 8`, `--seed 42`, `--size 512`, `--models-dir PATH`, `--results-dir PATH`.
+Additional runtime overrides: `--epochs 30`, `--patience 8`, `--batch-size 4`, `--accum 8`, `--workers 8`, `--seed 42`, `--size 512`, `--models-dir PATH`, `--results-dir PATH`.
 
 ### 6. Standalone RGB Inference (HuggingFace Bundle)
 

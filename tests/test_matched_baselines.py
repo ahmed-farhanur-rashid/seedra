@@ -309,17 +309,17 @@ def test_weight_pin_guard_and_cosine_cam_schedule():
     with pytest.raises(ValueError, match="spec encoder"):
         RgbModel(wrong_cfg, spec, allow_weights=False, restore=False)
 
-    # Cosine CAM decay schedule: 1.0 at ep 1 -> 0.0 at ep 50; view coefficients exact.
-    assert cosine_cam_decay(1, 50) == pytest.approx(1.0)
-    assert cosine_cam_decay(50, 50) == pytest.approx(0.0, abs=1e-12)
-    assert view_cam_lambda(1, "original", 50) == pytest.approx(0.05)
-    assert view_cam_lambda(1, "cropped", 50) == pytest.approx(0.025)
-    assert view_cam_lambda(1, "segmented", 50) == pytest.approx(0.0)
+    # Cosine CAM decay schedule: 1.0 at ep 1 -> 0.0 at ep 30 (default); view coefficients exact.
+    assert cosine_cam_decay(1, 30) == pytest.approx(1.0)
+    assert cosine_cam_decay(30, 30) == pytest.approx(0.0, abs=1e-12)
+    assert view_cam_lambda(1, "original", 30) == pytest.approx(0.05)
+    assert view_cam_lambda(1, "cropped", 30) == pytest.approx(0.025)
+    assert view_cam_lambda(1, "segmented", 30) == pytest.approx(0.0)
 
 
 @pytest.mark.skipif(not HAS_REAL_DATA, reason="derived 70/15/15 split not present")
-def test_patience12_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatch):
-    """End-to-end test: patience=12 across resume, skip completed, mismatch refusal, HF bundle,
+def test_patience8_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatch):
+    """End-to-end test: patience=8 across resume, skip completed, mismatch refusal, HF bundle,
     standalone RGB predictor with external reads blocked, diagnostics, REPORT.md, and clean ZIP."""
     rows, mapping, groups, dev_waves, index, manifest_sha, split_fp, _ = load_split70(ROOT)
     sub_train = _stratified_subset(rows, mapping, "train", 1)  # 8 real train images
@@ -335,11 +335,11 @@ def test_patience12_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatc
     prec = "bf16" if device == "cuda" else "fp32"
     m_base = tmp_path / "models"
     r_base = tmp_path / "results"
-    pol = TrainingPolicy(epochs=20, patience=12, size=224, workers=0, seed=42)
+    pol = TrainingPolicy(epochs=20, patience=8, size=224, workers=0, seed=42)
 
-    # 1. Verify EXACT patience=12 stopping across an interrupt & resume boundary!
-    #    Use a lightweight fake _run_epoch that returns improving F1 on ep 1 & 2, then flat for 12 epochs
-    #    -> MUST stop right after ep 14 (2 + 12 = 14) even after interrupting at ep 6 and resuming!
+    # 1. Verify EXACT patience=8 stopping across an interrupt & resume boundary!
+    #    Use a lightweight fake _run_epoch that returns improving F1 on ep 1 & 2, then flat for 8 epochs
+    #    -> MUST stop right after ep 10 (2 + 8 = 10) even after interrupting at ep 6 and resuming!
     import seedra.training.campaign as camp
 
     real_run_epoch = camp._run_epoch
@@ -387,7 +387,7 @@ def test_patience12_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatc
             }
         f1_val = (
             0.25 if epoch == 1 else 0.50
-        )  # Best at ep 2, then 12 non-improving epochs (ep 3..14)
+        )  # Best at ep 2, then 8 non-improving epochs (ep 3..10)
         return {
             "loss": 0.6,
             "cls_loss": 0.6,
@@ -426,7 +426,7 @@ def test_patience12_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatc
         batch=4,
         accumulation=1,
         epochs=20,
-        patience=12,
+        patience=8,
         size=224,
         seed=42,
         workers=0,
@@ -460,7 +460,7 @@ def test_patience12_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatc
 
     # Mismatch refusal: changing an augmentation policy flag on an existing run MUST raise ValueError!
     pol_mismatch = TrainingPolicy(
-        augment=AugmentPolicy(grayscale=False), epochs=20, patience=12, size=224, workers=0, seed=42
+        augment=AugmentPolicy(grayscale=False), epochs=20, patience=8, size=224, workers=0, seed=42
     )
     with pytest.raises(ValueError, match="incompatible resume"):
         train_model(
@@ -480,7 +480,7 @@ def test_patience12_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatc
             progress_factory=None,
         )
 
-    # Resume -> MUST stop at EXACT epoch 14 (2 + 12 consecutive non-improving epochs)!
+    # Resume -> MUST stop at EXACT epoch 10 (2 + 8 consecutive non-improving epochs)!
     r_done = train_model(
         ROOT,
         spec_s,
@@ -500,7 +500,7 @@ def test_patience12_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatc
     )
     assert r_done["status"] == "completed"
     assert r_done["best_epoch"] == 2
-    assert r_done["epochs_completed"] == 14
+    assert r_done["epochs_completed"] == 10
     assert r_done["stopped_by_patience"] is True
 
     # Repeating a completed fit skips cleanly without overwriting.
@@ -524,14 +524,14 @@ def test_patience12_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatc
     # Restore real _run_epoch and train a 1-epoch matched baseline (convnext_dino) for paired comparison.
     monkeypatch.setattr(camp, "_run_epoch", real_run_epoch)
     spec_b = get_model_spec("convnext_dino")
-    pol_b = TrainingPolicy(epochs=1, patience=12, size=224, workers=0, seed=42)
+    pol_b = TrainingPolicy(epochs=1, patience=8, size=224, workers=0, seed=42)
     cfg_b = build_model_config(
         ROOT,
         spec_b,
         batch=4,
         accumulation=1,
         epochs=1,
-        patience=12,
+        patience=8,
         size=224,
         seed=42,
         workers=0,
@@ -587,7 +587,7 @@ def test_patience12_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatc
 
     # Verify per-model results layout (epoch_log.csv, config.yaml, plots, val_metrics, diagnostics).
     ep_rows = list(csv.DictReader((r_base / "seedra/epoch_log.csv").open()))
-    assert len(ep_rows) == 14
+    assert len(ep_rows) == 10
     assert "val_nll" in ep_rows[0]
     assert (r_base / "seedra/config.yaml").is_file()
     assert (r_base / "seedra/training_curve.png").is_file()
