@@ -309,11 +309,11 @@ def test_weight_pin_guard_and_cosine_cam_schedule():
     with pytest.raises(ValueError, match="spec encoder"):
         RgbModel(wrong_cfg, spec, allow_weights=False, restore=False)
 
-    # Cosine CAM decay schedule: 1.0 at ep 1 -> 0.0 at ep 30 (default); view coefficients exact.
+    # Cosine CAM decay schedule: 1.0 at ep 1 -> 0.0 at ep 30 (default); view coefficients exact (0.10 / 0.05 / 0.0).
     assert cosine_cam_decay(1, 30) == pytest.approx(1.0)
     assert cosine_cam_decay(30, 30) == pytest.approx(0.0, abs=1e-12)
-    assert view_cam_lambda(1, "original", 30) == pytest.approx(0.05)
-    assert view_cam_lambda(1, "cropped", 30) == pytest.approx(0.025)
+    assert view_cam_lambda(1, "original", 30) == pytest.approx(0.10)
+    assert view_cam_lambda(1, "cropped", 30) == pytest.approx(0.05)
     assert view_cam_lambda(1, "segmented", 30) == pytest.approx(0.0)
 
 

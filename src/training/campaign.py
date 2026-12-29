@@ -104,7 +104,7 @@ SEEDRA_TARGET_CORRECT = 682  # ceil(0.90 * 757) = 682 -> 682/757 = 90.09%
 SPARSE_CELL_THRESHOLD = 10
 VAL_METRICS_SCHEMA = 3
 
-VIEW_CAM_BASE: dict[str, float] = {"original": 0.05, "cropped": 0.025, "segmented": 0.0}
+VIEW_CAM_BASE: dict[str, float] = {"original": 0.10, "cropped": 0.05, "segmented": 0.0}
 
 HISTORICAL_CONTEXT: dict[str, object] = {
     "note": (
@@ -345,6 +345,7 @@ def _model_identity(
         "model": model_spec.to_dict(),
         "config": cfg.model_dump(),
         "training_policy": policy.to_dict(),
+        "view_cam_base": VIEW_CAM_BASE,
         "transform_spec": TRANSFORM_SPEC,
         "region_derivation": REGION_DERIVATION_NOTE
         if model_spec.head_type == "revised_seedra"
@@ -1230,6 +1231,7 @@ def train_model(
             "split_version": SPLIT_VERSION,
             "split_fingerprint": split_fp,
             "training_policy": pol.to_dict(),
+            "view_cam_base": VIEW_CAM_BASE,
             "config": cfg.model_dump(),
         }
         with runs.atomic(res_dir / "config.yaml") as tmp:
@@ -2790,7 +2792,7 @@ def build_report_and_zip(
         f"- **Generated (UTC):** `{_utc()}`",
         f"- **Code digest:** `{code_digest(root)}`",
         f"- **Split:** `{SPLIT_VERSION}` (`{preflight_info['split_fingerprint']}`), parent `classification_v2` (`{PARENT_FINGERPRINT}`), `native_union_v1` (`{NATIVE_INDEX_SHA256}`)",
-        f"- **Recipe:** `512×512`, `BF16`, AdamW (backbone `5e-5`, head `5e-4`, wd `0.03`), effective batch `{policy.effective_batch}`, max `{policy.epochs}` epochs, patience `{policy.patience}`, seed `{policy.seed}`",
+        f"- **Recipe:** `512×512`, `BF16`, AdamW (backbone `5e-5`, head `5e-4`, wd `0.03`), effective batch `{policy.effective_batch}`, max `{policy.epochs}` epochs, patience `{policy.patience}`, seed `{policy.seed}`, CAM base `{VIEW_CAM_BASE['original']}` orig / `{VIEW_CAM_BASE['cropped']}` crop / `{VIEW_CAM_BASE['segmented']}` seg (cosine decay to `0` at epoch `{policy.epochs}`)",
         f"- **SEEDRA Predeclared Target:** `>= 90.0%` joint validation accuracy (`>= {SEEDRA_TARGET_CORRECT}/{TARGET_VAL}` correct at the selected checkpoint)",
         f"- **Region derivation note (SEEDRA):** {REGION_DERIVATION_NOTE}",
         "",
@@ -3447,6 +3449,7 @@ def run_queue(
                 "split_version": SPLIT_VERSION,
                 "split_fingerprint": split_fp,
                 "training_policy": pol.to_dict(),
+                "view_cam_base": VIEW_CAM_BASE,
                 "transform_spec": TRANSFORM_SPEC,
                 "region_derivation": REGION_DERIVATION_NOTE,
                 "models": [m.to_dict() for m in MODEL_SPECS],

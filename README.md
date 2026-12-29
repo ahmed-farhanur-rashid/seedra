@@ -35,7 +35,7 @@ Of **5,190** inventoried files, **5,050** are eligible after excluding **140** q
 
 ## Eight-Model Matched-Baselines Suite
 
-All eight models train at `512 × 512`, `BF16`, deterministic CUDA, AdamW (backbone LR `5e-5`, head LR `5e-4`, weight decay `0.03`), effective batch `32` (`4 × 8`), max `30` epochs, early-stopping patience `8`, seed `42`, under identical keyed pre-normalization RGB data draws, inverse-square-root joint-class weighting, and cosine-decayed signed-magnitude Grad-CAM background supervision. Only `seedra` adds the learned FPN foreground head and `0.1` auxiliary mask loss.
+All eight models train at `512 × 512`, `BF16`, deterministic CUDA, AdamW (backbone LR `5e-5`, head LR `5e-4`, weight decay `0.03`), effective batch `32` (`4 × 8`), max `30` epochs, early-stopping patience `8`, seed `42`, under identical keyed pre-normalization RGB data draws, inverse-square-root joint-class weighting, and cosine-decayed signed-magnitude Grad-CAM background supervision (`0.10` original / `0.05` crop / `0.0` segmented → `0.0` at epoch 30). Only `seedra` adds the learned FPN foreground head and `0.1` auxiliary mask loss.
 
 | Order | `--model` Key | Model | Registry Encoder | Head | Normalization (`mean` / `std`) |
 |---:|---|---|---|---|---|
