@@ -234,3 +234,39 @@ Keep the exact source snapshot, dependency lock, configuration, device details, 
 [Figure 7](figures/07-evaluation.svg) · Development and confirmatory evaluation. All training records contribute to fitting and the full validation set supports checkpoint and model selection. Optional temperature fitting reuses validation predictions after selection. Final inference requires frozen checkpoint identities and separate authorization. Raw probabilities remain the primary analysis.
 
 The [generator](figures/draw.py) writes editable SVGs here. See the [runbook](runbook.md#figure-exports) for publication exports.
+
+---
+
+## 10. Active 224×224 RGB-only SEEDRA Campaign 2 (`seedra_224_burst_70_15_15_v2`)
+
+Sections 1–9 above record the frozen parent `classification_v2` / 512×512 DINOv3 study specification. The active 224×224 eight-model campaign uses the burst-grouped 70/15/15 split (`classification_v4_burst_70_15_15`, fingerprint `119b450c9954ee134bf4deac4e018d04b877adcd07e86789751c0545eb9e068f`, `3,535 / 757 / 758` across 76 indivisible burst super-groups) with [revised_seedra.py](../src/models/revised_seedra.py) and [campaign.py](../src/training/campaign.py). Campaign 1 (`seedra_224_burst_70_15_15_v1`, 30 epochs, patience 8, backbone LR $5\times10^{-5}$) is archived under `results/archive/2026-12-30_campaign1_224_burst_70_15_15/` and `models/archive/2026-12-30_campaign1_224_burst_70_15_15/`.
+
+### Revised SEEDRA architecture (`gated_residual_adaptive_photometry_v2`, 28,923,603 params)
+
+Using ConvNeXt-Tiny (`convnext_tiny.in12k_ft_in1k`, stage feature shapes $96\times56\times56$, $192\times28\times28$, $384\times14\times14$, $768\times7\times7$ at $224\times224$ and native pooled vector $g_0\in\mathbb R^{768}$, $d=192$):
+
+1. **Internal foreground support & spatial cross-attention.** The lightweight FPN `ForegroundMaskHead` predicts soft support $S_0\in[0,1]^{56\times56}$ inside valid letterbox content (supervised with $0.1\times\frac{1}{2}(\mathrm{BCE}+\mathrm{Dice})$ during training only). A $3\times3$ min-pool defines soft interior and boundary bands. Ten non-photometric evidence tokens ($D_1^+,D_1^-,D_2^+,D_2^-,M_{2,\text{bnd}},M_{2,\text{int}},M_{3,\text{bnd}},M_{3,\text{int}},g,C_{\text{deep}}$) attend to three learned attribute queries $Q\in\mathbb R^{3\times192}$ via 4-head cross-attention and residual LayerNorm:
+   $$
+   Z^{\text{spatial}}=\operatorname{LN}\!\left(Q+\operatorname{MHA}(Q, T_{1:10}, T_{1:10})\right)\in\mathbb R^{3\times192}.
+   $$
+2. **Post-LayerNorm adaptive photometric reliability gating (Improvement B).** Foreground RGB pixels weighted by upsampled $S_0$ yield eight FP32 Lab/HSV moments $u\in\mathbb R^8$ and validity flag $v_P\in\{0,1\}$. Invalid inputs are zeroed before and after $c_P=\operatorname{LN}_P(W_P u+b_P)\in\mathbb R^{192}$. A lightweight two-layer MLP (`384 -> 64 -> 3`, GELU, 24,835 params) computes per-sample, attribute-specific photometric reliability strictly from RGB-derived features:
+   $$
+   r=\mathbf 1[v_P]\cdot\sigma\!\left(W_{p,2}\operatorname{GELU}\!\left(W_{p,1}[g\Vert c_P]+b_{p,1}\right)+b_{p,2}\right)\in[0,1]^3,
+   \qquad
+   Z_a = Z_a^{\text{spatial}} + r_a\,c_P.
+   $$
+   Applying $r_a$ after `out_norm` prevents subsequent LayerNorm from undoing gate suppression, and excluding photometric tokens from `MHA` guarantees invalid photometric evidence contributes identically zero with no token-ID or attention-bias leakage.
+3. **Attribute-specific gated residual classification (Improvement A).** Each attribute $a\in\{\text{license\_status},\text{crop\_type},\text{quality}\}$ combines a direct native-backbone linear classifier (comparable to the matched ConvNeXt-Tiny baseline) with a learnably gated specialized evidence correction (initialized at $\gamma_a^{\text{logit}}=\ln(0.15/0.85)\approx-1.7346$, $\sigma(\gamma_a^{\text{logit}})=0.15$, with no detaching of $g_0$):
+   $$
+   \ell_a^{\text{base}}=W_a^{\text{base}} g_0 + b_a^{\text{base}},
+   \qquad
+   \ell_a^{\text{corr}}=\operatorname{MLP}_a([g\Vert Z_a]),
+   \qquad
+   \ell_a = \ell_a^{\text{base}} + \sigma(\gamma_a^{\text{logit}})\,\ell_a^{\text{corr}}.
+   $$
+   All three binary attribute heads retain the product-based 8-class joint probability formulation and RGB-only inference contract.
+
+### Shared Campaign 2 optimization schedule (uniform across all 8 models)
+
+- **Budget & optimization:** $224\times224$, BF16, AdamW (weight decay $0.03$, zero decay on $\le 1\text{D}$/bias/GRN including scalar gates), backbone LR $2.5\times10^{-5}$, head/readout LR $5\times10^{-4}$, microbatch $4\times8$ accumulation (effective batch $32$), max $50$ epochs, early-stopping patience $12$, seed $42$.
+- **Decoupled cosine horizons:** Learning-rate cosine spans all $50$ epochs ($7.5\%$ linear warmup, $5,550$ total updates at $111$ steps/epoch). Signed-magnitude Grad-CAM background regularization (`0.05` original fallback, `0.025` cropped, `0.0` segmented; $2\text{ px}$ dilation) decays independently on a $30$-epoch cosine horizon: $\lambda_{\text{CAM}}(e)=\frac{1}{2}(1+\cos(\pi(e-1)/29))$ for $1\le e < 30$ and exact $0$ for all $e\ge 30$ (no cosine rebound).

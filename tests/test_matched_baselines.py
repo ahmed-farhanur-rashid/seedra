@@ -75,10 +75,13 @@ from seedra.data.split_burst import (
     load_split_burst,
     split_burst_dir,
 )
+from seedra.models.classifier import probabilities
 from seedra.models.pins import ALL_ENCODERS
 from seedra.models.revised_seedra import (
     MODEL_KEYS,
     MODEL_SPECS,
+    READOUT_REVISION,
+    RESIDUAL_GATE_INIT,
     RgbModel,
     _to_spatial_cam_pair,
     build_model_config,
@@ -86,10 +89,15 @@ from seedra.models.revised_seedra import (
     gradcam_bg_penalty_per_sample,
     load_rgb_predictor,
     mask_supervision_loss,
+    optimizer_for_rgb_model,
 )
 from seedra.schema import ATTRS, file_hash, fingerprint, joint_id, vocabulary
 from seedra.training.campaign import (
+    CAMPAIGN_ID,
+    DEFAULT_BACKBONE_LR,
+    DEFAULT_CAM_EPOCHS,
     DEFAULT_EPOCHS,
+    DEFAULT_HEAD_LR,
     DEFAULT_PATIENCE,
     DEFAULT_SIZE,
     VAL_METRICS_SCHEMA,
@@ -149,12 +157,24 @@ def test_final_8model_lineup_order_and_7_encoders():
     assert len(distinct_encoders) == 7
     assert get_model_spec("seedra").encoder_key == "convnext_tiny"
     assert get_model_spec("convnext_tiny").encoder_key == "convnext_tiny"
+    assert CAMPAIGN_ID == "seedra_224_burst_70_15_15_v2"
     assert DEFAULT_SIZE == 224
-    assert DEFAULT_EPOCHS == 30
-    assert DEFAULT_PATIENCE == 8
+    assert DEFAULT_EPOCHS == 50
+    assert DEFAULT_PATIENCE == 12
+    assert DEFAULT_CAM_EPOCHS == 30
+    assert DEFAULT_BACKBONE_LR == pytest.approx(2.5e-5)
+    assert DEFAULT_HEAD_LR == pytest.approx(5e-4)
     assert scale_dilation_px(224, 4) == 2
     for spec in MODEL_SPECS:
         assert 224 in ALL_ENCODERS[spec.encoder_key].sizes
+        cfg = build_model_config(ROOT, spec, pretrained=False, device="cpu", precision="fp32")
+        assert cfg.training.epochs == 50
+        assert cfg.training.patience == 12
+        assert cfg.training.backbone_lr == pytest.approx(2.5e-5)
+        assert cfg.training.lr == pytest.approx(5e-4)
+        assert cfg.training.weight_decay == pytest.approx(0.03)
+        assert cfg.training.warmup == pytest.approx(0.075)
+        assert cfg.training.batch == 4 and cfg.training.accumulation == 8
 
 
 @pytest.mark.skipif(not HAS_V3_DATA, reason="historical v3 split not present")
@@ -625,6 +645,157 @@ def test_cam_cls_and_aux_loss_finite_nonzero_grads_all_8_models():
         )
 
 
+def test_seedra_gated_residual_adaptive_photometry_and_param_groups(monkeypatch):
+    """Verify SEEDRA Improvements A & B: tensor dims, independent gates, dual-pathway grads,
+    exact zero invalid-token masking, post-LN gate suppression, joint probs, params, and AdamW groups."""
+    import seedra.models.revised_seedra as rs_mod
+
+    spec_s = get_model_spec("seedra")
+    cfg_s = build_model_config(ROOT, spec_s, pretrained=False, device="cpu", precision="fp32")
+    model = RgbModel(cfg_s, spec_s, allow_weights=False, restore=False).train()
+    ro = model.readout
+    assert ro is not None
+
+    # 1. Exact parameter count and lightweight overhead (+29,260 over Campaign 1's 28,894,343).
+    total_params = sum(p.numel() for p in model.parameters())
+    trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    assert total_params == trainable_params == 28_923_603
+    assert total_params - 28_894_343 == 29_260
+
+    # 2. Independent attribute residual gates initialized inside [0.1, 0.2] (~0.15).
+    init_gates = ro.effective_residual_gates()
+    assert list(init_gates.keys()) == list(ATTRS)
+    for a in ATTRS:
+        assert 0.10 <= init_gates[a] <= 0.20
+        assert init_gates[a] == pytest.approx(RESIDUAL_GATE_INIT, abs=1e-6)
+    assert len({id(ro.residual_gate_logits[a]) for a in ATTRS}) == 3
+
+    # 3. Optimizer parameter-group membership across SEEDRA and all 7 baselines.
+    opt_s = optimizer_for_rgb_model(model, cfg_s)
+    param_to_group: dict[int, dict[str, object]] = {}
+    for g in opt_s.param_groups:
+        for p in g["params"]:
+            param_to_group[id(p)] = g
+    for name, p in model.named_parameters():
+        grp = param_to_group[id(p)]
+        if name.startswith("encoder."):
+            assert grp["lr"] == pytest.approx(2.5e-5), name
+        else:
+            assert grp["lr"] == pytest.approx(5e-4), name
+        if p.ndim <= 1 or name.endswith(".bias") or ".grn." in name:
+            assert grp["weight_decay"] == 0.0, name
+        else:
+            assert grp["weight_decay"] == pytest.approx(0.03), name
+    # Specifically verify newly added SEEDRA classifiers & gates belong to head group (5e-4).
+    for a in ATTRS:
+        assert param_to_group[id(ro.base_heads[a].weight)]["lr"] == pytest.approx(5e-4)
+        assert param_to_group[id(ro.base_heads[a].weight)]["weight_decay"] == pytest.approx(0.03)
+        assert param_to_group[id(ro.base_heads[a].bias)]["lr"] == pytest.approx(5e-4)
+        assert param_to_group[id(ro.base_heads[a].bias)]["weight_decay"] == 0.0
+        assert param_to_group[id(ro.residual_gate_logits[a])]["lr"] == pytest.approx(5e-4)
+        assert param_to_group[id(ro.residual_gate_logits[a])]["weight_decay"] == 0.0
+    assert param_to_group[id(ro.photo_gate[0].weight)]["lr"] == pytest.approx(5e-4)
+    assert param_to_group[id(ro.photo_gate[2].weight)]["lr"] == pytest.approx(5e-4)
+
+    for bspec in MODEL_SPECS[1:]:
+        bcfg = build_model_config(ROOT, bspec, pretrained=False, device="cpu", precision="fp32")
+        bm = RgbModel(bcfg, bspec, allow_weights=False, restore=False)
+        bopt = optimizer_for_rgb_model(bm, bcfg)
+        bmap = {id(p): g for g in bopt.param_groups for p in g["params"]}
+        for name, p in bm.named_parameters():
+            exp_lr = 2.5e-5 if name.startswith("encoder.") else 5e-4
+            assert bmap[id(p)]["lr"] == pytest.approx(exp_lr), f"{bspec.key}:{name}"
+        del bm, bopt
+
+    # 4. Forward tensor dimensions, exact residual formula, normalized joint probs, dual-pathway grads.
+    gen = torch.Generator().manual_seed(99)
+    x = torch.randn(2, 3, 224, 224, generator=gen)
+    content = torch.ones(2, 1, 224, 224)
+    support_s0 = torch.ones(2, 1, 56, 56)
+    targets = {a: torch.tensor([0, 1]) for a in ATTRS}
+
+    logits, aux = model(x, content, return_aux=True, override_support_s0=support_s0)
+    assert aux["token_valid"].shape == (2, 10)
+    assert aux["photo_valid"].shape == (2,) and bool(aux["photo_valid"].all())
+    assert aux["photo_gates"].shape == (2, 3)
+    assert (aux["photo_gates"] > 0.0).all() and (aux["photo_gates"] < 1.0).all()
+    for a in ATTRS:
+        assert aux["base_logits"][a].shape == (2, 2)
+        assert aux["correction_logits"][a].shape == (2, 2)
+        assert logits[a].shape == (2, 2)
+        expected_l = (
+            aux["base_logits"][a].float()
+            + aux["residual_gates"][a] * aux["correction_logits"][a].float()
+        )
+        assert torch.allclose(logits[a], expected_l, atol=1e-6)
+
+    pr = probabilities(logits, ATTRS)
+    assert pr["joint"].shape == (2, 8)
+    assert torch.allclose(pr["joint"].sum(dim=-1), torch.ones(2), atol=1e-6)
+    assert bool((pr["joint"] >= 0.0).all() and torch.isfinite(pr["joint"]).all())
+
+    loss = sum(torch.nn.functional.cross_entropy(logits[a], targets[a]) for a in ATTRS) / 3.0
+    model.zero_grad(set_to_none=True)
+    loss.backward()
+    for a in ATTRS:
+        assert ro.base_heads[a].weight.grad.abs().max().item() > 0.0
+        assert ro.heads[a][0].weight.grad.abs().max().item() > 0.0
+        assert ro.residual_gate_logits[a].grad.abs().max().item() > 0.0
+    assert ro.photo_gate[0].weight.grad.abs().max().item() > 0.0
+    assert ro.photo_gate[2].weight.grad.abs().max().item() > 0.0
+    assert ro.color_abs[0].weight.grad.abs().max().item() > 0.0
+    assert ro.attn.in_proj_weight.grad.abs().max().item() > 0.0
+    assert all(
+        torch.isfinite(p.grad).all().item() for p in model.parameters() if p.grad is not None
+    )
+
+    # 5. Invalid photometric token contributes EXACT ZERO (bit-identical under arbitrary garbage!).
+    model.eval()
+    garbage_val = [1000.0]
+
+    def _fake_rgb_stats(rgb_01, support_w, *, eps_mass=1e-4):
+        stats = torch.full((rgb_01.shape[0], 8), garbage_val[0], device=rgb_01.device)
+        stats[1] = 0.25  # sample 1 stays valid and fixed
+        valid = torch.tensor([False, True], device=rgb_01.device)
+        return stats, valid
+
+    monkeypatch.setattr(rs_mod, "rgb_to_lab_hsv_stats", _fake_rgb_stats)
+    with torch.no_grad():
+        l_g1, a_g1 = model(x, content, return_aux=True, override_support_s0=support_s0)
+        garbage_val[0] = -500.0
+        l_g2, a_g2 = model(x, content, return_aux=True, override_support_s0=support_s0)
+    assert bool(a_g1["photo_valid"][0]) is False and bool(a_g1["photo_valid"][1]) is True
+    assert torch.equal(a_g1["photo_gates"][0], torch.zeros(3))
+    assert torch.equal(a_g2["photo_gates"][0], torch.zeros(3))
+    for a in ATTRS:
+        assert torch.equal(l_g1[a][0], l_g2[a][0]), f"invalid photo leaked into {a} logits"
+        assert torch.equal(a_g1["correction_logits"][a][0], a_g2["correction_logits"][a][0])
+
+    # 6. Photometric gate suppression actually changes evidence contribution (no LayerNorm cancellation)
+    #    and operates independently per attribute!
+    monkeypatch.undo()
+    with torch.no_grad():
+        orig_bias = ro.photo_gate[2].bias.clone()
+        ro.photo_gate[2].bias.fill_(-30.0)
+        l_off, a_off = model(x, content, return_aux=True, override_support_s0=support_s0)
+        ro.photo_gate[2].bias.fill_(30.0)
+        l_on, a_on = model(x, content, return_aux=True, override_support_s0=support_s0)
+        ro.photo_gate[2].bias.copy_(torch.tensor([30.0, 30.0, -30.0]))
+        l_qoff, _a_qoff = model(x, content, return_aux=True, override_support_s0=support_s0)
+        ro.photo_gate[2].bias.copy_(orig_bias)
+
+    assert float(a_off["photo_gates"].max().item()) < 1e-6
+    assert float(a_on["photo_gates"].min().item()) > 1.0 - 1e-6
+    for a in ATTRS:
+        diff = float((a_on["correction_logits"][a] - a_off["correction_logits"][a]).abs().max())
+        assert diff > 1e-3, f"photometric gate suppression had no effect on {a}"
+    # Suppressing only `quality` leaves `license_status` and `crop_type` bit-identical while changing `quality`.
+    assert torch.equal(l_qoff["license_status"], l_on["license_status"])
+    assert torch.equal(l_qoff["crop_type"], l_on["crop_type"])
+    assert torch.allclose(l_qoff["quality"], l_off["quality"], atol=1e-6)
+    assert float((l_qoff["quality"] - l_on["quality"]).abs().max().item()) > 1e-4
+
+
 def test_weight_pin_guard_and_cosine_cam_schedule():
     spec = get_model_spec("densenet201")
     cfg = build_model_config(ROOT, spec, pretrained=True, device="cpu", precision="fp32")
@@ -640,86 +811,93 @@ def test_weight_pin_guard_and_cosine_cam_schedule():
     with pytest.raises(ValueError, match="spec encoder"):
         RgbModel(wrong_cfg, spec, allow_weights=False, restore=False)
 
-    assert DEFAULT_EPOCHS == 30
-    assert DEFAULT_PATIENCE == 8
+    assert DEFAULT_EPOCHS == 50
+    assert DEFAULT_PATIENCE == 12
+    assert DEFAULT_CAM_EPOCHS == 30
+    assert DEFAULT_BACKBONE_LR == pytest.approx(2.5e-5)
+    assert DEFAULT_HEAD_LR == pytest.approx(5e-4)
     assert VIEW_CAM_BASE == {"original": 0.05, "cropped": 0.025, "segmented": 0.0}
 
     mid_decay = 0.5 * (1.0 + math.cos(math.pi * (15 - 1) / (30 - 1)))
     assert cosine_cam_decay(1, 30) == pytest.approx(1.0)
     assert cosine_cam_decay(15, 30) == pytest.approx(mid_decay, rel=1e-12)
-    assert cosine_cam_decay(30, 30) == pytest.approx(0.0, abs=1e-12)
+    # Exact 0.0 at epoch 30 and MUST remain exact 0.0 through epoch 50 (no cosine rebound!).
+    for ep in (30, 31, 35, 40, 50):
+        assert cosine_cam_decay(ep, 30) == 0.0
+        assert view_cam_lambda(ep, "original", 30) == 0.0
+        assert view_cam_lambda(ep, "cropped", 30) == 0.0
+        assert view_cam_lambda(ep, "segmented", 30) == 0.0
     assert view_cam_lambda(1, "original", 30) == pytest.approx(0.05)
     assert view_cam_lambda(1, "cropped", 30) == pytest.approx(0.025)
     assert view_cam_lambda(1, "segmented", 30) == pytest.approx(0.0)
-    assert view_cam_lambda(30, "original", 30) == pytest.approx(0.0, abs=1e-12)
-    assert view_cam_lambda(30, "cropped", 30) == pytest.approx(0.0, abs=1e-12)
 
 
-def test_live_3330_step_lr_scheduler_trace_and_resume():
-    """Verify exact live 3,330-step (111 steps/ep, warm=250) LR trace and ep-15 resume parity."""
+def test_live_5550_step_lr_scheduler_trace_and_resume():
+    """Verify exact live 5,550-step (50 epochs x 111 steps/ep, warm=416) LR trace and ep-25 resume."""
     spec = get_model_spec("convnext_tiny")
     cfg = build_model_config(
         ROOT,
         spec,
         size=224,
         view="cropped",
-        epochs=30,
-        patience=8,
+        epochs=50,
+        patience=12,
         pretrained=False,
         device="cpu",
         precision="fp32",
     )
+    assert cfg.training.backbone_lr == pytest.approx(2.5e-5)
+    assert cfg.training.lr == pytest.approx(5e-4)
 
     def _build():
         p_bb = torch.nn.Parameter(torch.zeros(1))
         p_hd = torch.nn.Parameter(torch.zeros(1))
-        opt = torch.optim.AdamW([{"params": [p_bb], "lr": 5e-5}, {"params": [p_hd], "lr": 5e-4}])
+        opt = torch.optim.AdamW([{"params": [p_bb], "lr": 2.5e-5}, {"params": [p_hd], "lr": 5e-4}])
         sched, total_steps, warm = make_cosine_lr_scheduler(opt, cfg, steps_per_epoch=111)
-        assert total_steps == 3330
-        assert warm == 250
+        assert total_steps == 5550
+        assert warm == 416
         return opt, sched
 
     opt, sched = _build()
     full_trace: dict[int, tuple[int, float, int, float]] = {}
-    saved_ep15 = None
-    for ep in range(1, 31):
-        s0, f0 = sched.last_epoch, opt.param_groups[0]["lr"] / 5e-5
+    saved_ep25 = None
+    for ep in range(1, 51):
+        s0, f0 = sched.last_epoch, opt.param_groups[0]["lr"] / 2.5e-5
         for _ in range(111):
             opt.step()
             sched.step()
-        s1, f1 = sched.last_epoch, opt.param_groups[0]["lr"] / 5e-5
+        s1, f1 = sched.last_epoch, opt.param_groups[0]["lr"] / 2.5e-5
         full_trace[ep] = (s0, f0, s1, f1)
-        if ep == 15:
-            saved_ep15 = (opt.state_dict(), sched.state_dict())
+        if ep == 25:
+            saved_ep25 = (opt.state_dict(), sched.state_dict())
 
-    assert full_trace[1][0] == 0 and full_trace[1][1] == pytest.approx(1 / 250, abs=1e-12)
-    assert full_trace[1][2] == 111 and full_trace[1][3] == pytest.approx(112 / 250, abs=1e-12)
-    assert full_trace[15][0] == 1554 and full_trace[15][1] == pytest.approx(0.619201, abs=1e-6)
-    assert full_trace[15][2] == 1665 and full_trace[15][3] == pytest.approx(0.563577, abs=1e-6)
-    assert full_trace[30][0] == 3219 and full_trace[30][1] == pytest.approx(0.003201, abs=1e-6)
-    assert full_trace[30][2] == 3330 and full_trace[30][3] == pytest.approx(0.0, abs=1e-12)
+    assert full_trace[1][0] == 0 and full_trace[1][1] == pytest.approx(1 / 416, abs=1e-12)
+    assert full_trace[1][2] == 111 and full_trace[1][3] == pytest.approx(112 / 416, abs=1e-12)
+    assert full_trace[30][2] == 3330 and full_trace[30][3] > 0.35  # LR still active past CAM ep 30!
+    assert full_trace[50][2] == 5550 and full_trace[50][3] == pytest.approx(0.0, abs=1e-12)
 
     opt_r, sched_r = _build()
-    opt_r.load_state_dict(saved_ep15[0])
-    sched_r.load_state_dict(saved_ep15[1])
-    for ep in range(16, 31):
-        s0, f0 = sched_r.last_epoch, opt_r.param_groups[0]["lr"] / 5e-5
+    opt_r.load_state_dict(saved_ep25[0])
+    sched_r.load_state_dict(saved_ep25[1])
+    for ep in range(26, 51):
+        s0, f0 = sched_r.last_epoch, opt_r.param_groups[0]["lr"] / 2.5e-5
         for _ in range(111):
             opt_r.step()
             sched_r.step()
-        s1, f1 = sched_r.last_epoch, opt_r.param_groups[0]["lr"] / 5e-5
+        s1, f1 = sched_r.last_epoch, opt_r.param_groups[0]["lr"] / 2.5e-5
         assert (s0, s1) == (full_trace[ep][0], full_trace[ep][2])
         assert f0 == pytest.approx(full_trace[ep][1], abs=1e-15)
         assert f1 == pytest.approx(full_trace[ep][3], abs=1e-15)
 
 
 @pytest.mark.skipif(not HAS_REAL_DATA, reason="burst-grouped v4 split not present")
-def test_patience8_resume_skip_eval_non_overwrite_hf_export_and_sanitized_zip(
+def test_patience12_resume_skip_eval_non_overwrite_hf_export_and_sanitized_zip(
     tmp_path, monkeypatch
 ):
-    """End-to-end 224px verification: patience=8 across resume, skip completed, historical 512px &
-    doubled-CAM incompatibility rejection, HF export, byte-identical evaluate_only, reliability
-    diagram, bad Usta recall, Seed-Shaped Occl. + Tiled BG-Only, dashboard render, and clean ZIP."""
+    """End-to-end 224px Campaign 2 verification: patience=12 across resume, skip completed,
+    Campaign 1 / 512px / doubled-CAM incompatibility rejection, gate telemetry, HF export,
+    byte-identical evaluate_only, reliability diagram, bad Usta recall, Seed-Shaped Occl. +
+    Tiled BG-Only, dashboard render, and clean ZIP."""
     rows, mapping, groups, dev_waves, index, manifest_sha, split_fp, _ = load_split_burst(ROOT)
     sub_train = _stratified_subset(rows, mapping, "train", 3)
     sub_val = _stratified_subset(rows, mapping, "val", 1)
@@ -734,7 +912,7 @@ def test_patience8_resume_skip_eval_non_overwrite_hf_export_and_sanitized_zip(
     prec = "bf16" if device == "cuda" else "fp32"
     m_base = tmp_path / "models"
     r_base = tmp_path / "results"
-    pol = TrainingPolicy(epochs=20, patience=8, size=224, workers=0, seed=42)
+    pol = TrainingPolicy(epochs=25, patience=12, size=224, workers=0, seed=42)
 
     import seedra.training.campaign as camp
 
@@ -780,6 +958,25 @@ def test_patience8_resume_skip_eval_non_overwrite_hf_export_and_sanitized_zip(
                     "content_mass": 1.0,
                     "bg_mass": 0.1,
                 },
+                "seedra_gates": {
+                    "residual_gates": {
+                        "license_status": 0.16,
+                        "crop_type": 0.15,
+                        "quality": 0.18,
+                    },
+                    "photo_valid_count": 4,
+                    "photo_invalid_count": 0,
+                    "photo_gate_mean": {
+                        "license_status": 0.55,
+                        "crop_type": 0.52,
+                        "quality": 0.48,
+                    },
+                    "photo_gate_std": {
+                        "license_status": 0.05,
+                        "crop_type": 0.04,
+                        "quality": 0.06,
+                    },
+                },
             }
         f1_val = 0.25 if epoch == 1 else 0.50
         return {
@@ -811,6 +1008,25 @@ def test_patience8_resume_skip_eval_non_overwrite_hf_export_and_sanitized_zip(
                 "content_mass": 0.0,
                 "bg_mass": 0.0,
             },
+            "seedra_gates": {
+                "residual_gates": {
+                    "license_status": 0.16,
+                    "crop_type": 0.15,
+                    "quality": 0.18,
+                },
+                "photo_valid_count": 8,
+                "photo_invalid_count": 0,
+                "photo_gate_mean": {
+                    "license_status": 0.54,
+                    "crop_type": 0.51,
+                    "quality": 0.47,
+                },
+                "photo_gate_std": {
+                    "license_status": 0.04,
+                    "crop_type": 0.03,
+                    "quality": 0.05,
+                },
+            },
         }
 
     spec_s = get_model_spec("seedra")
@@ -819,8 +1035,8 @@ def test_patience8_resume_skip_eval_non_overwrite_hf_export_and_sanitized_zip(
         spec_s,
         batch=4,
         accumulation=1,
-        epochs=20,
-        patience=8,
+        epochs=25,
+        patience=12,
         size=224,
         seed=42,
         workers=0,
@@ -857,18 +1073,27 @@ def test_patience8_resume_skip_eval_non_overwrite_hf_export_and_sanitized_zip(
         r_pause["status"] == "interrupted" and r_pause["epoch"] == 6 and r_pause["best_epoch"] == 2
     )
 
-    # Historical 512px or doubled-CAM metadata MUST be refused on resume!
+    # Campaign 1, historical 512px, or doubled-CAM metadata MUST be refused on resume!
     meta_p = r_base / "seedra/metadata.json"
     orig_meta_text = meta_p.read_text()
     for mutated in (
         {"size": 512},
         {"view_cam_base": {"original": 0.10, "cropped": 0.05, "segmented": 0.0}},
+        {"campaign": "seedra_224_burst_70_15_15_v1"},
+        {"backbone_lr": 5e-5},
+        {"readout_revision": None},
     ):
         d_m = json.loads(orig_meta_text)
         if "size" in mutated:
             d_m["identity"]["config"]["data"]["size"] = 512
-        else:
+        elif "view_cam_base" in mutated:
             d_m["identity"]["view_cam_base"] = mutated["view_cam_base"]
+        elif "campaign" in mutated:
+            d_m["identity"]["campaign"] = mutated["campaign"]
+        elif "backbone_lr" in mutated:
+            d_m["identity"]["config"]["training"]["backbone_lr"] = mutated["backbone_lr"]
+        else:
+            d_m["identity"]["readout_revision"] = None
         meta_p.write_text(json.dumps(d_m))
         with pytest.raises(ValueError, match="incompatible resume"):
             train_model(
@@ -890,7 +1115,7 @@ def test_patience8_resume_skip_eval_non_overwrite_hf_export_and_sanitized_zip(
             )
     meta_p.write_text(orig_meta_text)
 
-    # Resume -> exact patience=8 stop at epoch 10 (best=2 + 8).
+    # Resume -> exact patience=12 stop at epoch 14 (best=2 + 12).
     r_done = train_model(
         ROOT,
         spec_s,
@@ -908,7 +1133,7 @@ def test_patience8_resume_skip_eval_non_overwrite_hf_export_and_sanitized_zip(
         progress_factory=None,
         require_resume=True,
     )
-    assert r_done["status"] == "completed" and r_done["epochs_completed"] == 10
+    assert r_done["status"] == "completed" and r_done["epochs_completed"] == 14
     assert r_done["stopped_by_patience"] is True
 
     # Completed run skips cleanly.
@@ -932,14 +1157,14 @@ def test_patience8_resume_skip_eval_non_overwrite_hf_export_and_sanitized_zip(
     # Train 1-epoch matched ConvNeXt-Tiny baseline.
     monkeypatch.setattr(camp, "_run_epoch", real_run_epoch)
     spec_b = get_model_spec("convnext_tiny")
-    pol_b = TrainingPolicy(epochs=1, patience=8, size=224, workers=0, seed=42)
+    pol_b = TrainingPolicy(epochs=1, patience=12, size=224, workers=0, seed=42)
     cfg_b = build_model_config(
         ROOT,
         spec_b,
         batch=4,
         accumulation=1,
         epochs=1,
-        patience=8,
+        patience=12,
         size=224,
         seed=42,
         workers=0,
@@ -988,6 +1213,10 @@ def test_patience8_resume_skip_eval_non_overwrite_hf_export_and_sanitized_zip(
     assert p_out["model_key"] == "seedra"
     assert abs(sum(p_out["joint_probabilities"]) - 1.0) < 1e-5
     assert p_out["mask_coverage"] is not None
+    assert set(p_out["residual_gates"]) == set(ATTRS)
+    assert set(p_out["photo_gates"]) == set(ATTRS)
+    hf_cfg = json.loads((hf_dir / "config.json").read_text())
+    assert hf_cfg["schema"] == 2 and hf_cfg["readout_revision"] == READOUT_REVISION
 
     # Seed training settings sentinels & snapshot hashes before evaluation.
     (r_base / "study_settings.json").write_text('{"sentinel": "keep-settings"}\n')
@@ -1034,7 +1263,14 @@ def test_patience8_resume_skip_eval_non_overwrite_hf_export_and_sanitized_zip(
     assert (r_base / "seedra/confusion_matrix.png").is_file()
     assert (r_base / "seedra/val_predictions.csv").is_file()
     ep_rows = list(csv.DictReader((r_base / "seedra/epoch_log.csv").open()))
-    assert len(ep_rows) == 10 and "val_nll" in ep_rows[0]
+    assert len(ep_rows) == 14 and "val_nll" in ep_rows[0]
+    assert ep_rows[0]["gate_license"] != "" and ep_rows[0]["val_photo_gate_quality"] != ""
+    ep_rows_b = list(csv.DictReader((r_base / "convnext_tiny/epoch_log.csv").open()))
+    assert ep_rows_b[0]["gate_license"] == "" and ep_rows_b[0]["val_photo_gate_quality"] == ""
+    assert evals["seedra"]["seedra_gate_summary"] is not None
+    assert set(evals["seedra"]["seedra_gate_summary"]["residual_gates"]) == set(ATTRS)
+    assert len(evals["seedra"]["seedra_gate_summary"]["photo_gates_by_class"]) == 8
+    assert evals["convnext_tiny"]["seedra_gate_summary"] is None
 
     bg_diag = run_bg_swap_diagnostic(
         ROOT,
@@ -1097,6 +1333,8 @@ def test_patience8_resume_skip_eval_non_overwrite_hf_export_and_sanitized_zip(
 
     report_txt = (r_base / "REPORT.md").read_text()
     assert "DEVELOPMENT VALIDATION ONLY" in report_txt
+    assert CAMPAIGN_ID in report_txt
+    assert "SEEDRA Gate Telemetry" in report_txt
     assert "seedra_minus_convnext_tiny" in report_txt
     assert "Holm–Bonferroni" in report_txt
     assert "Seed-Shaped Occl." in report_txt

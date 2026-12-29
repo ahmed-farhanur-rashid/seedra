@@ -199,11 +199,20 @@ def test_src_train_cli_help_status_and_dry_run():
     if (ROOT / "data/splits/classification_v4_burst_70_15_15/split.json").is_file():
         all_plan = json.loads(_run_src_train("--root", ROOT, "--dry-run").stdout)
         assert all_plan["writes"] is False
+        assert all_plan["campaign"] == "seedra_224_burst_70_15_15_v2"
         assert all_plan["split_version"] == "classification_v4_burst_70_15_15"
         assert all_plan["split_counts"] == {"train": 3535, "val": 757, "test": 758}
+        assert all_plan["schedule"]["lr_backbone"] == pytest.approx(2.5e-5)
+        assert all_plan["schedule"]["lr_head"] == pytest.approx(5e-4)
+        assert all_plan["schedule"]["lr_horizon_epochs"] == 50
+        assert all_plan["schedule"]["cam_horizon_epochs"] == 30
         assert [m["key"] for m in all_plan["models"]] == list(MODEL_KEYS)
         assert all(
-            m["size"] == 224 and m["epochs"] == 30 and m["patience"] == 8
+            m["size"] == 224
+            and m["epochs"] == 50
+            and m["patience"] == 12
+            and m["cam_horizon_epochs"] == 30
+            and m["lr_backbone"] == pytest.approx(2.5e-5)
             for m in all_plan["models"]
         )
 

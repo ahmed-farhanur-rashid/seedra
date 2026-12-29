@@ -69,11 +69,12 @@ def _variant_tag(cfg) -> str:
     return variant
 
 
-def _best_from_history(history) -> tuple[int, float | None, float | None]:
+def _best_from_history(history) -> tuple[int, float | None, float | None, float | None]:
     best_key = (-1.0, -1.0)
     best_epoch = 0
     best_f1 = None
     best_acc = None
+    best_nll = None
     for entry in history:
         val = entry["val"]
         key = (val["macro_f1"], val["accuracy"])
@@ -82,7 +83,8 @@ def _best_from_history(history) -> tuple[int, float | None, float | None]:
             best_epoch = entry["epoch"]
             best_f1 = val["macro_f1"]
             best_acc = val["accuracy"]
-    return best_epoch, best_f1, best_acc
+            best_nll = val.get("nll")
+    return best_epoch, best_f1, best_acc, best_nll
 
 
 _PHASE_LABELS = {
@@ -145,7 +147,12 @@ class Dashboard:
         self._resume_durations = [
             float(h["seconds"]) for h in history[-5:] if "seconds" in h and h["seconds"] is not None
         ]
-        self._best_epoch, self._best_f1, self._best_acc = _best_from_history(history)
+        self._total_history_seconds = sum(
+            float(h["seconds"]) for h in history if h.get("seconds") is not None
+        )
+        self._best_epoch, self._best_f1, self._best_acc, self._best_nll = _best_from_history(
+            history
+        )
         if history:
             last = history[-1]
             self._prev_epoch = last["epoch"]
@@ -290,6 +297,9 @@ class Dashboard:
         self._train_running = False
         self._val_running = False
         if history:
+            self._total_history_seconds = sum(
+                float(h["seconds"]) for h in history if h.get("seconds") is not None
+            )
             last = history[-1]
             self._train_epoch = last["epoch"]
             self._train_loss = last["train"]["loss"]
@@ -301,10 +311,14 @@ class Dashboard:
             self._prev_val_loss = last["val"]["loss"]
             self._prev_val_acc = last["val"]["accuracy"]
             self._last_val_f1 = last["val"]["macro_f1"]
-            if 1 <= best_epoch <= len(history):
-                best_val = history[best_epoch - 1]["val"]
+            best_entry = next((e for e in history if e.get("epoch") == best_epoch), None)
+            if best_entry is None and 1 <= best_epoch <= len(history):
+                best_entry = history[best_epoch - 1]
+            if best_entry is not None:
+                best_val = best_entry["val"]
                 self._best_f1 = best_val["macro_f1"]
                 self._best_acc = best_val["accuracy"]
+                self._best_nll = best_val.get("nll")
         self._sample_vram()
         self._render(force=True)
 
@@ -575,6 +589,27 @@ class Dashboard:
         """Return the current renderable without touching the Live context (for tests/previews)."""
         return self._build_renderable(width=width)
 
+    def render_summary(self):
+        """Return the completion summary renderable without touching the Live context."""
+        return self._summary_renderable()
+
+    def _completion_state(self) -> tuple[str, str, str]:
+        cfg = self.cfg
+        cap = cfg.training.epochs
+        pat_used = max(0, self._epochs_done - self._best_epoch) if self._best_epoch > 0 else 0
+        pat_hit = self._best_epoch > 0 and pat_used >= cfg.training.patience
+        if pat_hit:
+            status = "Completed"
+            stop_reason = f"early-stopped (patience {pat_used}/{cfg.training.patience})"
+        elif self._epochs_done >= cap:
+            status = "Completed"
+            stop_reason = f"max epochs reached ({cap}/{cap})"
+        else:
+            status = "Paused"
+            stop_reason = f"paused at epoch {self._epochs_done}/{cap}"
+        total_seconds = max(time.monotonic() - self._session_start, self._total_history_seconds)
+        return status, stop_reason, format_duration(total_seconds)
+
     def _render(self, force: bool = False) -> None:
         if not self.enabled or self.closed or self._live is None:
             return
@@ -591,25 +626,22 @@ class Dashboard:
         from rich.text import Text
 
         cfg = self.cfg
-        elapsed = format_duration(time.monotonic() - self._session_start)
         cap = cfg.training.epochs
-        patience_hit = self._best_epoch > 0 and (self._epochs_done - self._best_epoch) >= (
-            cfg.training.patience
-        )
-        status = "Completed" if (self._epochs_done >= cap or patience_hit) else "Paused"
+        status, stop_reason, elapsed = self._completion_state()
         target_note = ""
         if self._best_acc is not None:
             target_note = " (≥90%)" if self._best_acc >= 0.90 else " (<90%)"
         ckpt = f"models/{cfg.model.name}/checkpoints/best.pt"
+        nll_part = f" · val NLL {_fmt_metric(self._best_nll)}" if self._best_nll is not None else ""
         text = Text()
         text.append(status, style="bold green" if status == "Completed" else "bold yellow")
         text.append(
             f" · {cfg.model.name} {_variant_tag(cfg)} · {cfg.data.view} {cfg.data.size}px"
-            f" · ep {self._epochs_done}/{cap} · {elapsed}\n"
+            f" · ep {self._epochs_done}/{cap} · {elapsed} · {stop_reason}\n"
         )
         text.append(
             f"Best ep {self._best_epoch} · val macro-F1 {_fmt_metric(self._best_f1)}"
-            f" · val acc {_fmt_acc(self._best_acc)}{target_note} · {ckpt}"
+            f" · val acc {_fmt_acc(self._best_acc)}{target_note}{nll_part} · {ckpt}"
         )
         return Panel(
             text,
@@ -847,12 +879,8 @@ class TrainingDashboard(Dashboard):
         from rich.text import Text
 
         cfg = self.cfg
-        elapsed = format_duration(time.monotonic() - self._session_start)
         cap = cfg.training.epochs
-        pat_hit = (
-            self._best_epoch > 0 and (self._epochs_done - self._best_epoch) >= cfg.training.patience
-        )
-        status = "Completed" if (self._epochs_done >= cap or pat_hit) else "Paused"
+        status, stop_reason, elapsed = self._completion_state()
         label = (
             f"[{self._queue_index}/{self._queue_total}] {self._model_spec.display_name} "
             f"({self._model_spec.key})"
@@ -861,10 +889,10 @@ class TrainingDashboard(Dashboard):
         )
         text = Text()
         text.append(status, style="bold green" if status == "Completed" else "bold yellow")
-        text.append(f" · {label} · ep {self._epochs_done}/{cap} · {elapsed}\n")
+        text.append(f" · {label} · ep {self._epochs_done}/{cap} · {elapsed} · {stop_reason}\n")
         text.append(
             f"Best ep {self._best_epoch} · val macro-F1 {_fmt_metric(self._best_f1)} · "
-            f"val acc {_fmt_acc(self._best_acc)} · val NLL {_fmt_metric(self._val_nll)}"
+            f"val acc {_fmt_acc(self._best_acc)} · val NLL {_fmt_metric(self._best_nll)}"
         )
         return Panel(
             text, padding=(0, 1), border_style="green" if status == "Completed" else "yellow"

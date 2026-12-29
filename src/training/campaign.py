@@ -67,6 +67,7 @@ from seedra.models.classifier import probabilities
 from seedra.models.pins import ALL_ENCODERS, PINS
 from seedra.models.revised_seedra import (
     MODEL_SPECS,
+    READOUT_REVISION,
     REGION_DERIVATION_NOTE,
     ModelSpec,
     RgbModel,
@@ -97,8 +98,12 @@ from seedra.training.plots import (
     save_training_curve,
 )
 
-DEFAULT_EPOCHS = 30
-DEFAULT_PATIENCE = 8
+CAMPAIGN_ID = "seedra_224_burst_70_15_15_v2"
+DEFAULT_EPOCHS = 50
+DEFAULT_PATIENCE = 12
+DEFAULT_CAM_EPOCHS = 30
+DEFAULT_BACKBONE_LR = 2.5e-5
+DEFAULT_HEAD_LR = 5e-4
 DEFAULT_BATCH = 4
 DEFAULT_ACCUM = 8
 DEFAULT_EFFECTIVE_BATCH = 32
@@ -107,7 +112,7 @@ DEFAULT_SIZE = 224
 DEFAULT_WORKERS = 8
 SEEDRA_TARGET_CORRECT = math.ceil(0.90 * TARGET_VAL)  # 682/757 = 90.09%
 SPARSE_CELL_THRESHOLD = 10
-VAL_METRICS_SCHEMA = 4
+VAL_METRICS_SCHEMA = 5
 
 VIEW_CAM_BASE: dict[str, float] = {"original": 0.05, "cropped": 0.025, "segmented": 0.0}
 
@@ -130,6 +135,9 @@ HISTORICAL_CONTEXT: dict[str, object] = {
         ),
     },
     "archived_locations": {
+        "campaign1_models": "models/archive/2026-12-30_campaign1_224_burst_70_15_15/",
+        "campaign1_results": "results/archive/2026-12-30_campaign1_224_burst_70_15_15/",
+        "campaign1_review_zip": "no-upload/archive/2026-12-30_campaign1_224_burst_70_15_15_review.zip",
         "models": "models/archive/",
         "results": "results/archive/",
         "robustness_outputs": "outputs/robustness/",
@@ -158,6 +166,12 @@ EPOCH_CSV_FIELDS: tuple[str, ...] = (
     "cam_signed_bg",
     "cam_eligible",
     "mask_iou",
+    "gate_license",
+    "gate_crop",
+    "gate_quality",
+    "val_photo_gate_license",
+    "val_photo_gate_crop",
+    "val_photo_gate_quality",
     "seconds",
     "peak_vram_gib",
 )
@@ -173,6 +187,9 @@ class TrainingPolicy:
     mask_loss: bool = True
     epochs: int = DEFAULT_EPOCHS
     patience: int = DEFAULT_PATIENCE
+    cam_epochs: int = DEFAULT_CAM_EPOCHS
+    backbone_lr: float = DEFAULT_BACKBONE_LR
+    head_lr: float = DEFAULT_HEAD_LR
     size: int = DEFAULT_SIZE
     seed: int = DEFAULT_SEED
     workers: int = DEFAULT_WORKERS
@@ -188,6 +205,9 @@ class TrainingPolicy:
             "mask_loss": self.mask_loss,
             "epochs": self.epochs,
             "patience": self.patience,
+            "cam_epochs": self.cam_epochs,
+            "backbone_lr": self.backbone_lr,
+            "head_lr": self.head_lr,
             "size": self.size,
             "seed": self.seed,
             "workers": self.workers,
@@ -200,7 +220,7 @@ class TrainingPolicy:
 def make_cosine_lr_scheduler(
     optimizer: torch.optim.Optimizer, cfg: Config, steps_per_epoch: int
 ) -> tuple[torch.optim.lr_scheduler.LambdaLR, int, int]:
-    """Create the exact 30-epoch (cfg.training.epochs) warmup + cosine LambdaLR scheduler."""
+    """Create the exact cfg.training.epochs (50-epoch) warmup + cosine LambdaLR scheduler."""
     total_steps = int(steps_per_epoch) * int(cfg.training.epochs)
     warm = round(total_steps * float(cfg.training.warmup))
 
@@ -236,17 +256,20 @@ def code_digest(root: Path) -> str:
     return h.hexdigest()
 
 
-def cosine_cam_decay(epoch: int, schedule_epochs: int = DEFAULT_EPOCHS) -> float:
-    """Cosine decay from 1.0 at epoch 1 to 0.0 at schedule_epochs (early stopping never rescales)."""
+def cosine_cam_decay(epoch: int, schedule_epochs: int = DEFAULT_CAM_EPOCHS) -> float:
+    """Cosine decay from 1.0 at epoch 1 to exact 0.0 at schedule_epochs, staying 0.0 thereafter."""
     if epoch < 1:
         raise ValueError("epoch must be >= 1")
     if schedule_epochs <= 1:
         return 1.0
-    e_clamped = min(epoch, schedule_epochs)
-    return 0.5 * (1.0 + math.cos(math.pi * (e_clamped - 1) / (schedule_epochs - 1)))
+    if epoch >= schedule_epochs:
+        return 0.0
+    return 0.5 * (1.0 + math.cos(math.pi * (epoch - 1) / (schedule_epochs - 1)))
 
 
-def view_cam_lambda(epoch: int, actual_view: str, schedule_epochs: int = DEFAULT_EPOCHS) -> float:
+def view_cam_lambda(
+    epoch: int, actual_view: str, schedule_epochs: int = DEFAULT_CAM_EPOCHS
+) -> float:
     if actual_view not in VIEW_CAM_BASE:
         raise ValueError(f"unexpected actual_view {actual_view!r}")
     return cosine_cam_decay(epoch, schedule_epochs) * VIEW_CAM_BASE[actual_view]
@@ -371,10 +394,14 @@ def _model_identity(
     enc = ALL_ENCODERS[model_spec.encoder_key]
     return {
         "schema": VAL_METRICS_SCHEMA,
-        "campaign": "seedra_224_burst_70_15_15_v1",
+        "campaign": CAMPAIGN_ID,
         "model": model_spec.to_dict(),
+        "readout_revision": (
+            READOUT_REVISION if model_spec.head_type == "revised_seedra" else None
+        ),
         "config": cfg.model_dump(),
         "training_policy": policy.to_dict(),
+        "cam_epochs": int(policy.cam_epochs),
         "view_cam_base": VIEW_CAM_BASE,
         "transform_spec": TRANSFORM_SPEC,
         "region_derivation": REGION_DERIVATION_NOTE
@@ -444,6 +471,8 @@ def _probe_model_batch_policy(
             workers=0,
             device="cuda",
             precision="bf16",
+            lr=policy.head_lr,
+            backbone_lr=policy.backbone_lr,
             pretrained=pretrained,
         )
         try:
@@ -485,7 +514,7 @@ def _probe_model_batch_policy(
                     model_spec,
                     policy,
                     epoch=1,
-                    schedule_epochs=policy.epochs,
+                    schedule_epochs=policy.cam_epochs,
                     joint_weights=w_joint,
                     optimizer=opt,
                     progress=None,
@@ -724,6 +753,13 @@ def _write_epoch_log_csv(path: Path, history: list[dict[str, object]]) -> None:
         lr_b = lrs[0] if len(lrs) >= 2 else entry.get("lr")
         lr_h = lrs[-1] if lrs else entry.get("lr")
         pk = tr.get("peak_cuda_bytes")
+        tr_gates = (tr.get("seedra_gates") or {}).get("residual_gates") or {}
+        va_pg = (va.get("seedra_gates") or {}).get("photo_gate_mean") or {}
+
+        def _fmt_g(d: dict[str, object], k: str) -> str:
+            v = d.get(k)
+            return f"{float(v):.6f}" if v is not None else ""
+
         writer.writerow(
             {
                 "epoch": entry["epoch"],
@@ -747,6 +783,12 @@ def _write_epoch_log_csv(path: Path, history: list[dict[str, object]]) -> None:
                     if va["mask_metrics"]["mean_iou"] is not None
                     else ""
                 ),
+                "gate_license": _fmt_g(tr_gates, "license_status"),
+                "gate_crop": _fmt_g(tr_gates, "crop_type"),
+                "gate_quality": _fmt_g(tr_gates, "quality"),
+                "val_photo_gate_license": _fmt_g(va_pg, "license_status"),
+                "val_photo_gate_crop": _fmt_g(va_pg, "crop_type"),
+                "val_photo_gate_quality": _fmt_g(va_pg, "quality"),
                 "seconds": entry.get("seconds", ""),
                 "peak_vram_gib": round(pk / 2**30, 3) if pk else "",
             }
@@ -820,8 +862,12 @@ def _run_epoch(
         joint_weights.to(device=device, dtype=torch.float32) if joint_weights is not None else None
     )
     use_cam = bool(training and policy.cosine_cam)
+    cam_decay_now = cosine_cam_decay(epoch, schedule_epochs) if use_cam else 0.0
+    cam_active_now = bool(use_cam and cam_decay_now > 0.0)
     use_mask = bool(training and model_spec.mask_loss and policy.mask_loss)
-    use_math_sdpa = bool(use_cam and model_spec.needs_math_sdpa_for_cam)
+    use_math_sdpa = bool(cam_active_now and model_spec.needs_math_sdpa_for_cam)
+    photo_gate_valid_rows: list[np.ndarray] = []
+    photo_gate_invalid_n = 0
 
     if training:
         optimizer.zero_grad(set_to_none=True)
@@ -834,7 +880,7 @@ def _run_epoch(
             content = batch["content"].to(device, non_blocking=True)
             bsz = len(x)
 
-            need_aux = bool(model_spec.head_type == "revised_seedra" or use_cam)
+            need_aux = bool(model_spec.head_type == "revised_seedra" or cam_active_now)
             with torch.autocast(device, dtype=torch.bfloat16, enabled=(t.precision == "bf16")):
                 if need_aux:
                     out, aux = model(x, content, return_aux=True, use_math_sdpa=use_math_sdpa)
@@ -908,9 +954,23 @@ def _run_epoch(
                                 rec_v["iou_sum"] += inter / max(1.0, union)
                                 rec_v["cov_sum"] += float(pb.sum().item()) / cm_sum
 
-            # Cosine-decayed view-conditioned Grad-CAM penalty (all 8 models during training!).
+            if (
+                model_spec.head_type == "revised_seedra"
+                and aux.get("photo_gates") is not None
+                and aux.get("photo_valid") is not None
+            ):
+                with torch.no_grad():
+                    pv = aux["photo_valid"].detach().cpu()
+                    pg = aux["photo_gates"].detach().float().cpu().numpy()
+                    v_mask = pv.numpy().astype(bool)
+                    if v_mask.any():
+                        photo_gate_valid_rows.append(pg[v_mask])
+                    photo_gate_invalid_n += int((~v_mask).sum())
+
+            # Cosine-decayed view-conditioned Grad-CAM penalty (all 8 models during training;
+            # strictly inactive with exact 0.0 coefficient from epoch >= schedule_epochs onward).
             cam_term_sum = cls_sum * 0.0
-            if use_cam:
+            if cam_active_now:
                 lam_list = [
                     view_cam_lambda(epoch, str(v), schedule_epochs) for v in batch["actual_view"]
                 ]
@@ -1075,8 +1135,8 @@ def _run_epoch(
             },
         },
         "cam_telemetry": {
-            "active": bool(use_cam),
-            "decay": cosine_cam_decay(epoch, schedule_epochs) if use_cam else 0.0,
+            "active": bool(cam_active_now),
+            "decay": float(cam_decay_now),
             "eligible": cam_elig_total,
             "excluded": cam_excl_total,
             "tiny_mass_count": cam_tiny_total,
@@ -1085,7 +1145,29 @@ def _run_epoch(
             "content_mass": (cam_ct_mass_sum / cam_elig_total) if cam_elig_total else 0.0,
             "bg_mass": (cam_bg_mass_sum / cam_elig_total) if cam_elig_total else 0.0,
         },
+        "seedra_gates": None,
     }
+    if model_spec.head_type == "revised_seedra" and model.readout is not None:
+        pg_arr = (
+            np.concatenate(photo_gate_valid_rows, axis=0)
+            if photo_gate_valid_rows
+            else np.empty((0, len(cfg.model.attributes)), dtype=np.float32)
+        )
+        stats["seedra_gates"] = {
+            "residual_gates": {
+                a: round(v, 6) for a, v in model.readout.effective_residual_gates().items()
+            },
+            "photo_valid_count": len(pg_arr),
+            "photo_invalid_count": int(photo_gate_invalid_n),
+            "photo_gate_mean": {
+                a: round(float(pg_arr[:, i].mean()), 6) if len(pg_arr) else None
+                for i, a in enumerate(cfg.model.attributes)
+            },
+            "photo_gate_std": {
+                a: round(float(pg_arr[:, i].std()), 6) if len(pg_arr) else None
+                for i, a in enumerate(cfg.model.attributes)
+            },
+        }
     if training:
         stats["sampler_audit"] = {
             "policy": "crop_first_view_then_independent_protection",
@@ -1187,6 +1269,8 @@ def train_model(
             view="cropped",
             seed=pol.seed,
             workers=pol.workers,
+            lr=pol.head_lr,
+            backbone_lr=pol.backbone_lr,
             pretrained=allow_weights,
         )
 
@@ -1317,7 +1401,7 @@ def train_model(
             if pol.class_weights
             else None
         )
-        eff_sched_epochs = schedule_epochs if schedule_epochs is not None else cfg.training.epochs
+        eff_cam_epochs = schedule_epochs if schedule_epochs is not None else pol.cam_epochs
 
         history: list[dict[str, object]] = []
         best_f1 = -1.0
@@ -1430,7 +1514,7 @@ def train_model(
                     model_spec,
                     pol,
                     epoch=epoch,
-                    schedule_epochs=eff_sched_epochs,
+                    schedule_epochs=eff_cam_epochs,
                     joint_weights=joint_w,
                     optimizer=opt,
                     scheduler=sched,
@@ -1459,7 +1543,7 @@ def train_model(
                     model_spec,
                     pol,
                     epoch=epoch,
-                    schedule_epochs=eff_sched_epochs,
+                    schedule_epochs=eff_cam_epochs,
                     joint_weights=None,
                     optimizer=None,
                     scheduler=None,
@@ -1543,12 +1627,19 @@ def train_model(
 
                 if progress is not None:
                     progress.epoch_end(history, best_epoch)
+                    gate_note = ""
+                    if tr.get("seedra_gates"):
+                        rg = tr["seedra_gates"]["residual_gates"]
+                        gate_note = (
+                            f" gates=({rg['license_status']:.3f},"
+                            f"{rg['crop_type']:.3f},{rg['quality']:.3f})"
+                        )
                     progress.log_plain(
                         f"[{queue_index}/{queue_total} {model_spec.key}] ep {epoch}/{cfg.training.epochs} "
                         f"tr_tot={tr['loss']:.4f} (cls={tr['cls_loss']:.4f} m={tr['mask_loss']:.4f} "
                         f"cam={tr['cam_loss']:.4f}) tr_acc={tr['accuracy']:.4f} "
                         f"va_acc={va['accuracy']:.4f} va_f1={va['macro_f1']:.4f} "
-                        f"va_nll={va['nll']:.4f} best@ep{best_epoch}"
+                        f"va_nll={va['nll']:.4f}{gate_note} best@ep{best_epoch}"
                     )
 
                 if stop_after == epoch and epoch < cfg.training.epochs:
@@ -1859,6 +1950,84 @@ def compute_bad_usta_recall(
     }
 
 
+def _summarize_seedra_photo_gates(
+    residual_gates: dict[str, float],
+    photo_gates_rows: list[list[float]],
+    photo_valid_rows: list[bool],
+    records: list[dict[str, object]],
+    dev_waves: dict[str, str],
+    attrs: list[str] | tuple[str, ...],
+) -> dict[str, object]:
+    """Summarize SEEDRA residual gates and validation photometric gate distributions by attr/class/wave."""
+    pg = np.asarray(photo_gates_rows, dtype=np.float64)
+    pv = np.asarray(photo_valid_rows, dtype=bool)
+    y = np.asarray([int(r["truth"]) for r in records], dtype=int)
+    waves = [str(dev_waves.get(str(r["sample_id"]), "unknown")) for r in records]
+
+    def _dist(arr: np.ndarray) -> dict[str, dict[str, float] | None]:
+        out: dict[str, dict[str, float] | None] = {}
+        for i, a in enumerate(attrs):
+            if len(arr) == 0:
+                out[a] = None
+            else:
+                col = arr[:, i]
+                q25, q50, q75 = np.quantile(col, [0.25, 0.50, 0.75]).tolist()
+                out[a] = {
+                    "mean": round(float(col.mean()), 6),
+                    "std": round(float(col.std()), 6),
+                    "min": round(float(col.min()), 6),
+                    "q25": round(float(q25), 6),
+                    "median": round(float(q50), 6),
+                    "q75": round(float(q75), 6),
+                    "max": round(float(col.max()), 6),
+                }
+        return out
+
+    by_class: dict[str, dict[str, object]] = {}
+    for c in range(2 ** len(attrs)):
+        mc = y == c
+        mcv = mc & pv
+        by_class[f"c{c}"] = {
+            "support": int(mc.sum()),
+            "valid": int(mcv.sum()),
+            "mean": {
+                a: round(float(pg[mcv, i].mean()), 6) if mcv.any() else None
+                for i, a in enumerate(attrs)
+            },
+            "std": {
+                a: round(float(pg[mcv, i].std()), 6) if mcv.any() else None
+                for i, a in enumerate(attrs)
+            },
+        }
+
+    by_wave: dict[str, dict[str, object]] = {}
+    for w in sorted(set(waves)):
+        mw = np.asarray([wv == w for wv in waves], dtype=bool)
+        mwv = mw & pv
+        by_wave[w] = {
+            "support": int(mw.sum()),
+            "valid": int(mwv.sum()),
+            "mean": {
+                a: round(float(pg[mwv, i].mean()), 6) if mwv.any() else None
+                for i, a in enumerate(attrs)
+            },
+            "std": {
+                a: round(float(pg[mwv, i].std()), 6) if mwv.any() else None
+                for i, a in enumerate(attrs)
+            },
+        }
+
+    return {
+        "readout_revision": READOUT_REVISION,
+        "residual_gates": {a: round(float(v), 6) for a, v in residual_gates.items()},
+        "photo_valid_count": int(pv.sum()),
+        "photo_invalid_count": int((~pv).sum()),
+        "photo_gates_overall": _dist(pg[pv]),
+        "photo_gates_by_class": by_class,
+        "photo_gates_by_wave": by_wave,
+    }
+
+
 def _summarize_val_records(
     records: list[dict[str, object]],
     cfg: Config,
@@ -1872,6 +2041,7 @@ def _summarize_val_records(
     elapsed: float,
     peak_bytes: int | None,
     mask_agreement: dict[str, object],
+    seedra_gate_summary: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Assemble canonical schema-v3 development validation summary from saved prediction records."""
     metrics = summarize(records, cfg)
@@ -1950,6 +2120,7 @@ def _summarize_val_records(
         "quality_errors": quality_errors,
         "bad_usta": bad_usta,
         "mask_agreement": mask_agreement,
+        "seedra_gate_summary": seedra_gate_summary,
         "records": records,
     }
 
@@ -2045,6 +2216,7 @@ def evaluate_model_val(
                             "note": "Agreement against cached automatic SAM masks measures pseudo-label reproduction only.",
                         },
                     ),
+                    seedra_gate_summary=cached.get("seedra_gate_summary"),
                 )
                 doc["regenerated_from_cache_backup"] = bak_json.name
                 runs.put_json(eval_path, doc)
@@ -2094,6 +2266,8 @@ def evaluate_model_val(
     records: list[dict[str, object]] = []
     mask_iou_vals: list[float] = []
     mask_cov_vals: list[float] = []
+    photo_gates_rows: list[list[float]] = []
+    photo_valid_rows: list[bool] = []
     if cfg.training.device == "cuda" and torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
     started = time.perf_counter()
@@ -2112,6 +2286,9 @@ def evaluate_model_val(
                 else:
                     out, aux = model(x, c), {}
             probs = probabilities(out, cfg.model.attributes)
+            if model_spec.head_type == "revised_seedra" and aux.get("photo_gates") is not None:
+                photo_gates_rows.extend(aux["photo_gates"].detach().float().cpu().tolist())
+                photo_valid_rows.extend(bool(v) for v in aux["photo_valid"].detach().cpu().tolist())
             if model_spec.head_type == "revised_seedra" and aux.get("mask_probs") is not None:
                 mp = aux["mask_probs"].detach()
                 c_s0 = aux["content_s0"].detach()
@@ -2153,6 +2330,18 @@ def evaluate_model_val(
         else None
     )
 
+    seedra_gate_summary = (
+        _summarize_seedra_photo_gates(
+            model.readout.effective_residual_gates(),
+            photo_gates_rows,
+            photo_valid_rows,
+            records,
+            dev_waves,
+            cfg.model.attributes,
+        )
+        if model_spec.head_type == "revised_seedra" and model.readout is not None
+        else None
+    )
     mask_agreement = {
         "eligible": len(mask_iou_vals),
         "mean_iou": float(np.mean(mask_iou_vals)) if mask_iou_vals else None,
@@ -2171,6 +2360,7 @@ def evaluate_model_val(
         elapsed=elapsed,
         peak_bytes=peak_bytes,
         mask_agreement=mask_agreement,
+        seedra_gate_summary=seedra_gate_summary,
     )
     metrics = doc["metrics"]
     correct_count = int(doc["correct"])
@@ -2870,6 +3060,10 @@ def build_report_and_zip(
                 "view_cam_base": ident.get("view_cam_base"),
                 "epochs": ident.get("config", {}).get("training", {}).get("epochs"),
                 "patience": ident.get("config", {}).get("training", {}).get("patience"),
+                "cam_epochs": ident.get("cam_epochs", DEFAULT_CAM_EPOCHS),
+                "backbone_lr": ident.get("config", {}).get("training", {}).get("backbone_lr"),
+                "head_lr": ident.get("config", {}).get("training", {}).get("lr"),
+                "readout_revision": ident.get("readout_revision"),
             }
 
     # Paired bootstrap contrasts: SEEDRA minus matched ConvNeXt-Tiny (primary) + 6 exploratory baselines.
@@ -3066,7 +3260,7 @@ def build_report_and_zip(
 
     summary_json = {
         "schema": VAL_METRICS_SCHEMA,
-        "campaign": "seedra_224_burst_70_15_15_v1",
+        "campaign": CAMPAIGN_ID,
         "cohort": "development_validation",
         "exploratory_only": True,
         "uncertainty_method": "class_stratified_whole_group_bootstrap",
@@ -3103,13 +3297,17 @@ def build_report_and_zip(
     rec_cam = first_prov.get("view_cam_base") or VIEW_CAM_BASE
     rec_epochs = first_prov.get("epochs") or policy.epochs
     rec_patience = first_prov.get("patience") or policy.patience
+    rec_cam_epochs = first_prov.get("cam_epochs") or policy.cam_epochs
+    rec_bb_lr = first_prov.get("backbone_lr") or policy.backbone_lr
+    rec_hd_lr = first_prov.get("head_lr") or policy.head_lr
     sa = preflight_info["split_audit"]
     vl_a = sa["val_leakage_audit"]
     adj_a = sa["adjacent_same_class_frame_edges_crossing"]
     ann_a = sa["annotated_partitions"]
     lines: list[str] = [
-        "# SEEDRA 224×224 Eight-Model Campaign — Development Validation Report",
+        "# SEEDRA 224×224 Second Campaign — Development Validation Report",
         "",
+        f"> **Campaign:** `{CAMPAIGN_ID}` (distinct from archived Campaign 1 at `results/archive/2026-12-30_campaign1_224_burst_70_15_15/`).",
         f"> **Cohort Label:** **INTERNAL DEVELOPMENT VALIDATION ONLY** (`{SPLIT_VERSION}`, `n={TARGET_VAL}`, `{sa['distinct_groups']['val']}` whole burst super-groups across all 8 classes, `{vl_a['different_calendar_day_from_train']}/{vl_a['samples']}` (`{vl_a['different_calendar_day_frac']:.1%}`) on calendar days absent from class training, deterministic cached cropped RGB with local background and full-frame localization fallback kept in denominator, single seed `42`).",
         f"> **Split & Leakage Disclosure:** This internal grouped split keeps all 76 class-pure capture-burst super-groups indivisible (`0` cross-partition byte/pixel duplicates, `0` same-class same-day 64-bit DCT perceptual-hash `d <= 4` crossings, `0` same-day adjacent-frame crossings, `{adj_a['all_days']}` all-day adjacent-frame crossing across the midnight calendar-day boundary `IMG_3041`/`IMG_3042`, and `{ann_a.get('test', 0)}` historical preprocessing references in internal test / `{ann_a.get('val', 0)}` in val). It is **not** a session-independent or untouched confirmatory test. Historical splits (`classification_v2`, `classification_v3_70_15_15`, archived prior v4 `11bfdbac…`) and `outputs/confirmatory/access.jsonl` (7 closed events) remain untouched; the upcoming 200 independent external photographs remain completely separate for one locked post-freeze evaluation.",
         "> **Uncertainty & Scope:** 95% CIs use 1,000-draw **class-stratified whole-group bootstrap** (sampling each class's original group count with replacement using identical draws for both arms), conditional on the sampled groups under single-seed training (`seed=42`). Any class with only 1 sampled group cannot estimate between-group variation. Classifiers accept pre-cropped RGB with localization as an upstream dependency. **Do not infer an architectural gain by comparing this 224×224 burst-grouped campaign directly to historical 512×512 or similarity-only runs.**",
@@ -3117,7 +3315,8 @@ def build_report_and_zip(
         f"- **Generated (UTC):** `{_utc()}`",
         f"- **Code digest:** `{code_digest(root)}`",
         f"- **Split:** `{SPLIT_VERSION}` (`{preflight_info['split_fingerprint']}`), parent `classification_v2` (`{PARENT_FINGERPRINT}`), `native_union_v1` (`{NATIVE_INDEX_SHA256}`)",
-        f"- **Recorded Recipe (from per-run metadata):** `{rec_size}×{rec_size}`, `BF16`, AdamW (backbone `5e-5`, head `5e-4`, wd `0.03`), effective batch `{policy.effective_batch}`, max `{rec_epochs}` epochs, patience `{rec_patience}`, seed `{policy.seed}`, CAM base `{rec_cam['original']}` orig / `{rec_cam['cropped']}` crop / `{rec_cam['segmented']}` seg (cosine decay to `0` at epoch `{rec_epochs}`, dilation `2 px` at `224×224`)",
+        f"- **Recorded Recipe (from per-run metadata):** `{rec_size}×{rec_size}`, `BF16`, AdamW (backbone `{rec_bb_lr:g}`, head `{rec_hd_lr:g}`, wd `0.03`), effective batch `{policy.effective_batch}`, max `{rec_epochs}` epochs (cosine LR over `{rec_epochs}` epochs, `7.5%` warmup), patience `{rec_patience}`, seed `{policy.seed}`, CAM base `{rec_cam['original']}` orig / `{rec_cam['cropped']}` crop / `{rec_cam['segmented']}` seg (independent cosine decay to exact `0.0` at epoch `{rec_cam_epochs}`, `0.0` thereafter, dilation `2 px` at `224×224`)",
+        f"- **SEEDRA Architecture (`{READOUT_REVISION}`):** Direct native-backbone binary heads + attribute-specific gated evidence residuals + post-LayerNorm adaptive photometric reliability gating.",
         f"- **SEEDRA Predeclared Target:** `>= 90.0%` joint validation accuracy (`>= {SEEDRA_TARGET_CORRECT}/{TARGET_VAL}` correct at the selected checkpoint)",
         f"- **Region derivation note (SEEDRA):** {REGION_DERIVATION_NOTE}",
         "",
@@ -3304,10 +3503,56 @@ def build_report_and_zip(
                 f"{cs['equalized_fg_means']['accuracy']:.4f} ({cs['equalized_fg_means']['flip_rate']:.4f}) |"
             )
 
+    seedra_ev = evals_by_key.get("seedra")
+    if seedra_ev and seedra_ev.get("seedra_gate_summary"):
+        gs = seedra_ev["seedra_gate_summary"]
+        rg = gs["residual_gates"]
+        lines.extend(
+            [
+                "",
+                "## 8. SEEDRA Gate Telemetry (Selected Best Checkpoint on Development Validation)",
+                f"- **Effective residual gates (`sigmoid(gate_logit)`):** `license_status={rg['license_status']:.4f}`, `crop_type={rg['crop_type']:.4f}`, `quality={rg['quality']:.4f}`",
+                f"- **Photometric reliability gate valid/invalid samples:** `{gs['photo_valid_count']}` valid / `{gs['photo_invalid_count']}` invalid",
+                "",
+                "| Slice | Valid/N | `license_status` (mean ± std) | `crop_type` (mean ± std) | `quality` (mean ± std) |",
+                "|---|---:|---|---|---|",
+            ]
+        )
+        ov = gs["photo_gates_overall"]
+
+        def _fmt_ov(a: str) -> str:
+            d = ov.get(a)
+            return f"{d['mean']:.4f} ± {d['std']:.4f}" if d else "—"
+
+        lines.append(
+            f"| **Overall** | {gs['photo_valid_count']}/{gs['photo_valid_count'] + gs['photo_invalid_count']} | "
+            f"{_fmt_ov('license_status')} | {_fmt_ov('crop_type')} | {_fmt_ov('quality')} |"
+        )
+        for w_name, wd in sorted(gs["photo_gates_by_wave"].items()):
+            cols = [
+                f"{wd['mean'][a]:.4f} ± {wd['std'][a]:.4f}"
+                if wd["mean"].get(a) is not None
+                else "—"
+                for a in ATTRS
+            ]
+            lines.append(
+                f"| Wave `{w_name}` | {wd['valid']}/{wd['support']} | {cols[0]} | {cols[1]} | {cols[2]} |"
+            )
+        for c_name, cd in gs["photo_gates_by_class"].items():
+            cols = [
+                f"{cd['mean'][a]:.4f} ± {cd['std'][a]:.4f}"
+                if cd["mean"].get(a) is not None
+                else "—"
+                for a in ATTRS
+            ]
+            lines.append(
+                f"| Class `{c_name}` | {cd['valid']}/{cd['support']} | {cols[0]} | {cols[1]} | {cols[2]} |"
+            )
+
     lines.extend(
         [
             "",
-            "## 8. Burst-Grouped Split Audit & Historical Context",
+            "## 9. Burst-Grouped Split Audit & Historical Context",
             "```",
             format_split_burst_report(
                 {
@@ -3320,6 +3565,7 @@ def build_report_and_zip(
                 }
             ),
             "```",
+            f"- **Archived Campaign 1:** `{HISTORICAL_CONTEXT['archived_locations']['campaign1_results']}` (models: `{HISTORICAL_CONTEXT['archived_locations']['campaign1_models']}`, review ZIP: `{HISTORICAL_CONTEXT['archived_locations']['campaign1_review_zip']}`).",
             f"- **Historical unaugmented context:** {HISTORICAL_CONTEXT['note']}",
             f"- **Standing preprocessing FAIL decisions:** `segmentation_v1` ({HISTORICAL_CONTEXT['historical_preprocessing_fails']['segmentation_v1']}); `proposal_union_v1/independent_box_v1` ({HISTORICAL_CONTEXT['historical_preprocessing_fails']['proposal_union_v1_independent_box_v1']})",
         ]
@@ -3419,7 +3665,7 @@ def build_report_and_zip(
     entries["manifest.json"] = canonical(
         {
             "schema": VAL_METRICS_SCHEMA,
-            "campaign": "seedra_224_burst_70_15_15_v1",
+            "campaign": CAMPAIGN_ID,
             "files": manifest_map,
         }
     ).encode("utf-8")
@@ -3515,14 +3761,16 @@ def run_smoke(
                 spec,
                 batch=int(bp["batch"]),
                 accumulation=1,
-                epochs=1,
-                patience=1,
+                epochs=2 if spec.key == "seedra" else 1,
+                patience=2 if spec.key == "seedra" else 1,
                 size=policy.size,
                 view="cropped",
                 seed=policy.seed,
                 workers=0,
                 device="cuda",
                 precision="bf16",
+                lr=policy.head_lr,
+                backbone_lr=policy.backbone_lr,
                 pretrained=w_avail,
             )
             # Explicit CAM-only backward check to trainable parameters!
@@ -3584,30 +3832,138 @@ def run_smoke(
                 raise RuntimeError(
                     f"CAM-only backward check failed for {spec.key}: nz={nz_params}, finite={all_fin}"
                 )
+
+            seedra_gate_check: dict[str, object] | None = None
+            if spec.head_type == "revised_seedra" and cam_m.readout is not None:
+                cam_m.zero_grad(set_to_none=True)
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    out_g, aux_g = cam_m(
+                        b_cam["image"].cuda(),
+                        b_cam["content"].cuda(),
+                        return_aux=True,
+                        use_math_sdpa=False,
+                    )
+                cls_l = sum(
+                    F.cross_entropy(out_g[a].float(), b_cam["attributes"][a].cuda()) for a in ATTRS
+                ) / len(ATTRS)
+                cls_l.backward()
+                base_nz = all(
+                    cam_m.readout.base_heads[a].weight.grad is not None
+                    and cam_m.readout.base_heads[a].weight.grad.abs().max().item() > 0
+                    for a in ATTRS
+                )
+                corr_nz = all(
+                    cam_m.readout.heads[a][0].weight.grad is not None
+                    and cam_m.readout.heads[a][0].weight.grad.abs().max().item() > 0
+                    for a in ATTRS
+                )
+                rg_nz = all(
+                    cam_m.readout.residual_gate_logits[a].grad is not None
+                    and cam_m.readout.residual_gate_logits[a].grad.abs().max().item() > 0
+                    for a in ATTRS
+                )
+                pg_nz = (
+                    cam_m.readout.photo_gate[0].weight.grad is not None
+                    and cam_m.readout.photo_gate[0].weight.grad.abs().max().item() > 0
+                )
+                all_g_fin = all(
+                    torch.isfinite(p.grad).all().item()
+                    for p in cam_m.parameters()
+                    if p.grad is not None
+                )
+                if not (base_nz and corr_nz and rg_nz and pg_nz and all_g_fin):
+                    raise RuntimeError(
+                        f"SEEDRA pathway/gate gradient check failed: base={base_nz}, "
+                        f"corr={corr_nz}, rg={rg_nz}, pg={pg_nz}, finite={all_g_fin}"
+                    )
+                seedra_gate_check = {
+                    "base_heads_nz_grad": base_nz,
+                    "correction_heads_nz_grad": corr_nz,
+                    "residual_gates_nz_grad": rg_nz,
+                    "photo_gate_nz_grad": pg_nz,
+                    "all_grads_finite": all_g_fin,
+                    "init_residual_gates": {
+                        a: round(v, 4) for a, v in cam_m.readout.effective_residual_gates().items()
+                    },
+                    "sample_photo_gates_mean": [
+                        round(float(v), 4)
+                        for v in aux_g["photo_gates"].detach().float().mean(dim=0).cpu().tolist()
+                    ],
+                }
+                del out_g, aux_g, cls_l
+
             del cam_m, b_cam, out_c, aux_c
             torch.cuda.empty_cache()
 
-            # 2. 1-epoch 2-batch scratch training + HF bundle export + standalone RGB predictor check!
-            res = train_model(
-                root,
-                spec,
-                policy=policy,
-                cfg=rcfg,
-                rows=smoke_train + smoke_val,
-                mapping=smoke_map,
-                manifest_sha=manifest_sha,
-                split_fp=split_fp,
-                index=index,
-                batch_entry=bp,
-                queue_index=idx_m,
-                queue_total=len(selected),
-                allow_weights=w_avail,
-                max_batches=2,
-                schedule_epochs=policy.epochs,
-                models_base=m_base,
-                results_base=r_base,
-                progress_factory=None,
-            )
+            # 2. Scratch training + epoch-boundary recovery (for SEEDRA) + HF export + RGB predictor!
+            recovery_verified = False
+            if spec.key == "seedra":
+                r_pause = train_model(
+                    root,
+                    spec,
+                    policy=policy,
+                    cfg=rcfg,
+                    rows=smoke_train + smoke_val,
+                    mapping=smoke_map,
+                    manifest_sha=manifest_sha,
+                    split_fp=split_fp,
+                    index=index,
+                    batch_entry=bp,
+                    queue_index=idx_m,
+                    queue_total=len(selected),
+                    allow_weights=w_avail,
+                    stop_after=1,
+                    max_batches=2,
+                    schedule_epochs=policy.cam_epochs,
+                    models_base=m_base,
+                    results_base=r_base,
+                    progress_factory=None,
+                )
+                assert r_pause["status"] == "interrupted" and r_pause["epoch"] == 1
+                res = train_model(
+                    root,
+                    spec,
+                    policy=policy,
+                    cfg=rcfg,
+                    rows=smoke_train + smoke_val,
+                    mapping=smoke_map,
+                    manifest_sha=manifest_sha,
+                    split_fp=split_fp,
+                    index=index,
+                    batch_entry=bp,
+                    queue_index=idx_m,
+                    queue_total=len(selected),
+                    allow_weights=w_avail,
+                    max_batches=2,
+                    schedule_epochs=policy.cam_epochs,
+                    models_base=m_base,
+                    results_base=r_base,
+                    progress_factory=None,
+                    require_resume=True,
+                )
+                assert res["status"] == "completed" and res["epochs_completed"] == 2
+                recovery_verified = True
+            else:
+                res = train_model(
+                    root,
+                    spec,
+                    policy=policy,
+                    cfg=rcfg,
+                    rows=smoke_train + smoke_val,
+                    mapping=smoke_map,
+                    manifest_sha=manifest_sha,
+                    split_fp=split_fp,
+                    index=index,
+                    batch_entry=bp,
+                    queue_index=idx_m,
+                    queue_total=len(selected),
+                    allow_weights=w_avail,
+                    max_batches=2,
+                    schedule_epochs=policy.cam_epochs,
+                    models_base=m_base,
+                    results_base=r_base,
+                    progress_factory=None,
+                )
             # Reload from HF directory (model.safetensors + config.json) & verify RGB inference!
             pred = load_rgb_predictor(m_base / spec.key, device="cuda")
             sample_img, _, _ = read_native_view_and_fg(
@@ -3637,6 +3993,8 @@ def run_smoke(
                 "dilation_px": tel_c["dilation_px"],
                 "cam_only_nz_params": nz_params,
                 "cam_only_all_finite": all_fin,
+                "seedra_gate_check": seedra_gate_check,
+                "checkpoint_recovery_verified": recovery_verified,
                 "hf_bundle_ok": (m_base / spec.key / "model.safetensors").is_file()
                 and (m_base / spec.key / "config.json").is_file()
                 and (m_base / spec.key / "README.md").is_file(),
@@ -3720,9 +4078,14 @@ def _preview_queue(
                 "eval_view": "cropped",
                 "epochs": policy.epochs,
                 "patience": policy.patience,
+                "lr_backbone": policy.backbone_lr,
+                "lr_head": policy.head_lr,
                 "lr_schedule": "cosine",
                 "lr_horizon_epochs": policy.epochs,
-                "cam_horizon_epochs": policy.epochs,
+                "cam_horizon_epochs": policy.cam_epochs,
+                "readout_revision": (
+                    READOUT_REVISION if spec.head_type == "revised_seedra" else None
+                ),
                 "status": st,
                 "hf_model_dir": str(hf_dir.relative_to(root))
                 if hf_dir.is_relative_to(root)
@@ -3739,7 +4102,7 @@ def _preview_queue(
     )
     return {
         "mode": "dry_run",
-        "campaign": "seedra_224_burst_70_15_15_v1",
+        "campaign": CAMPAIGN_ID,
         "writes": False,
         "split_version": SPLIT_VERSION,
         "split_fingerprint": pf["split_fingerprint"],
@@ -3752,11 +4115,12 @@ def _preview_queue(
             "patience": policy.patience,
             "lr_schedule": "cosine",
             "lr_warmup_frac": 0.075,
-            "lr_backbone": 5e-5,
-            "lr_head": 5e-4,
+            "lr_backbone": policy.backbone_lr,
+            "lr_head": policy.head_lr,
             "lr_horizon_epochs": policy.epochs,
             "cam_schedule": "cosine",
-            "cam_horizon_epochs": policy.epochs,
+            "cam_horizon_epochs": policy.cam_epochs,
+            "cam_post_horizon_behavior": "exact_zero_no_rebound",
             "view_cam_base": dict(VIEW_CAM_BASE),
         },
         "models": plan_rows,
@@ -3850,7 +4214,7 @@ def run_queue(
                 r_root / "study_settings.json",
                 {
                     "schema": VAL_METRICS_SCHEMA,
-                    "campaign": "seedra_224_burst_70_15_15_v1",
+                    "campaign": CAMPAIGN_ID,
                     "code_digest": code_digest(root),
                     "split_version": SPLIT_VERSION,
                     "split_fingerprint": split_fp,
@@ -3858,6 +4222,7 @@ def run_queue(
                     "view_cam_base": VIEW_CAM_BASE,
                     "transform_spec": TRANSFORM_SPEC,
                     "region_derivation": REGION_DERIVATION_NOTE,
+                    "readout_revision": READOUT_REVISION,
                     "models": [m.to_dict() for m in MODEL_SPECS],
                 },
             )
@@ -4040,10 +4405,14 @@ def run_queue(
 
 
 __all__ = [
+    "CAMPAIGN_ID",
     "DEFAULT_ACCUM",
+    "DEFAULT_BACKBONE_LR",
     "DEFAULT_BATCH",
+    "DEFAULT_CAM_EPOCHS",
     "DEFAULT_EFFECTIVE_BATCH",
     "DEFAULT_EPOCHS",
+    "DEFAULT_HEAD_LR",
     "DEFAULT_PATIENCE",
     "DEFAULT_SEED",
     "DEFAULT_SIZE",

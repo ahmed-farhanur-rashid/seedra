@@ -212,7 +212,7 @@ def _policy_from_args(args: argparse.Namespace):
 
 def _print_status(root: Path, results_base: Path | None = None) -> dict[str, object]:
     from seedra.models.revised_seedra import MODEL_SPECS
-    from seedra.training.campaign import inspect_all_encoder_weights, load_batch_policy
+    from seedra.training.campaign import CAMPAIGN_ID, inspect_all_encoder_weights, load_batch_policy
 
     root = root.resolve()
     r_root = results_base.resolve() if results_base is not None else (root / "results")
@@ -252,7 +252,7 @@ def _print_status(root: Path, results_base: Path | None = None) -> dict[str, obj
                 else None,
             }
         )
-    return {"campaign": "seedra_224_burst_70_15_15_v1", "models": rows}
+    return {"campaign": CAMPAIGN_ID, "models": rows}
 
 
 def main(argv: list[str] | None = None) -> int:

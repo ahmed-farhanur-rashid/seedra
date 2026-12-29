@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -30,6 +31,11 @@ REGION_DERIVATION_NOTE = (
     "Unlike historical offline per-component 0.25*radius distance-transform bands, this has fixed "
     "1-cell boundary width at the stage-1 grid and requires no external masks at inference."
 )
+
+READOUT_REVISION = "gated_residual_adaptive_photometry_v2"
+RESIDUAL_GATE_INIT = 0.15
+RESIDUAL_GATE_INIT_LOGIT = math.log(RESIDUAL_GATE_INIT / (1.0 - RESIDUAL_GATE_INIT))
+PHOTO_GATE_HIDDEN = 64
 
 
 @dataclass(frozen=True)
@@ -75,8 +81,9 @@ MODEL_SPECS: tuple[ModelSpec, ...] = (
         pretraining="Supervised ImageNet-12K -> ImageNet-1K (timm convnext_tiny.in12k_ft_in1k)",
         dropout_note="Readout MLP head dropout=0.1; backbone stochastic depth default",
         cam_layer_note=(
-            "Encoder stage-4 NCHW (7x7x768 at 224px); stage-4 CAM does not directly cover "
-            "earlier stages 1-3 deviation/regional streams or FP32 colour stream P"
+            "Encoder stage-4 NCHW (7x7x768 at 224px); stage-4 CAM covers the direct native "
+            "residual pathway and deep context token, while earlier stages 1-3 deviation/regional "
+            "streams and adaptively gated FP32 colour stream P bypass stage-4"
         ),
     ),
     ModelSpec(
@@ -195,14 +202,16 @@ def build_model_config(
     *,
     batch: int = 4,
     accumulation: int = 8,
-    epochs: int = 30,
-    patience: int = 8,
+    epochs: int = 50,
+    patience: int = 12,
     size: int = 224,
     view: str = "cropped",
     seed: int = 42,
     workers: int = 8,
     device: str = "cuda",
     precision: str = "bf16",
+    lr: float = 5e-4,
+    backbone_lr: float = 2.5e-5,
     pretrained: bool = True,
     overrides: tuple[str, ...] = (),
 ) -> Config:
@@ -239,8 +248,8 @@ def build_model_config(
         accumulation=int(accumulation),
         epochs=int(epochs),
         patience=int(patience),
-        lr=5e-4,
-        backbone_lr=5e-5,
+        lr=float(lr),
+        backbone_lr=float(backbone_lr),
         weight_decay=0.03,
         clip=1.0,
         schedule="cosine",
@@ -423,7 +432,7 @@ class ForegroundMaskHead(nn.Module):
 
 
 class RevisedSeedraReadout(nn.Module):
-    """RGB-only SEEDRA readout driven strictly by internal predicted foreground support."""
+    """RGB-only SEEDRA readout with gated residual classification and adaptive photometric gating."""
 
     def __init__(
         self,
@@ -437,6 +446,7 @@ class RevisedSeedraReadout(nn.Module):
         self.config = model_cfg
         self.attrs = list(model_cfg.attributes)
         self.include_p = bool(include_p)
+        self.native_dim = int(native_dim)
         d = int(model_cfg.width)
         self.tau = float(model_cfg.tau)
 
@@ -449,14 +459,31 @@ class RevisedSeedraReadout(nn.Module):
         self.regional = nn.ModuleDict({str(i): nn.Linear(2 * d, d) for i in (1, 2)})
         self.deep = nn.Linear(2 * d, d)
         self.color_abs = nn.Sequential(nn.Linear(8, d), nn.LayerNorm(d)) if self.include_p else None
+        # Sample-dependent attribute-specific photometric reliability gate applied post-out_norm
+        # so LayerNorm cannot undo suppression and invalid tokens contribute identically zero.
+        self.photo_gate = (
+            nn.Sequential(
+                nn.Linear(2 * d, PHOTO_GATE_HIDDEN),
+                nn.GELU(),
+                nn.Linear(PHOTO_GATE_HIDDEN, len(self.attrs)),
+            )
+            if self.include_p
+            else None
+        )
 
+        # Cross-attention covers the 10 spatial, regional, and global context tokens;
+        # photometric evidence is fused after out_norm with exact zero masking when invalid.
         self.ids = ["d1+", "d1-", "d2+", "d2-", "m2b", "m2i", "m3b", "m3i", "native", "deep"]
-        if self.include_p:
-            self.ids.append("absolute")
         self.token_id = nn.Parameter(torch.randn(len(self.ids), d) * 0.02)
         self.queries = nn.Parameter(torch.randn(len(self.attrs), d) * 0.02)
         self.attn = nn.MultiheadAttention(d, 4, batch_first=True)
         self.out_norm = nn.LayerNorm(d)
+
+        # Direct native backbone binary classifiers + learnable attribute-specific residual gates.
+        self.base_heads = nn.ModuleDict({a: nn.Linear(native_dim, 2) for a in self.attrs})
+        self.residual_gate_logits = nn.ParameterDict(
+            {a: nn.Parameter(torch.full((), RESIDUAL_GATE_INIT_LOGIT)) for a in self.attrs}
+        )
         self.heads = nn.ModuleDict(
             {
                 a: nn.Sequential(
@@ -468,6 +495,13 @@ class RevisedSeedraReadout(nn.Module):
                 for a in self.attrs
             }
         )
+
+    def effective_residual_gates(self) -> dict[str, float]:
+        with torch.no_grad():
+            return {
+                a: float(torch.sigmoid(self.residual_gate_logits[a].float()).detach().cpu().item())
+                for a in self.attrs
+            }
 
     @staticmethod
     def derive_soft_regions(support_s0: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -492,6 +526,7 @@ class RevisedSeedraReadout(nn.Module):
         boundary_s0, interior_s0 = self.derive_soft_regions(support_s0)
 
         g = self.global_proj(native)
+        g_f = g.float()
         always = torch.ones(len(g), dtype=torch.bool, device=g.device)
         maps = {
             i: self.norm[str(i)](self.proj[str(i)](stages[i]).permute(0, 2, 3, 1)).permute(
@@ -538,22 +573,6 @@ class RevisedSeedraReadout(nn.Module):
             deep_stats, deep_valid = soft_moments(maps[3], w_deep)
             _add(self.deep(deep_stats.to(dtype=g.dtype)), deep_valid)
 
-            if self.include_p and self.color_abs is not None:
-                c_full = content_mask.float().clamp(0.0, 1.0)
-                w_full = (
-                    F.interpolate(
-                        support_s0, size=rgb_01.shape[-2:], mode="bilinear", align_corners=False
-                    ).clamp(0.0, 1.0)
-                    * c_full
-                    * (c_full > 1e-4).float()
-                )
-                color_stats, color_valid = rgb_to_lab_hsv_stats(rgb_01, w_full)
-                color_tok = self.color_abs(color_stats.to(dtype=g.dtype))
-                color_tok = torch.where(
-                    color_valid[:, None], color_tok, torch.zeros_like(color_tok)
-                )
-                _add(color_tok, color_valid)
-
             values = torch.stack(evidence, dim=1)
             valid_mask = torch.stack(flags, dim=1)
             tokens = torch.where(
@@ -569,19 +588,60 @@ class RevisedSeedraReadout(nn.Module):
                 read, _ = self.attn(
                     q, tokens, tokens, key_padding_mask=~valid_mask, need_weights=False
                 )
-            z = self.out_norm(q + read)
+            z_spatial = self.out_norm(q + read)
 
-        g_f = g.float()
-        logits = {
-            a: self.heads[a](torch.cat((g_f, z[:, i]), dim=-1).to(dtype=g.dtype))
-            for i, a in enumerate(self.attrs)
-        }
+            if self.include_p and self.color_abs is not None and self.photo_gate is not None:
+                c_full = content_mask.float().clamp(0.0, 1.0)
+                w_full = (
+                    F.interpolate(
+                        support_s0, size=rgb_01.shape[-2:], mode="bilinear", align_corners=False
+                    ).clamp(0.0, 1.0)
+                    * c_full
+                    * (c_full > 1e-4).float()
+                )
+                color_stats, color_valid = rgb_to_lab_hsv_stats(rgb_01, w_full)
+                color_stats_safe = torch.where(
+                    color_valid[:, None], color_stats, torch.zeros_like(color_stats)
+                )
+                color_tok = self.color_abs(color_stats_safe.to(dtype=g.dtype)).float()
+                color_tok = torch.where(
+                    color_valid[:, None], color_tok, torch.zeros_like(color_tok)
+                )
+                gate_in = torch.cat((g_f, color_tok), dim=-1)
+                raw_rel = torch.sigmoid(self.photo_gate(gate_in.to(dtype=g.dtype)).float())
+                photo_rel = torch.where(color_valid[:, None], raw_rel, torch.zeros_like(raw_rel))
+                z_attr = z_spatial + photo_rel.unsqueeze(-1) * color_tok.unsqueeze(1)
+            else:
+                color_valid = torch.zeros(len(g), dtype=torch.bool, device=g.device)
+                photo_rel = torch.zeros(
+                    (len(g), len(self.attrs)), dtype=torch.float32, device=g.device
+                )
+                z_attr = z_spatial
+
+        base_logits: dict[str, torch.Tensor] = {}
+        correction_logits: dict[str, torch.Tensor] = {}
+        residual_gates: dict[str, torch.Tensor] = {}
+        logits: dict[str, torch.Tensor] = {}
+        for i, a in enumerate(self.attrs):
+            base_a = self.base_heads[a](native)
+            corr_a = self.heads[a](torch.cat((g_f, z_attr[:, i]), dim=-1).to(dtype=g.dtype))
+            gate_a = torch.sigmoid(self.residual_gate_logits[a].float())
+            base_logits[a] = base_a
+            correction_logits[a] = corr_a
+            residual_gates[a] = gate_a
+            logits[a] = base_a.float() + gate_a * corr_a.float()
+
         aux = {
             "feats": stages[3],
             "mask_logits": mask_logits,
             "mask_probs": mask_probs,
             "content_s0": content_s0,
             "token_valid": valid_mask,
+            "photo_valid": color_valid,
+            "photo_gates": photo_rel,
+            "residual_gates": residual_gates,
+            "base_logits": base_logits,
+            "correction_logits": correction_logits,
         }
         return logits, aux
 
@@ -807,7 +867,7 @@ class RgbModel(nn.Module):
 
 
 def optimizer_for_rgb_model(model: RgbModel, cfg: Config) -> torch.optim.AdamW:
-    """AdamW matching study recipe: backbone 5e-5, head/readout 5e-4, weight decay 0.03."""
+    """AdamW matching study recipe: backbone_lr for encoder.*, head lr for readout/heads/gates."""
     groups: dict[tuple[float, float], list[nn.Parameter]] = {}
     for name, param in model.named_parameters():
         if not param.requires_grad:
@@ -1145,13 +1205,17 @@ def save_hf_model(
         else "full_frame_rgb"
     )
     hf_config: dict[str, object] = {
-        "schema": 1,
+        "schema": 2,
         "architectures": ["RgbModel"],
         "model_type": "seedra_rgb_classifier",
         "model_key": model_spec.key,
         "display_name": model_spec.display_name,
         "head_type": model_spec.head_type,
+        "readout_revision": READOUT_REVISION if model_spec.head_type == "revised_seedra" else None,
         "include_p": model_spec.include_p,
+        "residual_gates": (
+            model.readout.effective_residual_gates() if model.readout is not None else None
+        ),
         "backbone": model_spec.encoder_key,
         "timm_weights": enc_spec.weights,
         "feature_dim": enc_spec.features,
@@ -1302,7 +1366,7 @@ class RgbPredictor:
                 (aux["mask_probs"].sum() / c_s0.sum().clamp_min(1e-6)).detach().cpu().item()
             )
 
-        return {
+        result: dict[str, object] = {
             "model_key": self.model_spec.key,
             "prediction": int(probs["prediction"][0]),
             "derived_attributes": {a: int(v[0]) for a, v in probs["derived"].items()},
@@ -1312,6 +1376,17 @@ class RgbPredictor:
             "logits": {a: v[0].float().tolist() for a, v in logits.items()},
             "mask_coverage": mask_cov,
         }
+        if aux.get("residual_gates") is not None:
+            result["residual_gates"] = {
+                a: float(v.detach().cpu().item()) for a, v in aux["residual_gates"].items()
+            }
+        if aux.get("photo_gates") is not None:
+            pg = aux["photo_gates"][0].detach().cpu().tolist()
+            result["photo_gates"] = {
+                a: float(pg[i]) for i, a in enumerate(self.cfg.model.attributes)
+            }
+            result["photo_valid"] = bool(aux["photo_valid"][0].detach().cpu().item())
+        return result
 
 
 def load_rgb_predictor(
@@ -1350,7 +1425,11 @@ __all__ = [
     "MODELS_BY_KEY",
     "MODEL_KEYS",
     "MODEL_SPECS",
+    "PHOTO_GATE_HIDDEN",
+    "READOUT_REVISION",
     "REGION_DERIVATION_NOTE",
+    "RESIDUAL_GATE_INIT",
+    "RESIDUAL_GATE_INIT_LOGIT",
     "ForegroundMaskHead",
     "ModelSpec",
     "RevisedSeedraReadout",

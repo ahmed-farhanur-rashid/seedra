@@ -2,9 +2,9 @@
 
 **SEEDRA** (*Seed Evidence-Driven Regional Attention*) is a reproducible RGB-only multi-attribute seed classification framework. From a single colour photograph, one network jointly predicts three binary attributes in canonical schema order — `license_status` (`licensed` / `unlicensed`), `crop_type` (`kumra` / `usta`), and `quality` (`good` / `bad`) — forming 8 joint classes (`0 = licensed kumra good` through `7 = unlicensed usta bad`).
 
-Revised SEEDRA predicts its own foreground support internally via a lightweight multi-scale FPN mask head, derives differentiable interior/boundary bands via soft erosion, extracts FP32 Lab/HSV foreground colour moments directly from RGB, and fuses multi-stage local-deviation, regional, deep, and colour tokens through 4-head cross-attention. At inference time, it accepts an ordinary RGB image with **zero** SAM, cached mask, or external metadata dependency.
+Revised SEEDRA predicts its own foreground support internally via a lightweight multi-scale FPN mask head, derives differentiable interior/boundary bands via soft erosion, extracts FP32 Lab/HSV foreground colour moments directly from RGB with sample-dependent attribute-specific reliability gating, fuses multi-stage local-deviation, regional, and deep context tokens through 4-head cross-attention, and combines attribute-specific direct native-backbone linear heads with learnably gated evidence residuals. At inference time, it accepts an ordinary RGB image with **zero** SAM, cached mask, or external metadata dependency.
 
-**Study status · 29 December 2026** — Dataset audit, `native_union_v1` preprocessing cache, deterministic 70/15/15 burst-grouped split (`classification_v4_burst_70_15_15`), and the unified 8-model 224×224 training/evaluation pipeline (`src/train.py`) are verified and ready for full training. Both earlier independent preprocessing checks (`segmentation_v1` and `proposal_union_v1 / independent_box_v1`) retain their historical FAIL decisions and are documented alongside the study.
+**Study status · 30 December 2026** — First 224×224 eight-model campaign (`seedra_224_burst_70_15_15_v1`) completed and archived cleanly under `models/archive/2026-12-30_campaign1_224_burst_70_15_15/`, `results/archive/2026-12-30_campaign1_224_burst_70_15_15/`, and `no-upload/archive/2026-12-30_campaign1_224_burst_70_15_15_review.zip`. Second 224×224 campaign (`seedra_224_burst_70_15_15_v2`) with SEEDRA gated residual classification + adaptive photometric gating and the locked 50-epoch / patience-12 / `2.5e-5` backbone-LR schedule is implemented, verified, and ready for manual execution via `python src/train.py`. Both earlier independent preprocessing checks (`segmentation_v1` and `proposal_union_v1 / independent_box_v1`) retain their historical FAIL decisions and are documented alongside the study.
 
 ![SEEDRA architecture](docs/figures/03-seedra.svg)
 
@@ -38,13 +38,13 @@ Of **5,190** inventoried files, **5,050** are eligible after excluding **140** q
 
 ---
 
-## Eight-Model 224×224 Matched-Baselines Suite
+## Eight-Model 224×224 Matched-Baselines Suite (Campaign 2: `seedra_224_burst_70_15_15_v2`)
 
-All eight models train at `224 × 224`, `BF16`, deterministic CUDA, AdamW (backbone LR `5e-5`, head LR `5e-4`, weight decay `0.03`), effective batch `32` (`4 × 8`), max `30` epochs, early-stopping patience `8`, seed `42`, under identical keyed crop-first pre-normalization RGB draws (50% cropped / 50% segmented selected first, followed by an independent 50% intact protection gate per view), inverse-square-root joint-class weighting, and cosine-decayed signed-magnitude Grad-CAM background supervision (`0.05` original fallback / `0.025` crop / `0.0` segmented → `0.0` at epoch 30, resolution-scaled `2 px` dilation). Validation uses deterministic cached cropped RGB with automatic full-frame fallback (all 757 validation images retained). Only `seedra` adds the learned FPN foreground head and `0.1` auxiliary mask loss.
+All eight models train at `224 × 224`, `BF16`, deterministic CUDA, AdamW (backbone LR `2.5e-5`, head LR `5e-4`, weight decay `0.03`), effective batch `32` (`4 × 8`), max `50` epochs (cosine LR over full 50 epochs with `7.5%` warmup), early-stopping patience `12`, seed `42`, under identical keyed crop-first pre-normalization RGB draws (50% cropped / 50% segmented selected first, followed by an independent 50% intact protection gate per view), inverse-square-root joint-class weighting, and independently scheduled cosine-decayed signed-magnitude Grad-CAM background supervision (`0.05` original fallback / `0.025` crop / `0.0` segmented → exact `0.0` at epoch 30 and `0.0` thereafter with no rebound, resolution-scaled `2 px` dilation). Validation uses deterministic cached cropped RGB with automatic full-frame fallback (all 757 validation images retained). Only `seedra` adds the learned FPN foreground head (`0.1` auxiliary mask loss), attribute-specific gated residual readout, and post-LayerNorm adaptive photometric reliability gating. Archived Campaign 1 artifacts remain preserved separately under `results/archive/2026-12-30_campaign1_224_burst_70_15_15/` and `models/archive/2026-12-30_campaign1_224_burst_70_15_15/`.
 
 | Order | `--model` Key | Model | Encoder Key | Head | Normalization (`mean` / `std`) |
 |---:|---|---|---|---|---|
-| 1 | `seedra` | Full revised SEEDRA | `convnext_tiny` | FPN mask head + soft erosion + FP32 `P` + 4-head cross-attn | ImageNet (`bicubic`) |
+| 1 | `seedra` | Full revised SEEDRA (`gated_residual_adaptive_photometry_v2`) | `convnext_tiny` | Direct native heads + gated FPN/residual/regional cross-attn + adaptive FP32 `P` | ImageNet (`bicubic`) |
 | 2 | `convnext_tiny` | ConvNeXt-Tiny *(backbone-matched baseline)* | `convnext_tiny` | 3 binary linear heads | ImageNet (`bicubic`) |
 | 3 | `densenet201` | DenseNet-201 | `densenet201` | 3 binary linear heads | ImageNet (`bicubic`) |
 | 4 | `resnet50` | ResNet-50 | `resnet50` | 3 binary linear heads | ImageNet (`bicubic`) |
@@ -198,7 +198,7 @@ python src/train.py --model seedra \
   --no-mask-loss
 ```
 
-Additional runtime overrides: `--epochs 30`, `--patience 8`, `--batch-size 4`, `--accum 8`, `--workers 8`, `--seed 42`, `--size 224`, `--models-dir PATH`, `--results-dir PATH`.
+Additional runtime overrides: `--epochs 50`, `--patience 12`, `--batch-size 4`, `--accum 8`, `--workers 8`, `--seed 42`, `--size 224`, `--models-dir PATH`, `--results-dir PATH`.
 
 ### 6. Standalone RGB Inference (HuggingFace Bundle)
 

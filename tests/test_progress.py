@@ -24,6 +24,13 @@ def _render_text(dash, width):
     return buf.getvalue()
 
 
+def _render_summary_text(dash, width=120):
+    buf = io.StringIO()
+    c = Console(file=buf, force_terminal=False, width=width, color_system=None)
+    c.print(dash.render_summary())
+    return buf.getvalue()
+
+
 def _console(width=100):
     buf = io.StringIO()
     return buf, Console(file=buf, force_terminal=True, width=width)
@@ -190,6 +197,128 @@ def test_training_dashboard_components_and_val_nll(tmp_path):
     assert "NLL 0.7200" in rendered
     assert "Patience 0/12" in rendered
     dash.close()
+
+
+def test_dashboard_completion_summary_uses_best_epoch_nll_not_final_epoch(monkeypatch, tmp_path):
+    """Regression test: completion summary must report best-epoch NLL, never final-epoch NLL."""
+    write_study(
+        tmp_path,
+        data={"size": 224, "view": "cropped"},
+        model={"name": "convnext_tiny", "variant": "A6", "mode": "multi_task"},
+        training={"epochs": 50, "patience": 12, "batch": 4, "accumulation": 8},
+    )
+    cfg = load(tmp_path)
+    clock = [1000.0]
+    monkeypatch.setattr("seedra.training.dashboard.time.monotonic", lambda: clock[0])
+
+    # Build a 14-epoch history where best epoch is 2 (NLL 0.5168) and final epoch 14 overfits
+    # with dramatically worse NLL (2.4567).
+    history = []
+    for ep in range(1, 15):
+        if ep == 2:
+            val_acc, val_f1, val_nll = 0.8573, 0.8296, 0.5168
+        elif ep == 1:
+            val_acc, val_f1, val_nll = 0.8000, 0.7700, 0.7500
+        else:
+            val_acc = 0.8100
+            val_f1 = 0.7800
+            val_nll = 0.9000 + 0.129725 * (ep - 2)  # reaches 2.4567 at ep 14
+        history.append(
+            {
+                "epoch": ep,
+                "seconds": 30.0,
+                "train": {
+                    "loss": 0.30,
+                    "cls_loss": 0.25,
+                    "mask_loss": 0.03,
+                    "cam_loss": 0.02,
+                    "accuracy": 0.92,
+                },
+                "val": {"loss": val_nll, "nll": val_nll, "accuracy": val_acc, "macro_f1": val_f1},
+            }
+        )
+    assert history[-1]["val"]["nll"] == pytest.approx(2.4567, abs=1e-4)
+
+    dash = TrainingDashboard(
+        cfg,
+        "seedra-regtest",
+        root=tmp_path,
+        model_spec=get_model_spec("seedra"),
+        queue_index=1,
+        queue_total=8,
+        console=_console(130)[1],
+    )
+    for ep in range(1, 15):
+        clock[0] += 30.0
+        dash.epoch_end(history[:ep], best_epoch=2 if ep >= 2 else 1)
+
+    summary = _render_summary_text(dash, width=140)
+    assert "Completed" in summary
+    assert "ep 14/50" in summary
+    assert "7m 00s" in summary
+    assert "early-stopped (patience 12/12)" in summary
+    assert "Best ep 2" in summary
+    assert "val macro-F1 0.8296" in summary
+    assert "val acc 85.7%" in summary
+    assert "val NLL 0.5168" in summary
+    assert "2.4567" not in summary
+    dash.close()
+
+    # Resumed dashboard constructed directly from history must also show best-epoch NLL (0.5168).
+    resumed = TrainingDashboard(
+        cfg,
+        "seedra-regtest",
+        root=tmp_path,
+        model_spec=get_model_spec("seedra"),
+        queue_index=1,
+        queue_total=8,
+        epochs_done=14,
+        history=history,
+        console=_console(130)[1],
+    )
+    res_summary = _render_summary_text(resumed, width=140)
+    assert "Best ep 2" in res_summary
+    assert "val NLL 0.5168" in res_summary
+    assert "2.4567" not in res_summary
+    assert "early-stopped (patience 12/12)" in res_summary
+    resumed.close()
+
+    # Base Dashboard summary must likewise report best-epoch NLL & max-epochs / paused reasons.
+    base_paused = Dashboard(
+        cfg,
+        "convnext_tiny-test",
+        epochs_done=5,
+        history=history[:5],
+        console=_console(130)[1],
+    )
+    paused_txt = _render_summary_text(base_paused, width=140)
+    assert "Paused" in paused_txt
+    assert "paused at epoch 5/50" in paused_txt
+    assert "val NLL 0.5168" in paused_txt
+    base_paused.close()
+
+    write_study(
+        tmp_path,
+        data={"size": 224, "view": "cropped"},
+        model={"name": "convnext_tiny", "variant": "A0", "mode": "multi_task"},
+        training={"epochs": 3, "patience": 12, "batch": 4, "accumulation": 8},
+    )
+    cfg_cap = load(tmp_path)
+    cap_dash = TrainingDashboard(
+        cfg_cap,
+        "convnext_tiny-cap",
+        root=tmp_path,
+        model_spec=get_model_spec("convnext_tiny"),
+        epochs_done=3,
+        history=history[:3],
+        console=_console(130)[1],
+    )
+    cap_txt = _render_summary_text(cap_dash, width=140)
+    assert "Completed" in cap_txt
+    assert "max epochs reached (3/3)" in cap_txt
+    assert "Best ep 2" in cap_txt
+    assert "val NLL 0.5168" in cap_txt
+    cap_dash.close()
 
 
 def test_resume_eta_and_live_context_binding(project):
