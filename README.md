@@ -1,6 +1,6 @@
 # SEEDRA
 
-**SEEDRA** (*Seed Evidence-Driven Regional Attention*) is a reproducible RGB-only multi-attribute seed classification framework. From a single colour photograph, one network jointly predicts three binary attributes — `license_status` (`unlicensed` / `licensed`), `crop_type` (`chichinga` / `usta`), and `quality` (`bad` / `good`) — forming 8 joint classes.
+**SEEDRA** (*Seed Evidence-Driven Regional Attention*) is a reproducible RGB-only multi-attribute seed classification framework. From a single colour photograph, one network jointly predicts three binary attributes in canonical schema order — `license_status` (`licensed` / `unlicensed`), `crop_type` (`kumra` / `usta`), and `quality` (`good` / `bad`) — forming 8 joint classes (`0 = licensed kumra good` through `7 = unlicensed usta bad`).
 
 Revised SEEDRA predicts its own foreground support internally via a lightweight multi-scale FPN mask head, derives differentiable interior/boundary bands via soft erosion, extracts FP32 Lab/HSV foreground colour moments directly from RGB, and fuses multi-stage local-deviation, regional, deep, and colour tokens through 4-head cross-attention. At inference time, it accepts an ordinary RGB image with **zero** SAM, cached mask, or external metadata dependency.
 
@@ -27,7 +27,7 @@ Of **5,190** inventoried files, **5,050** are eligible after excluding **140** q
 | **`classification_v3_70_15_15`** *(active in `src/train.py`)* | Active 70/15/15 split | **3,535** (70.0%) | **757** (15.0%) | **758** (15.0%) | `3,453 / 733 / 484` | `04c1d75e…` |
 | `classification_v2` *(frozen parent)* | Parent protocol for `native_union_v1` | 3,787 (75.0%) | 505 (10.0%) | 758 (15.0%) | `3,698 / 488 / 484` | `23fb2b5a…` |
 
-- `classification_v3_70_15_15` preserves all 505 original validation images, moves 252 images (245 whole similarity groups, 6 multi-member; seed `20261215`) from parent training into validation to balance `joint_class × capture_wave`, keeps all 240 annotated training groups in training (264 annotated specimens total in development), and preserves the exact 758-image holdout (`91f2252f…`) untouched.
+- `classification_v3_70_15_15` preserves all 505 original validation images, moves 252 images (245 whole similarity groups, 6 multi-member; seed `20261215`) from parent training into validation to balance `joint_class × capture_wave`, keeps all 240 annotated training groups in training (264 annotated specimens total in development), and preserves the exact 758-image test membership (`91f2252f…`). The prior seven-model evaluation used these 758 test images (7 closed events in `outputs/confirmatory/access.jsonl`); this new campaign performs no new test inference and reports development validation results only.
 - Aggregate counts for the parent split are published in [docs/classification_v2.json](docs/classification_v2.json). Primary images, specimen-level records, annotations, and checkpoints remain private.
 - Source predictions reflect the recorded dataset labels; agricultural certification, viability, and out-of-distribution generalization require separate evidence.
 

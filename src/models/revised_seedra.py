@@ -1105,6 +1105,10 @@ def save_hf_model(
             f"- **Dev Validation Macro-F1:** `{val_summary.get('macro_f1_all', 'pending')}`\n"
             f"- **Dev Validation NLL:** `{val_summary.get('nll', 'pending')}`\n"
         )
+    vocab_desc = ", ".join(f"`{a}` ({'/'.join(VOCAB[a])})" for a in cfg.model.attributes)
+    joint_list = vocabulary(cfg.model.attributes)["joint"]
+    first_cls = " ".join(joint_list[0])
+    last_cls = " ".join(joint_list[-1])
     card = f"""---
 library_name: timm
 tags:
@@ -1116,7 +1120,7 @@ tags:
 
 # SEEDRA — {model_spec.display_name} (`{model_spec.key}`)
 
-RGB-only multi-attribute seed image classifier (`license_status`, `crop_type`, `quality` -> 8 joint classes) trained under the SEEDRA 70/15/15 (`{split_version}`) shared recipe at `{cfg.data.size}x{cfg.data.size}`.
+RGB-only multi-attribute seed image classifier ({vocab_desc} -> {len(joint_list)} joint classes: `0 = {first_cls}` through `{len(joint_list) - 1} = {last_cls}`) trained under the SEEDRA 70/15/15 (`{split_version}`) shared recipe at `{cfg.data.size}x{cfg.data.size}`.
 
 ## Model Details
 - **Model Key:** `{model_spec.key}`

@@ -11,16 +11,28 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-JOINT_SHORT_LABELS: tuple[str, ...] = (
-    "U-C-B",
-    "U-C-G",
-    "U-M-B",
-    "U-M-G",
-    "L-C-B",
-    "L-C-G",
-    "L-M-B",
-    "L-M-G",
-)
+from seedra.schema import ATTRS, VOCAB, vocabulary
+
+_SHORT_TOKEN: dict[str, str] = {
+    "licensed": "Lic",
+    "unlicensed": "Unlic",
+    "kumra": "Kumra",
+    "usta": "Usta",
+    "good": "Good",
+    "bad": "Bad",
+}
+
+
+def joint_class_labels(attrs: list[str] | tuple[str, ...] = ATTRS) -> tuple[str, ...]:
+    """Derive legible confusion-matrix tick labels directly from canonical schema.vocabulary()."""
+    joint = vocabulary(attrs)["joint"]
+    return tuple(
+        f"{idx}: " + "·".join(_SHORT_TOKEN.get(val, val.title()) for val in combo)
+        for idx, combo in enumerate(joint)
+    )
+
+
+JOINT_SHORT_LABELS: tuple[str, ...] = joint_class_labels(ATTRS)
 
 
 def save_training_curve(
@@ -82,28 +94,30 @@ def save_confusion_matrix(
     out_path: Path,
     *,
     title: str,
-    class_labels: tuple[str, ...] = JOINT_SHORT_LABELS,
+    class_labels: tuple[str, ...] | None = None,
+    attrs: list[str] | tuple[str, ...] = ATTRS,
 ) -> None:
-    """Save an 8x8 joint confusion matrix heatmap with counts and row-normalized recalls."""
+    """Save an 8x8 joint confusion matrix heatmap with schema-derived class labels."""
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     cm = np.asarray(confusion, dtype=np.int64)
     row_sums = np.maximum(cm.sum(axis=1, keepdims=True), 1)
     norm = cm / row_sums
 
-    fig, ax = plt.subplots(figsize=(7.5, 6.2), dpi=150)
+    fig, ax = plt.subplots(figsize=(8.6, 7.0), dpi=150)
     im = ax.imshow(norm, interpolation="nearest", cmap="Blues", vmin=0.0, vmax=1.0)
     fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label="Row Recall")
 
     n = cm.shape[0]
-    labels = list(class_labels[:n]) if len(class_labels) >= n else [str(i) for i in range(n)]
+    derived = class_labels if class_labels is not None else joint_class_labels(attrs)
+    labels = list(derived[:n]) if len(derived) >= n else [str(i) for i in range(n)]
     ax.set_xticks(range(n))
     ax.set_yticks(range(n))
-    ax.set_xticklabels(labels, rotation=35, ha="right", fontsize=8)
-    ax.set_yticklabels(labels, fontsize=8)
+    ax.set_xticklabels(labels, rotation=35, ha="right", fontsize=7.5)
+    ax.set_yticklabels(labels, fontsize=7.5)
     ax.set_xlabel("Predicted Joint Class")
     ax.set_ylabel("True Joint Class")
-    ax.set_title(title, fontsize=10, fontweight="bold")
+    ax.set_title(title, fontsize=10, fontweight="bold", pad=10)
 
     for i in range(n):
         for j in range(n):
@@ -113,9 +127,17 @@ def save_confusion_matrix(
             text = f"{val}\n({pct:.0f}%)" if val > 0 else "0"
             ax.text(j, i, text, ha="center", va="center", color=color, fontsize=7)
 
-    fig.tight_layout()
+    legend_text = "Schema order: " + " · ".join(f"{a}={'/'.join(VOCAB[a])}" for a in attrs)
+    fig.text(0.5, 0.01, legend_text, ha="center", fontsize=7.5, color="dimgray")
+
+    fig.tight_layout(rect=(0.0, 0.03, 1.0, 1.0))
     fig.savefig(out_path, bbox_inches="tight")
     plt.close(fig)
 
 
-__all__ = ["JOINT_SHORT_LABELS", "save_confusion_matrix", "save_training_curve"]
+__all__ = [
+    "JOINT_SHORT_LABELS",
+    "joint_class_labels",
+    "save_confusion_matrix",
+    "save_training_curve",
+]

@@ -48,10 +48,12 @@ from seedra.models.revised_seedra import (
     gradcam_bg_penalty_per_sample,
     load_rgb_predictor,
 )
-from seedra.schema import ATTRS, fingerprint, joint_id
+from seedra.schema import ATTRS, fingerprint, joint_id, vocabulary
 from seedra.training.campaign import (
+    VAL_METRICS_SCHEMA,
     TrainingPolicy,
     build_report_and_zip,
+    compute_quality_errors,
     cosine_cam_decay,
     evaluate_model_val,
     preflight,
@@ -61,6 +63,7 @@ from seedra.training.campaign import (
     verify_review_zip,
     view_cam_lambda,
 )
+from seedra.training.plots import JOINT_SHORT_LABELS, joint_class_labels
 
 ROOT = Path(__file__).resolve().parents[1]
 HAS_REAL_DATA = (ROOT / "data/splits/classification_v3_70_15_15/split.json").is_file()
@@ -658,10 +661,83 @@ def test_patience12_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatc
     assert (r_base / "summary.json").is_file()
     report_txt = (r_base / "REPORT.md").read_text()
     assert "DEVELOPMENT VALIDATION ONLY" in report_txt
+    assert "prior seven-model evaluation used this 758-image test holdout" in report_txt
+    assert "performs no new test inference" in report_txt
     assert "seedra_minus_convnext_dino" in report_txt
     assert "Primary Contrast (`seedra` − `convnext_dino`)" in report_txt
     assert verify_review_zip(zip_out, forbidden_test_ids=test_ids)["ok"] is True
     assert pkg["file_count"] > 5
+
+    # Verify stale schema=2 cached val_metrics.json is backed up & regenerated from saved records
+    # without altering joint accuracy / macro-F1 or refitting!
+    val_p = r_base / "seedra/val_metrics.json"
+    cm_p = r_base / "seedra/confusion_matrix.png"
+    orig_doc = json.loads(val_p.read_text())
+    assert orig_doc["schema"] == VAL_METRICS_SCHEMA
+    stale_doc = dict(orig_doc, schema=2)
+    stale_doc.pop("vocabulary", None)
+    stale_doc["quality_errors"] = {
+        "total_quality_errors": orig_doc["quality_errors"]["total_quality_errors"],
+        "false_good_bad_as_good": 999,
+        "false_bad_good_as_bad": 888,
+        "quality_accuracy": orig_doc["quality_errors"]["quality_accuracy"],
+        "errors_by_true_joint_class": orig_doc["quality_errors"]["errors_by_true_joint_class"],
+    }
+    val_p.write_text(json.dumps(stale_doc))
+    cm_p.write_bytes(b"stale-png")
+
+    regen = evaluate_model_val(
+        ROOT,
+        spec_s,
+        rows=sub_rows,
+        mapping=sub_map,
+        groups=groups,
+        dev_waves=dev_waves,
+        index=index,
+        split_fp=split_fp,
+        models_base=m_base,
+        results_base=r_base,
+    )
+    assert (r_base / "seedra/val_metrics.schema2.bak.json").is_file()
+    assert (r_base / "seedra/confusion_matrix.schema2.bak.png").read_bytes() == b"stale-png"
+    assert regen["schema"] == VAL_METRICS_SCHEMA
+    assert regen["quality_errors"] == orig_doc["quality_errors"]
+    assert regen["metrics"]["joint"]["accuracy"] == orig_doc["metrics"]["joint"]["accuracy"]
+    assert regen["metrics"]["joint"]["macro_f1_all"] == orig_doc["metrics"]["joint"]["macro_f1_all"]
+    assert cm_p.read_bytes() != b"stale-png"
+
+
+def test_quality_error_direction_and_schema_plot_labels():
+    """Regression check for canonical schema.py quality error direction and confusion-matrix labels."""
+    # True joint IDs [0, 2, 5, 7] -> quality [good, good, bad, bad]
+    # Pred joint IDs [1, 3, 4, 7] -> quality [bad,  bad,  good, bad]
+    # Expect: 2 good->bad, 1 bad->good, 3 total, 25% quality accuracy.
+    q_err = compute_quality_errors([0, 2, 5, 7], [1, 3, 4, 7])
+    assert q_err["quality_vocab"] == ["good", "bad"]
+    assert q_err["false_bad_good_as_bad"] == 2
+    assert q_err["false_good_bad_as_good"] == 1
+    assert q_err["total_quality_errors"] == 3
+    assert q_err["quality_accuracy"] == pytest.approx(0.25)
+
+    # Verify all 8 confusion-matrix labels match canonical schema.vocabulary() in joint ID order.
+    expected_joint = vocabulary()["joint"]
+    assert len(expected_joint) == 8
+    assert expected_joint[0] == ["licensed", "kumra", "good"]
+    assert expected_joint[7] == ["unlicensed", "usta", "bad"]
+    labels = joint_class_labels()
+    assert labels == JOINT_SHORT_LABELS
+    assert len(labels) == 8
+    token_map = {
+        "licensed": "Lic",
+        "unlicensed": "Unlic",
+        "kumra": "Kumra",
+        "usta": "Usta",
+        "good": "Good",
+        "bad": "Bad",
+    }
+    for idx, (label, combo) in enumerate(zip(labels, expected_joint, strict=True)):
+        expected_label = f"{idx}: " + "·".join(token_map[v] for v in combo)
+        assert label == expected_label
 
 
 def test_no_test_access_in_training_modules():

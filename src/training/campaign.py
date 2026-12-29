@@ -77,7 +77,16 @@ from seedra.models.revised_seedra import (
     optimizer_for_rgb_model,
     save_hf_model,
 )
-from seedra.schema import ATTRS, VOCAB, canonical, confined, file_hash, fingerprint, joint_id
+from seedra.schema import (
+    ATTRS,
+    VOCAB,
+    canonical,
+    confined,
+    file_hash,
+    fingerprint,
+    joint_id,
+    vocabulary,
+)
 from seedra.training import runs
 from seedra.training.dashboard import TrainingDashboard
 from seedra.training.engine import initialize
@@ -93,6 +102,7 @@ DEFAULT_SIZE = 512
 DEFAULT_WORKERS = 8
 SEEDRA_TARGET_CORRECT = 682  # ceil(0.90 * 757) = 682 -> 682/757 = 90.09%
 SPARSE_CELL_THRESHOLD = 10
+VAL_METRICS_SCHEMA = 3
 
 VIEW_CAM_BASE: dict[str, float] = {"original": 0.05, "cropped": 0.025, "segmented": 0.0}
 
@@ -1667,6 +1677,123 @@ def _write_predictions_csv(
         tmp.write_text(buf.getvalue(), encoding="utf-8")
 
 
+def compute_quality_errors(
+    y: np.ndarray | list[int],
+    p: np.ndarray | list[int],
+    attrs: list[str] | tuple[str, ...] = ATTRS,
+) -> dict[str, object]:
+    """Compute directional quality errors from canonical schema.VOCAB['quality'] (good=0, bad=1)."""
+    y_arr = np.asarray(y, dtype=int)
+    p_arr = np.asarray(p, dtype=int)
+    attrs_list = list(attrs)
+    q_pos = attrs_list.index("quality")
+    q_shift = len(attrs_list) - 1 - q_pos
+    good_idx = VOCAB["quality"].index("good")
+    bad_idx = VOCAB["quality"].index("bad")
+    q_true = (y_arr >> q_shift) & 1
+    q_pred = (p_arr >> q_shift) & 1
+    n_joint = 2 ** len(attrs_list)
+    return {
+        "quality_vocab": list(VOCAB["quality"]),
+        "total_quality_errors": int(np.sum(q_true != q_pred)),
+        "false_good_bad_as_good": int(np.sum((q_true == bad_idx) & (q_pred == good_idx))),
+        "false_bad_good_as_bad": int(np.sum((q_true == good_idx) & (q_pred == bad_idx))),
+        "quality_accuracy": float(np.mean(q_true == q_pred)) if len(y_arr) else 0.0,
+        "errors_by_true_joint_class": [
+            int(np.sum((y_arr == c) & (q_true != q_pred))) for c in range(n_joint)
+        ],
+    }
+
+
+def _summarize_val_records(
+    records: list[dict[str, object]],
+    cfg: Config,
+    model_spec: ModelSpec,
+    *,
+    groups: dict[str, str],
+    dev_waves: dict[str, str],
+    split_fp: str,
+    best_epoch: int,
+    best_sha: str,
+    elapsed: float,
+    peak_bytes: int | None,
+    mask_agreement: dict[str, object],
+) -> dict[str, object]:
+    """Assemble canonical schema-v3 development validation summary from saved prediction records."""
+    metrics = summarize(records, cfg)
+    y = np.array([r["truth"] for r in records], dtype=int)
+    p = np.array([r["prediction"] for r in records], dtype=int)
+    correct_count = int(np.sum(y == p))
+    g_list = [str(groups.get(r["sample_id"], r["sample_id"])) for r in records]
+    boot = _group_bootstrap(y, p, g_list, reps=1000, seed=cfg.training.seed)
+
+    wave_metrics: dict[str, object] = {}
+    sparse_cells: list[dict[str, object]] = []
+    by_wave: dict[str, list[dict[str, object]]] = {}
+    for rec in records:
+        w = dev_waves.get(rec["sample_id"], "unknown")
+        by_wave.setdefault(w, []).append(rec)
+    for w, wrecs in sorted(by_wave.items()):
+        wy = np.array([r["truth"] for r in wrecs], dtype=int)
+        wp = np.array([r["prediction"] for r in wrecs], dtype=int)
+        wprob = np.array([r["probability"] for r in wrecs], dtype=np.float64)
+        wcls = classification(wy.tolist(), wp.tolist(), 8)
+        per_cls_detail = []
+        for c in range(8):
+            mask_c = wy == c
+            sup = int(mask_c.sum())
+            cor = int(np.sum(wp[mask_c] == c)) if sup else 0
+            rec_val = (cor / sup) if sup else None
+            is_sparse = sup < SPARSE_CELL_THRESHOLD
+            if is_sparse and sup > 0:
+                sparse_cells.append({"wave": w, "class": c, "support": sup, "correct": cor})
+            per_cls_detail.append(
+                {
+                    "class": c,
+                    "support": sup,
+                    "correct": cor,
+                    "recall": rec_val,
+                    "sparse": is_sparse,
+                }
+            )
+        wave_metrics[w] = {
+            "samples": len(wrecs),
+            "correct": int(np.sum(wy == wp)),
+            "joint": wcls,
+            "calibration": calibration(wy, wprob),
+            "per_class_recall_counts": per_cls_detail,
+        }
+
+    quality_errors = compute_quality_errors(y, p, cfg.model.attributes)
+    return {
+        "schema": VAL_METRICS_SCHEMA,
+        "vocabulary": vocabulary(cfg.model.attributes),
+        "order": model_spec.order,
+        "key": model_spec.key,
+        "display_name": model_spec.display_name,
+        "encoder_key": model_spec.encoder_key,
+        "split_version": SPLIT_VERSION,
+        "split_fingerprint": split_fp,
+        "cohort": "development_validation",
+        "best_epoch": int(best_epoch),
+        "best_sha256": best_sha,
+        "samples": len(records),
+        "correct": correct_count,
+        "target_90pct_threshold": SEEDRA_TARGET_CORRECT,
+        "meets_90pct_target": bool(correct_count >= SEEDRA_TARGET_CORRECT),
+        "seconds": round(float(elapsed), 3),
+        "peak_eval_cuda_bytes": peak_bytes,
+        "validation_view": "original_full_rgb_deterministic",
+        "metrics": metrics,
+        "group_interval": boot,
+        "wave_metrics": wave_metrics,
+        "sparse_cells": sparse_cells,
+        "quality_errors": quality_errors,
+        "mask_agreement": mask_agreement,
+        "records": records,
+    }
+
+
 def evaluate_model_val(
     root: Path,
     model_spec: ModelSpec,
@@ -1693,6 +1820,7 @@ def evaluate_model_val(
         cfg = Config.model_validate(json.loads(meta_p.read_text())["identity"]["config"])
 
     eval_path = res_dir / "val_metrics.json"
+    cm_path = res_dir / "confusion_matrix.png"
     best_pt = ckpt_dir / "best.pt"
     best_sha = file_hash(best_pt)
 
@@ -1706,10 +1834,63 @@ def evaluate_model_val(
     ):
         rows, mapping, groups, dev_waves, index, _, split_fp, _ = load_split70(root)
 
+    expected_vocab = vocabulary(cfg.model.attributes)
     if eval_path.is_file():
         cached = json.loads(eval_path.read_text())
         if cached.get("best_sha256") == best_sha and cached.get("split_fingerprint") == split_fp:
-            return cached
+            if (
+                cached.get("schema") == VAL_METRICS_SCHEMA
+                and cached.get("vocabulary") == expected_vocab
+            ):
+                return cached
+            # Stale cache from an older schema (e.g. reversed quality direction or old plot labels):
+            # preserve originals as backups and regenerate corrected summaries from saved records
+            # without refitting or re-running inference where possible.
+            old_schema = cached.get("schema", "legacy")
+            bak_json = res_dir / f"val_metrics.schema{old_schema}.bak.json"
+            if not bak_json.exists():
+                shutil.copy2(eval_path, bak_json)
+            if cm_path.is_file():
+                bak_png = res_dir / f"confusion_matrix.schema{old_schema}.bak.png"
+                if not bak_png.exists():
+                    shutil.copy2(cm_path, bak_png)
+            if cached.get("records"):
+                doc = _summarize_val_records(
+                    cached["records"],
+                    cfg,
+                    model_spec,
+                    groups=groups,
+                    dev_waves=dev_waves,
+                    split_fp=split_fp,
+                    best_epoch=int(cached.get("best_epoch", 0)),
+                    best_sha=best_sha,
+                    elapsed=float(cached.get("seconds", 0.0)),
+                    peak_bytes=cached.get("peak_eval_cuda_bytes"),
+                    mask_agreement=cached.get(
+                        "mask_agreement",
+                        {
+                            "eligible": 0,
+                            "mean_iou": None,
+                            "mean_coverage": None,
+                            "note": "Agreement against cached automatic SAM masks measures pseudo-label reproduction only.",
+                        },
+                    ),
+                )
+                doc["regenerated_from_cache_backup"] = bak_json.name
+                runs.put_json(eval_path, doc)
+                _write_predictions_csv(
+                    res_dir / "val_predictions.csv", doc["records"], groups, dev_waves
+                )
+                save_confusion_matrix(
+                    doc["metrics"]["joint"]["confusion"],
+                    cm_path,
+                    title=(
+                        f"{model_spec.display_name} ({model_spec.key}) — "
+                        f"Dev Val (n={len(doc['records'])}, Acc={doc['metrics']['joint']['accuracy'] * 100:.1f}%)"
+                    ),
+                    attrs=cfg.model.attributes,
+                )
+                return doc
 
     val_ids = {sid for sid, p in mapping.items() if p == "val"}
     val_rows = sorted(
@@ -1795,101 +1976,34 @@ def evaluate_model_val(
         else None
     )
 
-    metrics = summarize(records, cfg)
-    y = np.array([r["truth"] for r in records], dtype=int)
-    p = np.array([r["prediction"] for r in records], dtype=int)
-    correct_count = int(np.sum(y == p))
-    g_list = [str(groups.get(r["sample_id"], r["sample_id"])) for r in records]
-    boot = _group_bootstrap(y, p, g_list, reps=1000, seed=cfg.training.seed)
-
-    # Wave x joint-class recall counts & support with sparse-cell flags.
-    wave_metrics: dict[str, object] = {}
-    sparse_cells: list[dict[str, object]] = []
-    by_wave: dict[str, list[dict[str, object]]] = {}
-    for rec in records:
-        w = dev_waves.get(rec["sample_id"], "unknown")
-        by_wave.setdefault(w, []).append(rec)
-    for w, wrecs in sorted(by_wave.items()):
-        wy = np.array([r["truth"] for r in wrecs], dtype=int)
-        wp = np.array([r["prediction"] for r in wrecs], dtype=int)
-        wprob = np.array([r["probability"] for r in wrecs], dtype=np.float64)
-        wcls = classification(wy.tolist(), wp.tolist(), 8)
-        per_cls_detail = []
-        for c in range(8):
-            mask_c = wy == c
-            sup = int(mask_c.sum())
-            cor = int(np.sum(wp[mask_c] == c)) if sup else 0
-            rec_val = (cor / sup) if sup else None
-            is_sparse = sup < SPARSE_CELL_THRESHOLD
-            if is_sparse and sup > 0:
-                sparse_cells.append({"wave": w, "class": c, "support": sup, "correct": cor})
-            per_cls_detail.append(
-                {
-                    "class": c,
-                    "support": sup,
-                    "correct": cor,
-                    "recall": rec_val,
-                    "sparse": is_sparse,
-                }
-            )
-        wave_metrics[w] = {
-            "samples": len(wrecs),
-            "correct": int(np.sum(wy == wp)),
-            "joint": wcls,
-            "calibration": calibration(wy, wprob),
-            "per_class_recall_counts": per_cls_detail,
-        }
-
-    # Explicit quality error audit (bit 0 = quality: 0=bad, 1=good).
-    q_true = y & 1
-    q_pred = p & 1
-    quality_errors = {
-        "total_quality_errors": int(np.sum(q_true != q_pred)),
-        "false_good_bad_as_good": int(np.sum((q_true == 0) & (q_pred == 1))),
-        "false_bad_good_as_bad": int(np.sum((q_true == 1) & (q_pred == 0))),
-        "quality_accuracy": float(np.mean(q_true == q_pred)),
-        "errors_by_true_joint_class": [
-            int(np.sum((y == c) & (q_true != q_pred))) for c in range(8)
-        ],
+    mask_agreement = {
+        "eligible": len(mask_iou_vals),
+        "mean_iou": float(np.mean(mask_iou_vals)) if mask_iou_vals else None,
+        "mean_coverage": float(np.mean(mask_cov_vals)) if mask_cov_vals else None,
+        "note": "Agreement against cached automatic SAM masks measures pseudo-label reproduction only.",
     }
-
-    doc = {
-        "schema": 2,
-        "order": model_spec.order,
-        "key": model_spec.key,
-        "display_name": model_spec.display_name,
-        "encoder_key": model_spec.encoder_key,
-        "split_version": SPLIT_VERSION,
-        "split_fingerprint": split_fp,
-        "cohort": "development_validation",
-        "best_epoch": int(ck["epoch"]),
-        "best_sha256": best_sha,
-        "samples": len(records),
-        "correct": correct_count,
-        "target_90pct_threshold": SEEDRA_TARGET_CORRECT,
-        "meets_90pct_target": bool(correct_count >= SEEDRA_TARGET_CORRECT),
-        "seconds": round(elapsed, 3),
-        "peak_eval_cuda_bytes": peak_bytes,
-        "validation_view": "original_full_rgb_deterministic",
-        "metrics": metrics,
-        "group_interval": boot,
-        "wave_metrics": wave_metrics,
-        "sparse_cells": sparse_cells,
-        "quality_errors": quality_errors,
-        "mask_agreement": {
-            "eligible": len(mask_iou_vals),
-            "mean_iou": float(np.mean(mask_iou_vals)) if mask_iou_vals else None,
-            "mean_coverage": float(np.mean(mask_cov_vals)) if mask_cov_vals else None,
-            "note": "Agreement against cached automatic SAM masks measures pseudo-label reproduction only.",
-        },
-        "records": records,
-    }
+    doc = _summarize_val_records(
+        records,
+        cfg,
+        model_spec,
+        groups=groups,
+        dev_waves=dev_waves,
+        split_fp=split_fp,
+        best_epoch=int(ck["epoch"]),
+        best_sha=best_sha,
+        elapsed=elapsed,
+        peak_bytes=peak_bytes,
+        mask_agreement=mask_agreement,
+    )
+    metrics = doc["metrics"]
+    correct_count = int(doc["correct"])
     runs.put_json(eval_path, doc)
     _write_predictions_csv(res_dir / "val_predictions.csv", records, groups, dev_waves)
     save_confusion_matrix(
         metrics["joint"]["confusion"],
-        res_dir / "confusion_matrix.png",
+        cm_path,
         title=f"{model_spec.display_name} ({model_spec.key}) — Dev Val (n={len(records)}, Acc={metrics['joint']['accuracy'] * 100:.1f}%)",
+        attrs=cfg.model.attributes,
     )
 
     # Refresh HF model card & config.json with verified dev validation summary.
@@ -2671,7 +2785,7 @@ def build_report_and_zip(
         "# SEEDRA + Seven Matched Baselines — Development Validation Report",
         "",
         "> **Cohort Label:** **DEVELOPMENT VALIDATION ONLY** (`classification_v3_70_15_15`, `n=757`, mixed-wave full-frame RGB, single seed `42`).",
-        "> This validation set includes previously seen development images (505 parent val + 252 whole-group additions from parent train). The sealed 758-image test holdout (`91f2252f…`) was never accessed, evaluated, or altered. Single-seed intervals reflect 1,000-draw whole-similarity-group resampling on development validation, not seed variance or independent confirmatory generalization.",
+        "> This validation set includes previously seen development images (505 parent val + 252 whole-group additions from parent train). The prior seven-model evaluation used this 758-image test holdout (`91f2252f…`, 7 closed events in `outputs/confirmatory/access.jsonl`); this new campaign preserves test membership unchanged, performs no new test inference, and leaves historical records and the access ledger intact. Single-seed intervals reflect 1,000-draw whole-similarity-group resampling on development validation, not seed variance or independent confirmatory generalization.",
         "",
         f"- **Generated (UTC):** `{_utc()}`",
         f"- **Code digest:** `{code_digest(root)}`",
@@ -3523,10 +3637,12 @@ __all__ = [
     "DEFAULT_WORKERS",
     "HISTORICAL_CONTEXT",
     "SEEDRA_TARGET_CORRECT",
+    "VAL_METRICS_SCHEMA",
     "TrainingPolicy",
     "build_report_and_zip",
     "check_encoder_weights",
     "code_digest",
+    "compute_quality_errors",
     "cosine_cam_decay",
     "ensure_batch_policy",
     "evaluate_model_val",
