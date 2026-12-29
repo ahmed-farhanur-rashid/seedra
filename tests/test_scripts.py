@@ -196,10 +196,11 @@ def test_src_train_cli_help_status_and_dry_run():
     status_doc = json.loads(mod_res.stdout)
     assert [m["key"] for m in status_doc["models"]] == list(MODEL_KEYS)
 
-    if (ROOT / "data/splits/classification_v3_70_15_15/split.json").is_file():
+    if (ROOT / "data/splits/classification_v4_burst_grouped/split.json").is_file():
         all_plan = json.loads(_run_src_train("--root", ROOT, "--dry-run").stdout)
         assert all_plan["writes"] is False
-        assert all_plan["split_counts"] == {"train": 3535, "val": 757, "test": 758}
+        assert all_plan["split_version"] == "classification_v4_burst_grouped"
+        assert all_plan["split_counts"] == {"train": 3958, "val": 546, "test": 546}
         assert [m["key"] for m in all_plan["models"]] == list(MODEL_KEYS)
         assert all(
             m["size"] == 224 and m["epochs"] == 30 and m["patience"] == 8

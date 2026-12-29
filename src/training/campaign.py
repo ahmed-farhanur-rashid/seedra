@@ -49,7 +49,7 @@ from seedra.data.augment import (
 )
 from seedra.data.native import NEUTRAL
 from seedra.data.offline import record_dir
-from seedra.data.split70 import (
+from seedra.data.split_burst import (
     HOLDOUT_SHA256,
     NATIVE_INDEX_SHA256,
     PARENT_FINGERPRINT,
@@ -58,9 +58,9 @@ from seedra.data.split70 import (
     TARGET_TEST,
     TARGET_TRAIN,
     TARGET_VAL,
-    format_split_audit_report,
-    load_split70,
-    publish_split70,
+    format_split_burst_report,
+    load_split_burst,
+    publish_split_burst,
 )
 from seedra.evaluation.metrics import calibration, classification, summarize
 from seedra.models.classifier import probabilities
@@ -105,7 +105,7 @@ DEFAULT_EFFECTIVE_BATCH = 32
 DEFAULT_SEED = 42
 DEFAULT_SIZE = 224
 DEFAULT_WORKERS = 8
-SEEDRA_TARGET_CORRECT = 682  # ceil(0.90 * 757) = 682 -> 682/757 = 90.09%
+SEEDRA_TARGET_CORRECT = math.ceil(0.90 * TARGET_VAL)  # 492/546 = 90.11%
 SPARSE_CELL_THRESHOLD = 10
 VAL_METRICS_SCHEMA = 3
 
@@ -113,10 +113,11 @@ VIEW_CAM_BASE: dict[str, float] = {"original": 0.05, "cropped": 0.025, "segmente
 
 HISTORICAL_CONTEXT: dict[str, object] = {
     "note": (
-        "Earlier unaugmented results used different partitions (classification_v2 75/10/15, "
-        "n_val=505, n_test=758) and protocols (including cached-mask A6 and 7-role raw_only "
-        "robustness evaluations). They are preserved strictly as historical context and are not "
-        "directly comparable to the derived 70/15/15 (n_val=757) matched-baselines recipe."
+        "Earlier campaigns used near-duplicate-only splits (classification_v2 75/10/15, n_val=505; "
+        "classification_v3_70_15_15, n_val=757) where 89.8% of validation images had a same-class "
+        "training photo within +/-1 consecutive shutter frame. They are preserved strictly as "
+        "historical context and are not directly comparable to the burst-grouped "
+        "classification_v4_burst_grouped (n_train=3,958, n_val=546, n_test=546) campaign."
     ),
     "historical_preprocessing_fails": {
         "segmentation_v1": "FAIL — min_crop_containment = 0.7000 < 0.95 (7 other criteria passed).",
@@ -215,7 +216,7 @@ def code_digest(root: Path) -> str:
     root = Path(root).resolve()
     files = [
         root / "src/train.py",
-        root / "src/data/split70.py",
+        root / "src/data/split_burst.py",
         root / "src/data/augment.py",
         root / "src/models/revised_seedra.py",
         root / "src/training/dashboard.py",
@@ -367,7 +368,7 @@ def _model_identity(
     enc = ALL_ENCODERS[model_spec.encoder_key]
     return {
         "schema": 3,
-        "campaign": "seedra_224_8model_v1",
+        "campaign": "seedra_224_burst_8model_v1",
         "model": model_spec.to_dict(),
         "config": cfg.model_dump(),
         "training_policy": policy.to_dict(),
@@ -599,7 +600,7 @@ def preflight(
     verify_weight_hashes: bool = True,
     auto_publish_split: bool = False,
 ) -> dict[str, object]:
-    """Metadata-only preflight verifying 70/15/15 split, native cache, weights, GPU, and disk."""
+    """Metadata-only preflight verifying burst-grouped split, native cache, weights, GPU, and disk."""
     root = Path(root).resolve()
     specs = selected_specs if selected_specs is not None else list(MODEL_SPECS)
     errors: list[str] = []
@@ -620,7 +621,7 @@ def preflight(
     if require_gpu and (not cuda_ok or not bf16_ok):
         errors.append("CUDA BF16 unavailable")
 
-    rows, mapping, _, _, index, _, split_fp, audit = load_split70(
+    rows, mapping, _, _, index, _, split_fp, audit = load_split_burst(
         root, auto_publish=auto_publish_split
     )
     index_fp = fingerprint(index)
@@ -630,7 +631,7 @@ def preflight(
         or counts["val"] != TARGET_VAL
         or counts["test"] != TARGET_TEST
     ):
-        errors.append(f"unexpected 70/15/15 counts: {dict(counts)}")
+        errors.append(f"unexpected burst-grouped split counts: {dict(counts)}")
 
     # Verify all 8 joint classes present in train and val (never inspect test labels!).
     for part in ("train", "val"):
@@ -1162,7 +1163,7 @@ def train_model(
     pol = policy if policy is not None else TrainingPolicy()
 
     if rows is None or mapping is None or manifest_sha is None or split_fp is None or index is None:
-        rows, mapping, _, _, index, manifest_sha, split_fp, _ = load_split70(root)
+        rows, mapping, _, _, index, manifest_sha, split_fp, _ = load_split_burst(root)
     index_fp = fingerprint(index)
 
     if cfg is None:
@@ -1869,6 +1870,7 @@ def _summarize_val_records(
     quality_errors = compute_quality_errors(y, p, cfg.model.attributes)
     bad_usta = compute_bad_usta_recall(y, p, cfg.model.attributes)
     fallback_count = sum(1 for r in records if r.get("fallback"))
+    target_90pct = math.ceil(0.90 * len(records))
     return {
         "schema": VAL_METRICS_SCHEMA,
         "vocabulary": vocabulary(cfg.model.attributes),
@@ -1884,8 +1886,8 @@ def _summarize_val_records(
         "samples": len(records),
         "correct": correct_count,
         "fallback_count": fallback_count,
-        "target_90pct_threshold": SEEDRA_TARGET_CORRECT,
-        "meets_90pct_target": bool(correct_count >= SEEDRA_TARGET_CORRECT),
+        "target_90pct_threshold": target_90pct,
+        "meets_90pct_target": bool(correct_count >= target_90pct),
         "seconds": round(float(elapsed), 3),
         "peak_eval_cuda_bytes": peak_bytes,
         "eval_view": "cropped",
@@ -1916,7 +1918,7 @@ def evaluate_model_val(
     results_base: Path | None = None,
     refresh_hf: bool = True,
 ) -> dict[str, object]:
-    """Evaluate one model's best checkpoint on deterministic cropped RGB validation (n=757)."""
+    """Evaluate one model's best checkpoint on deterministic cropped RGB validation (n=546)."""
     root = Path(root).resolve()
     hf_dir, ckpt_dir, res_dir = _model_dirs(
         root, model_spec, models_base=models_base, results_base=results_base
@@ -1941,7 +1943,7 @@ def evaluate_model_val(
         or index is None
         or split_fp is None
     ):
-        rows, mapping, groups, dev_waves, index, _, split_fp, _ = load_split70(root)
+        rows, mapping, groups, dev_waves, index, _, split_fp, _ = load_split_burst(root)
 
     expected_vocab = vocabulary(cfg.model.attributes)
     if eval_path.is_file():
@@ -2192,12 +2194,12 @@ def run_bg_swap_diagnostic(
     models_base: Path | None = None,
     results_base: Path | None = None,
 ) -> dict[str, object]:
-    """Paired validation BG-swap + Grad-CAM diagnostic using 3 donors strictly from new 3,535 train."""
+    """Paired validation BG-swap + Grad-CAM diagnostic using 3 donors strictly from training."""
     root = Path(root).resolve()
     r_root = Path(results_base).resolve() if results_base is not None else confined(root, "results")
 
     if rows is None or mapping is None or groups is None or index is None or split_fp is None:
-        rows, mapping, groups, _, index, _, split_fp, _ = load_split70(root)
+        rows, mapping, groups, _, index, _, split_fp, _ = load_split_burst(root)
 
     train_ids = sorted(s for s, p in mapping.items() if p == "train")
     val_ids = sorted(s for s, p in mapping.items() if p == "val")
@@ -2535,7 +2537,7 @@ def run_photometric_diagnostic(
     """Fixed paired full-RGB photometric stress diagnostics reporting BOTH flips AND absolute accuracy."""
     root = Path(root).resolve()
     if rows is None or mapping is None or index is None or split_fp is None:
-        rows, mapping, _, _, index, _, split_fp, _ = load_split70(root)
+        rows, mapping, _, _, index, _, split_fp, _ = load_split_burst(root)
 
     val_ids = sorted(s for s, p in mapping.items() if p == "val")
     row_by_id = {str(r["sample_id"]): r for r in rows}
@@ -3011,7 +3013,7 @@ def build_report_and_zip(
 
     summary_json = {
         "schema": 3,
-        "campaign": "seedra_224_8model_v1",
+        "campaign": "seedra_224_burst_8model_v1",
         "cohort": "development_validation",
         "exploratory_only": True,
         "multiple_comparison_policy": (
@@ -3048,9 +3050,9 @@ def build_report_and_zip(
     lines: list[str] = [
         "# SEEDRA 224×224 Eight-Model Campaign — Development Validation Report",
         "",
-        "> **Cohort Label:** **DEVELOPMENT VALIDATION ONLY** (`classification_v3_70_15_15`, `n=757`, deterministic cached cropped RGB with local background and full-frame localization fallback kept in denominator, single seed `42`).",
-        "> This validation set includes previously seen development images (505 parent val + 252 whole-group additions from parent train). The prior seven-model evaluation used this 758-image test holdout (`91f2252f…`, 7 closed events in `outputs/confirmatory/access.jsonl`); this campaign preserves test membership unchanged, performs no new test inference, and leaves historical records and the access ledger intact. Single-seed intervals reflect 1,000-draw whole-similarity-group resampling on development validation, not seed variance or independent confirmatory generalization.",
-        "> **Scope & Non-Comparability:** Classifiers accept pre-cropped RGB with localization as an upstream dependency for full photographs. **Do not infer an architecture gain by comparing this 224×224 campaign to historical 512×512 runs.**",
+        f"> **Cohort Label:** **DEVELOPMENT VALIDATION ONLY** (`{SPLIT_VERSION}`, `n={TARGET_VAL}`, 21 burst super-groups, 54.8% photographed on calendar days absent from class training, deterministic cached cropped RGB with local background and full-frame localization fallback kept in denominator, single seed `42`).",
+        f"> This burst-grouped partition isolates all 76 contiguous shutter bursts (`gap <= 1`) and same-class same-day near-duplicates (`d <= 4`) strictly inside single splits (`0` cross-partition bursts, `0/{TARGET_VAL}` `±1`-frame validation neighbors). Historical splits (`classification_v2`, `classification_v3_70_15_15`) and the prior seven-model test ledger (`outputs/confirmatory/access.jsonl`, 7 closed events) remain untouched; this campaign performs no test inference and reports development validation results only. Single-seed intervals reflect 1,000-draw whole-burst-supergroup resampling on development validation, not seed variance or external out-of-lab generalization.",
+        "> **Scope & Non-Comparability:** Classifiers accept pre-cropped RGB with localization as an upstream dependency for full photographs. **Do not compare burst-grouped `classification_v4_burst_grouped` scores directly to historical leaky `classification_v2`/`v3` or 512×512 runs.**",
         "",
         f"- **Generated (UTC):** `{_utc()}`",
         f"- **Code digest:** `{code_digest(root)}`",
@@ -3059,8 +3061,8 @@ def build_report_and_zip(
         f"- **SEEDRA Predeclared Target:** `>= 90.0%` joint validation accuracy (`>= {SEEDRA_TARGET_CORRECT}/{TARGET_VAL}` correct at the selected checkpoint)",
         f"- **Region derivation note (SEEDRA):** {REGION_DERIVATION_NOTE}",
         "",
-        "## 1. Development Validation Table (Deterministic Cropped RGB, n=757)",
-        "| # | Model | Key | Best Ep | Done | Correct/757 | Acc (95% CI) | Macro-F1 (95% CI) | Bal. Acc | Lic/Crop/Qual | Qual Err | Bad Usta Rec (Jnt/Cat) | NLL | Brier | ECE | Mask IoU | Batch (BN) | Time (s) | VRAM |",
+        f"## 1. Development Validation Table (Deterministic Cropped RGB, n={TARGET_VAL})",
+        f"| # | Model | Key | Best Ep | Done | Correct/{TARGET_VAL} | Acc (95% CI) | Macro-F1 (95% CI) | Bal. Acc | Lic/Crop/Qual | Qual Err | Bad Usta Rec (Jnt/Cat) | NLL | Brier | ECE | Mask IoU | Batch (BN) | Time (s) | VRAM |",
         "|---:|---|---|---:|---:|---:|---|---|---:|---|---:|---|---:|---:|---:|---:|---|---:|---:|",
     ]
     for r in summary_rows:
@@ -3244,9 +3246,9 @@ def build_report_and_zip(
     lines.extend(
         [
             "",
-            "## 8. 70/15/15 Split Audit & Historical Context",
+            "## 8. Burst-Grouped Split Audit & Historical Context",
             "```",
-            format_split_audit_report(
+            format_split_burst_report(
                 {
                     "version": SPLIT_VERSION,
                     "fingerprint": preflight_info["split_fingerprint"],
@@ -3335,7 +3337,7 @@ def build_report_and_zip(
 
     for rel in (
         "src/train.py",
-        "src/data/split70.py",
+        "src/data/split_burst.py",
         "src/data/augment.py",
         "src/models/revised_seedra.py",
         "src/training/dashboard.py",
@@ -3354,7 +3356,7 @@ def build_report_and_zip(
         manifest_lines.append(f"{d}  {name}")
     entries["MANIFEST.sha256"] = ("\n".join(manifest_lines) + "\n").encode("utf-8")
     entries["manifest.json"] = canonical(
-        {"schema": 3, "campaign": "seedra_224_8model_v1", "files": manifest_map}
+        {"schema": 3, "campaign": "seedra_224_burst_8model_v1", "files": manifest_map}
     ).encode("utf-8")
 
     with (
@@ -3401,7 +3403,7 @@ def run_smoke(
     if not pf["ok"]:
         raise RuntimeError(f"preflight failed: {pf['errors']}")
 
-    rows, mapping, _, _, index, manifest_sha, split_fp, _ = load_split70(root)
+    rows, mapping, _, _, index, manifest_sha, split_fp, _ = load_split_burst(root)
     train_rows = sorted(
         (r for r in rows if mapping.get(r["sample_id"]) == "train"),
         key=lambda r: str(r["sample_id"]),
@@ -3672,7 +3674,7 @@ def _preview_queue(
     )
     return {
         "mode": "dry_run",
-        "campaign": "seedra_224_8model_v1",
+        "campaign": "seedra_224_burst_8model_v1",
         "writes": False,
         "split_version": SPLIT_VERSION,
         "split_fingerprint": pf["split_fingerprint"],
@@ -3744,8 +3746,8 @@ def run_queue(
     r_root = Path(results_base).resolve() if results_base is not None else confined(root, "results")
     r_root.mkdir(parents=True, exist_ok=True)
     with FileLock(str(r_root / ".training.lock"), timeout=0):
-        # Ensure 70/15/15 split is published & verified before anything runs.
-        publish_split70(root, dry=False)
+        # Ensure burst-grouped v4 split is published & verified before anything runs.
+        publish_split_burst(root, dry=False)
         pf = preflight(
             root,
             selected_specs=selected,
@@ -3756,7 +3758,9 @@ def run_queue(
         if not pf["ok"]:
             raise RuntimeError(f"preflight failed: {pf['errors']}")
 
-        rows, mapping, groups, dev_waves, index, manifest_sha, split_fp, audit = load_split70(root)
+        rows, mapping, groups, dev_waves, index, manifest_sha, split_fp, audit = load_split_burst(
+            root
+        )
         train_rows = sorted(
             (r for r in rows if mapping.get(r["sample_id"]) == "train"),
             key=lambda r: str(r["sample_id"]),
@@ -3781,7 +3785,7 @@ def run_queue(
                 r_root / "study_settings.json",
                 {
                     "schema": 3,
-                    "campaign": "seedra_224_8model_v1",
+                    "campaign": "seedra_224_burst_8model_v1",
                     "code_digest": code_digest(root),
                     "split_version": SPLIT_VERSION,
                     "split_fingerprint": split_fp,

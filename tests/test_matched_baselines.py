@@ -28,20 +28,49 @@ from seedra.data.augment import (
 )
 from seedra.data.offline import record_dir
 from seedra.data.split70 import (
+    EXPECTED_ANNOTATED as V3_EXPECTED_ANNOTATED,
+)
+from seedra.data.split70 import (
+    EXPECTED_NEAR_PAIRS as V3_EXPECTED_NEAR_PAIRS,
+)
+from seedra.data.split70 import (
+    HOLDOUT_SHA256 as V3_HOLDOUT_SHA256,
+)
+from seedra.data.split70 import (
+    NATIVE_INDEX_SHA256,
+    PARENT_FINGERPRINT,
+    TARGET_ELIGIBLE,
+    TARGET_QUARANTINED,
+    load_split70,
+    split70_dir,
+)
+from seedra.data.split70 import (
+    SPLIT_VERSION as V3_SPLIT_VERSION,
+)
+from seedra.data.split70 import (
+    TARGET_ADD_VAL as V3_TARGET_ADD_VAL,
+)
+from seedra.data.split70 import (
+    TARGET_TEST as V3_TARGET_TEST,
+)
+from seedra.data.split70 import (
+    TARGET_TRAIN as V3_TARGET_TRAIN,
+)
+from seedra.data.split70 import (
+    TARGET_VAL as V3_TARGET_VAL,
+)
+from seedra.data.split_burst import (
     EXPECTED_ANNOTATED,
     EXPECTED_NEAR_PAIRS,
     HOLDOUT_SHA256,
-    NATIVE_INDEX_SHA256,
-    PARENT_FINGERPRINT,
+    SPLIT_FINGERPRINT,
     SPLIT_VERSION,
-    TARGET_ADD_VAL,
-    TARGET_ELIGIBLE,
-    TARGET_QUARANTINED,
+    TARGET_GROUPS,
     TARGET_TEST,
     TARGET_TRAIN,
     TARGET_VAL,
-    load_split70,
-    split70_dir,
+    load_split_burst,
+    split_burst_dir,
 )
 from seedra.models.pins import ALL_ENCODERS
 from seedra.models.revised_seedra import (
@@ -81,7 +110,8 @@ from seedra.training.dashboard import TrainingDashboard
 from seedra.training.plots import JOINT_SHORT_LABELS, joint_class_labels
 
 ROOT = Path(__file__).resolve().parents[1]
-HAS_REAL_DATA = (ROOT / "data/splits/classification_v3_70_15_15/split.json").is_file()
+HAS_REAL_DATA = (ROOT / "data/splits/classification_v4_burst_grouped/split.json").is_file()
+HAS_V3_DATA = (ROOT / "data/splits/classification_v3_70_15_15/split.json").is_file()
 
 
 def _stratified_subset(
@@ -123,50 +153,82 @@ def test_final_8model_lineup_order_and_7_encoders():
         assert 224 in ALL_ENCODERS[spec.encoder_key].sizes
 
 
-@pytest.mark.skipif(not HAS_REAL_DATA, reason="derived 70/15/15 split not present")
-def test_split70_integrity_and_moved_id_routing_guard():
-    rows, mapping, _, dev_waves, index, _, split_fp, audit = load_split70(ROOT)
-    assert audit["samples"] == {"train": TARGET_TRAIN, "val": TARGET_VAL, "test": TARGET_TEST}
+@pytest.mark.skipif(not HAS_V3_DATA, reason="historical v3 split not present")
+def test_historical_split70_remains_intact():
+    _, mapping, _, dev_waves, index, _, split_fp, audit = load_split70(ROOT)
+    assert audit["samples"] == {
+        "train": V3_TARGET_TRAIN,
+        "val": V3_TARGET_VAL,
+        "test": V3_TARGET_TEST,
+    }
     assert audit["eligible_total"] == TARGET_ELIGIBLE
     assert audit["quarantined_excluded"] == TARGET_QUARANTINED
     assert audit["cross_partition_groups"] == 0
-    assert audit["eligible_near_pairs"] == EXPECTED_NEAR_PAIRS
-    assert audit["annotated_total"] == EXPECTED_ANNOTATED
+    assert audit["eligible_near_pairs"] == V3_EXPECTED_NEAR_PAIRS
+    assert audit["annotated_total"] == V3_EXPECTED_ANNOTATED
     assert audit["annotated_partitions"] == {"train": 240, "val": 24}
-    assert audit["moved_count"] == TARGET_ADD_VAL
+    assert audit["moved_count"] == V3_TARGET_ADD_VAL
     assert fingerprint(index) == NATIVE_INDEX_SHA256
 
     sdoc = json.loads((split70_dir(ROOT) / "split.json").read_text())
-    assert sdoc["version"] == SPLIT_VERSION
+    assert sdoc["version"] == V3_SPLIT_VERSION
     assert sdoc["parent_fingerprint"] == PARENT_FINGERPRINT
-    assert sdoc["holdout_sha256"] == HOLDOUT_SHA256
+    assert sdoc["holdout_sha256"] == V3_HOLDOUT_SHA256
     assert sdoc["fingerprint"] == split_fp
 
     # Parent classification_v2 must remain completely intact and unchanged.
     pdoc = json.loads((ROOT / "data/splits/classification_v2/split.json").read_text())
     assert pdoc["fingerprint"] == PARENT_FINGERPRINT
-    parent_mapping = pdoc["mapping"]
-    moved_ids = set(sdoc["moved_train_to_val_ids"])
-    assert len(moved_ids) == TARGET_ADD_VAL
-    assert all(parent_mapping[sid] == "train" and mapping[sid] == "val" for sid in moved_ids)
-
-    # Test IDs & groups strictly preserved, never in dev_waves.
     test_ids = sorted(sid for sid, p in mapping.items() if p == "test")
-    assert fingerprint(test_ids) == HOLDOUT_SHA256
+    assert fingerprint(test_ids) == V3_HOLDOUT_SHA256
     assert not (set(dev_waves) & set(test_ids))
 
-    # Routing guard: parent training membership MUST NOT route any moved ID into train.
+
+@pytest.mark.skipif(not HAS_REAL_DATA, reason="burst-grouped v4 split not present")
+def test_split_burst_v4_integrity_leakage_and_routing_guard():
+    rows, mapping, groups, dev_waves, index, _, split_fp, audit = load_split_burst(ROOT)
+    assert split_fp == SPLIT_FINGERPRINT
+    assert audit["samples"] == {"train": TARGET_TRAIN, "val": TARGET_VAL, "test": TARGET_TEST}
+    assert audit["eligible_total"] == TARGET_ELIGIBLE
+    assert audit["quarantined_excluded"] == TARGET_QUARANTINED
+    assert audit["total_burst_supergroups"] == TARGET_GROUPS
+    assert audit["cross_partition_groups"] == 0
+    assert audit["cross_partition_exact_dups"] == 0
+    assert audit["cross_partition_same_class_same_day_near_pairs"] == 0
+    assert audit["val_leakage_audit"]["train_adj1_frames"] == 0
+    assert audit["test_leakage_audit"]["train_adj1_frames"] == 0
+    assert audit["val_leakage_audit"]["different_calendar_day_from_train"] == 299
+    assert audit["test_leakage_audit"]["different_calendar_day_from_train"] == 260
+    assert audit["eligible_near_pairs"] == EXPECTED_NEAR_PAIRS
+    assert audit["annotated_total"] == EXPECTED_ANNOTATED
+    assert fingerprint(index) == NATIVE_INDEX_SHA256
+
+    sdoc = json.loads((split_burst_dir(ROOT) / "split.json").read_text())
+    assert sdoc["version"] == SPLIT_VERSION
+    assert sdoc["parent_fingerprint"] == PARENT_FINGERPRINT
+    assert sdoc["holdout_sha256"] == HOLDOUT_SHA256
+    assert sdoc["fingerprint"] == split_fp
+
+    # Test IDs never appear in dev_waves and differ from legacy v2/v3 holdout.
+    test_ids = sorted(sid for sid, p in mapping.items() if p == "test")
+    assert fingerprint(test_ids) == HOLDOUT_SHA256
+    assert HOLDOUT_SHA256 != V3_HOLDOUT_SHA256
+    assert not (set(dev_waves) & set(test_ids))
+
+    # Routing guard: val/test rows MUST NOT route into training dataset.
     train_ids = {sid for sid, p in mapping.items() if p == "train"}
-    assert not (moved_ids & train_ids)
+    val_ids = sorted(sid for sid, p in mapping.items() if p == "val")
+    assert not (set(val_ids) & train_ids)
+    assert len({groups[sid] for sid in val_ids}) == 21
     row_by_id = {str(r["sample_id"]): r for r in rows}
-    leaked_row = [row_by_id[next(iter(moved_ids))]]
+    leaked_row = [row_by_id[val_ids[0]]]
     cfg = build_model_config(
         ROOT, get_model_spec("seedra"), pretrained=False, device="cpu", precision="fp32"
     )
     with pytest.raises(ValueError, match="partition routing violation"):
         RgbDataset(ROOT, cfg, leaked_row, "train", index=index, allowed_ids=train_ids)
 
-    # Recomputed class weights on the 3,535 training rows have exact unit sample mean.
+    # Recomputed class weights on the 3,958 training rows have exact unit sample mean.
     train_rows = [row_by_id[sid] for sid in sorted(train_ids)]
     w = compute_joint_class_weights(train_rows, ATTRS)
     counts = torch.bincount(
@@ -175,11 +237,13 @@ def test_split70_integrity_and_moved_id_routing_guard():
     assert float((counts * w).sum() / counts.sum()) == pytest.approx(1.0, abs=1e-5)
 
 
-@pytest.mark.skipif(not HAS_REAL_DATA, reason="derived 70/15/15 split not present")
-def test_crop_first_sampler_all_8_models_four_branches_toggles_and_live_fallbacks():
+@pytest.mark.skipif(not HAS_REAL_DATA, reason="burst-grouped v4 split not present")
+def test_crop_first_sampler_all_8_models_four_branches_toggles_and_live_fallbacks(
+    tmp_path, monkeypatch
+):
     """Verify identical crop-first pre-norm draws across all 8 models, all 4 branches
-    (protected/eligible x cropped/segmented), individual toggles, and live 2 train / 1 val fallbacks."""
-    rows, mapping, _, _, index, _, _, _ = load_split70(ROOT)
+    (protected/eligible x cropped/segmented), individual toggles, and invalid-localization fallback."""
+    rows, mapping, _, _, index, _, _, _ = load_split_burst(ROOT)
     train_rows = sorted(
         (r for r in rows if mapping.get(r["sample_id"]) == "train"),
         key=lambda r: str(r["sample_id"]),
@@ -279,7 +343,9 @@ def test_crop_first_sampler_all_8_models_four_branches_toggles_and_live_fallback
     assert res_nomix["requested_view"] == "cropped"
     assert res_nomix["actual_view"] == "cropped"
 
-    # 4. Verify live invalid-localization fallbacks against native_union_v1: 2 train, 1 val.
+    # 4. Verify dev fallback counts under v4 (all 3 fallback frames belong to one intact burst)
+    #    AND exercise the full invalid-localization fallback code path on a dev sample without
+    #    ever reading a test image.
     rdir = record_dir(ROOT, "native_union_v1")
     train_fb_rows = [
         r for r in train_rows if json.loads((rdir / f"{r['sample_id']}.json").read_text())["reason"]
@@ -287,20 +353,33 @@ def test_crop_first_sampler_all_8_models_four_branches_toggles_and_live_fallback
     val_fb_rows = [
         r for r in val_rows if json.loads((rdir / f"{r['sample_id']}.json").read_text())["reason"]
     ]
-    assert len(train_fb_rows) == 2
-    assert len(val_fb_rows) == 1
+    assert len(train_fb_rows) == 0
+    assert len(val_fb_rows) == 0
 
-    for fb_row in train_fb_rows:
-        fb_item = apply_rgb_transforms(
-            ROOT, cfg_s, fb_row, index, policy=pol, epoch=1, force_view="cropped"
-        )
-        assert fb_item["requested_view"] == "cropped"
-        assert fb_item["actual_view"] == "original"
-        assert fb_item["view_fallback"] is True
-        assert fb_item["mask_valid"] is False
-        assert float(fb_item["support"].sum().item()) == 0.0
+    import seedra.data.augment as aug_mod
 
-    val_ds = RgbDataset(ROOT, cfg_s, [val_rows[0], val_fb_rows[0]], "val", index=index)
+    sim_rdir = tmp_path / "records"
+    sim_rdir.mkdir()
+    ok_sid = str(val_rows[0]["sample_id"])
+    sim_fb_sid = str(val_rows[1]["sample_id"])
+    (sim_rdir / f"{ok_sid}.json").write_text((rdir / f"{ok_sid}.json").read_text())
+    fb_meta = json.loads((rdir / f"{sim_fb_sid}.json").read_text())
+    fb_meta["reason"] = "simulated_invalid_localization"
+    fb_meta["color_valid"] = [False, False]
+    (sim_rdir / f"{sim_fb_sid}.json").write_text(json.dumps(fb_meta))
+    sim_index = {**index, "records": {**index["records"], sim_fb_sid: fingerprint(fb_meta)}}
+    monkeypatch.setattr(aug_mod, "record_dir", lambda _root, _ver: sim_rdir)
+
+    fb_item = apply_rgb_transforms(
+        ROOT, cfg_s, val_rows[1], sim_index, policy=pol, epoch=1, force_view="cropped"
+    )
+    assert fb_item["requested_view"] == "cropped"
+    assert fb_item["actual_view"] == "original"
+    assert fb_item["view_fallback"] is True
+    assert fb_item["mask_valid"] is False
+    assert float(fb_item["support"].sum().item()) == 0.0
+
+    val_ds = RgbDataset(ROOT, cfg_s, [val_rows[0], val_rows[1]], "val", index=sim_index)
     assert val_ds[0]["actual_view"] == "cropped" and val_ds[0]["view_fallback"] is False
     assert val_ds[1]["requested_view"] == "cropped"
     assert val_ds[1]["actual_view"] == "original"
@@ -508,15 +587,15 @@ def test_live_3330_step_lr_scheduler_trace_and_resume():
         assert f1 == pytest.approx(full_trace[ep][3], abs=1e-15)
 
 
-@pytest.mark.skipif(not HAS_REAL_DATA, reason="derived 70/15/15 split not present")
+@pytest.mark.skipif(not HAS_REAL_DATA, reason="burst-grouped v4 split not present")
 def test_patience8_resume_skip_eval_non_overwrite_hf_export_and_sanitized_zip(
     tmp_path, monkeypatch
 ):
     """End-to-end 224px verification: patience=8 across resume, skip completed, historical 512px &
     doubled-CAM incompatibility rejection, HF export, byte-identical evaluate_only, reliability
     diagram, bad Usta recall, Seed-Shaped Occl. + Tiled BG-Only, dashboard render, and clean ZIP."""
-    rows, mapping, groups, dev_waves, index, manifest_sha, split_fp, _ = load_split70(ROOT)
-    sub_train = _stratified_subset(rows, mapping, "train", 1)
+    rows, mapping, groups, dev_waves, index, manifest_sha, split_fp, _ = load_split_burst(ROOT)
+    sub_train = _stratified_subset(rows, mapping, "train", 3)
     sub_val = _stratified_subset(rows, mapping, "val", 1)
     sub_rows = sub_train + sub_val
     sub_map = {
@@ -964,6 +1043,7 @@ def test_no_test_access_in_training_modules():
     for rel in (
         "src/train.py",
         "src/data/split70.py",
+        "src/data/split_burst.py",
         "src/data/augment.py",
         "src/models/revised_seedra.py",
         "src/training/dashboard.py",
