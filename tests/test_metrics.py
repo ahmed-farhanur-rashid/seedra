@@ -58,9 +58,12 @@ def test_scripts_to_report(project, run_script):
     def script(name, *args):
         return json.loads(run_script(name, *args, *common).stdout)
 
+    from seedra.config import load
+    from seedra.training.engine import train
+
     script("audit_dataset")
     script("audit_dataset", "split")
-    rid = script("train")["id"]
+    rid = train(root, load(root))["id"]
     e = script("evaluate", "--run-id", rid)["evaluation"]
     run_script("evaluate", "--run-id", rid, "--partition", "test", *common, expected=2)
     assert all(
@@ -96,7 +99,7 @@ def test_scripts_to_report(project, run_script):
     assert len(pred["probability"]) == 8
     assert script("analyze_results", "errors", "--run-id", rid, "--limit", "2", "--cam")
     write_study(root, data={"size": 64, "view": "grayscale"})
-    r2 = script("train")["id"]
+    r2 = train(root, load(root))["id"]
     diff = script("evaluate", "--run-id", r2)["evaluation"]
     with pytest.raises(ValueError, match="incomparable"):
         compare(root, [e], [diff])

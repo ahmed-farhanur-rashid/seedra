@@ -1,23 +1,18 @@
-"""Tests for the rebuilt graphical Rich Live dashboard in scripts/_dashboard.py."""
+"""Tests for the graphical Rich Live dashboard in src/training/dashboard.py."""
 
 import io
 import re
-import sys
-from pathlib import Path
 
 import pytest
 from conftest import write_study
 from rich.console import Console
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-
-from _dashboard import Dashboard, use_dashboard
-
 from seedra.config import load
 from seedra.data.manifest import audit
 from seedra.data.splits import make_split
+from seedra.models.revised_seedra import get_model_spec
 from seedra.training import engine
+from seedra.training.dashboard import Dashboard, TrainingDashboard, use_dashboard
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[mK]")
 
@@ -74,7 +69,7 @@ def test_bars_loading_preserved_metrics_and_widths(monkeypatch, tmp_path):
     )
     cfg = load(tmp_path)
     clock = [100.0]
-    monkeypatch.setattr("_dashboard.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("seedra.training.dashboard.time.monotonic", lambda: clock[0])
     d = Dashboard(
         cfg,
         "31ef98d00f25-45f43883c060",
@@ -83,7 +78,6 @@ def test_bars_loading_preserved_metrics_and_widths(monkeypatch, tmp_path):
         min_interval=0.5,
     )
 
-    # Fresh epoch 1 loading_train: estimating, NO 0/0.
     d.epoch_start(1)
     t_load = _render_text(d, 100)
     assert "Loading training" in t_load
@@ -91,7 +85,6 @@ def test_bars_loading_preserved_metrics_and_widths(monkeypatch, tmp_path):
     assert "0/0" not in t_load
     assert "load" not in t_load.lower().replace("loading", "")
 
-    # Training batch updates bars, running metrics, and rate.
     clock[0] = 120.0
     d.batch("train", 120, 947, 480, 312.0, 410, 15)
     t_train = _render_text(d, 100)
@@ -101,7 +94,6 @@ def test_bars_loading_preserved_metrics_and_widths(monkeypatch, tmp_path):
     assert "0/0" not in t_train
     assert "Target 90% acc" in t_train
 
-    # Validation loading preserves train metrics and shows "Loading validation", NO 0/0.
     clock[0] = 180.0
     d.phase("val")
     t_vload = _render_text(d, 100)
@@ -110,7 +102,6 @@ def test_bars_loading_preserved_metrics_and_widths(monkeypatch, tmp_path):
     assert "Train (ep 1)" in t_vload
     assert "0.6500" in t_vload
 
-    # Validation running preserves completed train metrics.
     clock[0] = 190.0
     d.batch("val", 40, 127, 160, 48.0, 148, 0)
     t_val = _render_text(d, 100)
@@ -120,7 +111,6 @@ def test_bars_loading_preserved_metrics_and_widths(monkeypatch, tmp_path):
     assert "Val (running)" in t_val
     assert "0.3000" in t_val
 
-    # Saving preserves BOTH train and val final epoch metrics, NO 0/0.
     clock[0] = 200.0
     hist = [
         {
@@ -141,23 +131,16 @@ def test_bars_loading_preserved_metrics_and_widths(monkeypatch, tmp_path):
     clock[0] = 205.0
     d.epoch_start(2)
     clock[0] = 225.0
-    # 1 completed epoch took 100s (100->200), 29 remaining, 20s spent in ep 2 -> 2880s = 48m 00s.
     eta, note = d.eta_to_cap(now=clock[0])
     assert eta == pytest.approx(2880.0)
     assert note == "to cap"
 
-    # Both 100-col and 80-col layouts fit within terminal width without clipping.
     for width in (100, 80):
         rendered = _render_text(d, width)
         assert rendered.strip()
         for line in rendered.splitlines():
             assert len(line) <= width, f"line exceeds {width} cols ({len(line)}): {line!r}"
 
-    # Resize down then up.
-    assert max(len(line) for line in _render_text(d, 80).splitlines()) <= 80
-    assert max(len(line) for line in _render_text(d, 100).splitlines()) <= 100
-
-    # No duplicate identity or scrolling log spam when enabled.
     full_100 = _render_text(d, 100)
     assert full_100.count("31ef98d00f25") == 1
     d.log("should be suppressed in live mode")
@@ -165,7 +148,51 @@ def test_bars_loading_preserved_metrics_and_widths(monkeypatch, tmp_path):
     assert d.closed
 
 
-def test_resume_eta_and_live_context_binding(project, monkeypatch):
+def test_training_dashboard_components_and_val_nll(tmp_path):
+    write_study(
+        tmp_path,
+        data={"size": 512, "view": "uncropped"},
+        model={"name": "convnext_dino", "variant": "A6", "mode": "multi_task"},
+        training={"epochs": 50, "patience": 12, "batch": 4, "accumulation": 8},
+    )
+    cfg = load(tmp_path)
+    dash = TrainingDashboard(
+        cfg,
+        "seedra-abc123",
+        root=tmp_path,
+        model_spec=get_model_spec("seedra"),
+        queue_index=1,
+        queue_total=8,
+        console=_console(110)[1],
+    )
+    dash.epoch_start(1)
+    dash.set_components(0.41, 0.03, 0.02, 0.46)
+    dash.batch("train", 10, 100, 40, 18.4, 34, 2)
+    dash.epoch_end(
+        [
+            {
+                "epoch": 1,
+                "seconds": 30.0,
+                "train": {
+                    "loss": 0.46,
+                    "cls_loss": 0.41,
+                    "mask_loss": 0.03,
+                    "cam_loss": 0.02,
+                    "accuracy": 0.85,
+                },
+                "val": {"loss": 0.25, "nll": 0.72, "accuracy": 0.91, "macro_f1": 0.90},
+            }
+        ],
+        best_epoch=1,
+    )
+    rendered = _render_text(dash, 110)
+    assert "[1/8] Full revised SEEDRA" in rendered
+    assert "NLL 0.7200" in rendered
+    assert "Patience 0/12" in rendered
+    dash.close()
+
+
+def test_resume_eta_and_live_context_binding(project):
     root, _ = project
     write_study(
         root,
@@ -212,7 +239,6 @@ def test_resume_eta_and_live_context_binding(project, monkeypatch):
         buf, console = _console(100)
         res = engine.train(root, cfg, stop_after=1, console=console)
         assert res["status"] == "interrupted" and seen[-1].closed
-        # Resume under same bound dashboard.
         res2 = engine.train(root, cfg, resume=res["id"], console=_console(100)[1])
         assert res2["status"] == "completed" and seen[-1].closed
     assert engine.Progress is original

@@ -1,25 +1,28 @@
-"""Revised RGB-only SEEDRA architecture, differentiable FP32 colour P, CAM penalty, and RGB predictor."""
+"""Unified 8-model RGB-only SEEDRA + matched-baselines architecture, CAM penalty, and HF export."""
 
 from __future__ import annotations
 
 import contextlib
+import json
+from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import torch
 from PIL import Image
+from safetensors.torch import load_file as load_safetensors
+from safetensors.torch import save_file as save_safetensors
 from torch import nn
 from torch.nn import functional as F
 
-from seedra.config import Config
+from seedra.config import Config, load, resolve
 from seedra.models.classifier import Classifier, probabilities
+from seedra.models.pins import PINS
 from seedra.models.registry import ENCODERS
+from seedra.schema import VOCAB, file_hash, vocabulary
+from seedra.training import runs
 
-# Explicit documentation of region-derivation differences vs historical native.py:
-# Historical A6 used hard per-component distance-transform bands (distance <= 0.25 * max_radius)
-# precomputed offline at native resolution. Revised SEEDRA computes differentiable soft erosion
-# via a zero-padded 3x3 minimum pool directly on the predicted 128x128 foreground support map
-# (boundary = support - interior), keeping every region strictly inside valid image content.
 REGION_DERIVATION_NOTE = (
     "Predicted soft support at stage-1 grid (128x128 at 512px) is eroded with a zero-padded "
     "3x3 min-pool to obtain differentiable interior; boundary = clamp_min(support - interior, 0). "
@@ -28,8 +31,228 @@ REGION_DERIVATION_NOTE = (
 )
 
 
+@dataclass(frozen=True)
+class ModelSpec:
+    order: int
+    key: str
+    display_name: str
+    encoder_key: str
+    head_type: Literal["revised_seedra", "linear"]
+    include_p: bool
+    mask_loss: bool
+    needs_math_sdpa_for_cam: bool
+    pretraining: str
+    dropout_note: str
+    cam_layer_note: str
+
+    def to_dict(self) -> dict[str, object]:
+        spec = ENCODERS[self.encoder_key]
+        pin = PINS[self.encoder_key]
+        return {
+            **asdict(self),
+            "timm_weights": spec.weights,
+            "feature_dim": spec.features,
+            "interpolation": spec.interpolation,
+            "mean": list(spec.mean),
+            "std": list(spec.std),
+            "weights_revision": pin.revision,
+            "weights_sha256": pin.sha256,
+        }
+
+
+# Exact launch sequence specified in SEEDRA-matched-baselines.md (all 8 at 512px, seed 42).
+MODEL_SPECS: tuple[ModelSpec, ...] = (
+    ModelSpec(
+        order=1,
+        key="seedra",
+        display_name="Full revised SEEDRA",
+        encoder_key="convnext_dino",
+        head_type="revised_seedra",
+        include_p=True,
+        mask_loss=True,
+        needs_math_sdpa_for_cam=True,
+        pretraining="DINOv3 self-supervised on LVD-1689M",
+        dropout_note="Readout MLP head dropout=0.1; backbone stochastic depth default",
+        cam_layer_note=(
+            "Encoder stage-4 NCHW (16x16x1024); stage-4 CAM does not directly cover "
+            "earlier stages 1-3 deviation/regional streams or FP32 colour stream P"
+        ),
+    ),
+    ModelSpec(
+        order=2,
+        key="convnext_dino",
+        display_name="DINOv3 ConvNeXt-Base",
+        encoder_key="convnext_dino",
+        head_type="linear",
+        include_p=False,
+        mask_loss=False,
+        needs_math_sdpa_for_cam=False,
+        pretraining="DINOv3 self-supervised on LVD-1689M",
+        dropout_note="Baseline head dropout=0.0",
+        cam_layer_note="Final spatial feature map forward_features NCHW (16x16x1024)",
+    ),
+    ModelSpec(
+        order=3,
+        key="convnext_v2",
+        display_name="ConvNeXt V2-Base",
+        encoder_key="convnext_v2",
+        head_type="linear",
+        include_p=False,
+        mask_loss=False,
+        needs_math_sdpa_for_cam=False,
+        pretraining="FCMAE self-supervised + ImageNet-22K/1K fine-tuned (384px native)",
+        dropout_note="Baseline head dropout=0.0",
+        cam_layer_note="Final spatial feature map forward_features NCHW (16x16x1024)",
+    ),
+    ModelSpec(
+        order=4,
+        key="dinov3_vit_base",
+        display_name="DINOv3 ViT-Base/16",
+        encoder_key="dinov3_vit_base",
+        head_type="linear",
+        include_p=False,
+        mask_loss=False,
+        needs_math_sdpa_for_cam=False,
+        pretraining="DINOv3 self-supervised on LVD-1689M",
+        dropout_note="Baseline head dropout=0.0",
+        cam_layer_note=(
+            "Final transformer token sequence forward_features BNC (1029x768, global_pool=avg "
+            "over patch tokens); differentiated wrt live sequence first, stripping 5 prefix tokens "
+            "(1 CLS + 4 registers) from activation & gradient before reshaping to 32x32 grid"
+        ),
+    ),
+    ModelSpec(
+        order=5,
+        key="maxvit_base",
+        display_name="MaxViT-Base",
+        encoder_key="maxvit_base",
+        head_type="linear",
+        include_p=False,
+        mask_loss=False,
+        needs_math_sdpa_for_cam=False,
+        pretraining="Supervised ImageNet-21K -> ImageNet-1K (384px native; 48 rel_pos tables adapted to 512px by timm)",
+        dropout_note="Baseline head dropout=0.0",
+        cam_layer_note="Final stage NCHW feature map forward_features (16x16x768)",
+    ),
+    ModelSpec(
+        order=6,
+        key="resnet50",
+        display_name="ResNet-50",
+        encoder_key="resnet50",
+        head_type="linear",
+        include_p=False,
+        mask_loss=False,
+        needs_math_sdpa_for_cam=False,
+        pretraining="Supervised ImageNet-1K (timm A1 recipe)",
+        dropout_note="Baseline head dropout=0.0",
+        cam_layer_note="Final residual stage layer4 NCHW feature map forward_features (16x16x2048)",
+    ),
+    ModelSpec(
+        order=7,
+        key="tf_efficientnetv2_s",
+        display_name="EfficientNetV2-S",
+        encoder_key="tf_efficientnetv2_s",
+        head_type="linear",
+        include_p=False,
+        mask_loss=False,
+        needs_math_sdpa_for_cam=False,
+        pretraining="Supervised ImageNet-21K -> ImageNet-1K (TF weights)",
+        dropout_note="Baseline head dropout=0.0",
+        cam_layer_note="Final conv_head NCHW feature map forward_features (16x16x1280)",
+    ),
+    ModelSpec(
+        order=8,
+        key="swinv2_tiny",
+        display_name="Swin Transformer V2-Tiny",
+        encoder_key="swinv2_tiny",
+        head_type="linear",
+        include_p=False,
+        mask_loss=False,
+        needs_math_sdpa_for_cam=False,
+        pretraining="Supervised ImageNet-1K (window8, 256px native adapted to 512px via img_size=512)",
+        dropout_note="Baseline head dropout=0.0",
+        cam_layer_note=(
+            "Final stage NHWC feature map forward_features (16x16x768); differentiated wrt live "
+            "NHWC tensor first, then activation & gradient permuted together to NCHW (768x16x16)"
+        ),
+    ),
+)
+
+MODELS_BY_KEY: dict[str, ModelSpec] = {m.key: m for m in MODEL_SPECS}
+MODEL_KEYS: tuple[str, ...] = tuple(m.key for m in MODEL_SPECS)
+
+
+def get_model_spec(key: str) -> ModelSpec:
+    if key not in MODELS_BY_KEY:
+        raise ValueError(f"unknown model key {key!r}; valid keys: {', '.join(MODEL_KEYS)}")
+    return MODELS_BY_KEY[key]
+
+
+def build_model_config(
+    root: Path,
+    model_spec: ModelSpec,
+    *,
+    batch: int = 4,
+    accumulation: int = 8,
+    epochs: int = 50,
+    patience: int = 12,
+    size: int = 512,
+    seed: int = 42,
+    workers: int = 8,
+    device: str = "cuda",
+    precision: str = "bf16",
+    pretrained: bool = True,
+    overrides: tuple[str, ...] = (),
+) -> Config:
+    """Resolve one validated Config from configs/study.yaml for a specific model in the 8-model queue."""
+    pin = PINS[model_spec.encoder_key]
+    base = load(root, overrides=overrides)
+    values = base.model_dump()
+    values["data"].update(
+        view="uncropped",
+        size=int(size),
+        background_descriptors=False,
+        flip_h=0.0,
+        flip_v=0.0,
+        rotation=0.0,
+        translation=0.0,
+        scale=0.0,
+    )
+    values["model"].update(
+        name=model_spec.encoder_key,
+        pretrained=bool(pretrained),
+        mode="multi_task",
+        variant="A6" if model_spec.head_type == "revised_seedra" else "A0",
+        remove=[] if model_spec.include_p or model_spec.head_type != "revised_seedra" else ["P"],
+        weights_revision=pin.revision if pretrained else None,
+        weights_sha256=pin.sha256 if pretrained else None,
+    )
+    values["training"].update(
+        seed=int(seed),
+        device=str(device),
+        precision=str(precision),
+        deterministic=True,
+        workers=int(workers),
+        batch=int(batch),
+        accumulation=int(accumulation),
+        epochs=int(epochs),
+        patience=int(patience),
+        lr=5e-4,
+        backbone_lr=5e-5,
+        weight_decay=0.03,
+        clip=1.0,
+        schedule="cosine",
+        warmup=0.075,
+        class_weights=False,
+        balanced_sampler=False,
+        label_smoothing=0.0,
+        calibration_fraction=0.0,
+    )
+    return resolve(values)
+
+
 def _area_pool(plane: torch.Tensor, target_hw: tuple[int, int]) -> torch.Tensor:
-    """Exact area downsampling using deterministic avg_pool2d on integer-divisible grids."""
+    """Exact deterministic area downsampling via avg_pool2d on integer-divisible grids."""
     src_h, src_w = plane.shape[-2], plane.shape[-1]
     dst_h, dst_w = int(target_hw[0]), int(target_hw[1])
     x = plane.float()
@@ -47,7 +270,7 @@ def soft_moments(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """FP32 weighted spatial mean and std safe for empty/tiny soft support."""
     x_f, w_f = x.float(), w.float().clamp_min(0.0)
-    mass = w_f.sum(dim=(-2, -1))  # (B, 1)
+    mass = w_f.sum(dim=(-2, -1))
     valid = mass[:, 0] > eps_mass
     denom = torch.where(valid[:, None], mass, torch.ones_like(mass))
     mean = (x_f * w_f).sum(dim=(-2, -1)) / denom
@@ -93,23 +316,18 @@ def soft_tail_mean(
     eps_mass: float = 1e-4,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """NaN-proof FP32 normalized LogSumExp pooling over soft weights."""
-    x_f = x.float().flatten(2)  # (B, C, N)
-    w_f = w.float().clamp_min(0.0).flatten(2)  # (B, 1, N)
-    mass = w_f.sum(dim=-1)  # (B, 1)
-    valid = mass[:, 0] > eps_mass  # (B,)
+    x_f = x.float().flatten(2)
+    w_f = w.float().clamp_min(0.0).flatten(2)
+    mass = w_f.sum(dim=-1)
+    valid = mass[:, 0] > eps_mass
     if mean_only:
         denom = torch.where(valid[:, None], mass, torch.ones_like(mass))
         result = (x_f * w_f).sum(dim=-1) / denom
     else:
-        # On invalid rows substitute uniform 1.0 weights so logsumexp and its backward stay finite.
         safe = torch.where(valid[:, None, None], w_f, torch.ones_like(w_f))
         pos = safe > 1e-12
         safe_pos = torch.where(pos, safe, torch.ones_like(safe))
-        weighted = torch.where(
-            pos,
-            tau * x_f + safe_pos.log(),
-            torch.full_like(x_f, -1e9),
-        )
+        weighted = torch.where(pos, tau * x_f + safe_pos.log(), torch.full_like(x_f, -1e9))
         log_mass = safe.sum(dim=-1).clamp_min(eps_mass).log()
         result = (weighted.logsumexp(dim=-1) - log_mass) / tau
     result = torch.where(valid[:, None], result, torch.zeros_like(result))
@@ -122,12 +340,7 @@ def rgb_to_lab_hsv_stats(
     *,
     eps_mass: float = 1e-4,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute 8 absolute foreground colour statistics in FP32 Torch matching native.moments order.
-
-    Channel order: [mean(L/100), mean(a/128), mean(b/128), mean(S),
-                    std(L/100),  std(a/128),  std(b/128),  std(S)].
-    Uses OpenCV D65 sRGB -> CIE Lab constants and HSV saturation S.
-    """
+    """8 absolute foreground colour statistics in FP32 Torch matching native.moments order."""
     with torch.autocast(rgb_01.device.type, enabled=False):
         with torch.no_grad():
             rgb = rgb_01.detach().float().clamp(0.0, 1.0)
@@ -140,21 +353,16 @@ def rgb_to_lab_hsv_stats(
             x = (0.412453 * r + 0.357580 * g + 0.180423 * b) / 0.950456
             y = 0.212671 * r + 0.715160 * g + 0.072169 * b
             z = (0.019334 * r + 0.119193 * g + 0.950227 * b) / 1.088754
-
             delta3 = 0.008856
 
             def _lab_f(t: torch.Tensor) -> torch.Tensor:
                 return torch.where(
-                    t > delta3,
-                    t.clamp_min(1e-8).pow(1.0 / 3.0),
-                    7.787 * t + 16.0 / 116.0,
+                    t > delta3, t.clamp_min(1e-8).pow(1.0 / 3.0), 7.787 * t + 16.0 / 116.0
                 )
 
             fx, fy, fz = _lab_f(x), _lab_f(y), _lab_f(z)
             l_star = torch.where(
-                y > delta3,
-                116.0 * y.clamp_min(1e-8).pow(1.0 / 3.0) - 16.0,
-                903.3 * y,
+                y > delta3, 116.0 * y.clamp_min(1e-8).pow(1.0 / 3.0) - 16.0, 903.3 * y
             )
             a_star = 500.0 * (fx - fy)
             b_star = 200.0 * (fy - fz)
@@ -162,22 +370,18 @@ def rgb_to_lab_hsv_stats(
             cmax = rgb.amax(dim=1)
             cmin = rgb.amin(dim=1)
             sat = torch.where(
-                cmax > 1e-6,
-                (cmax - cmin) / cmax.clamp_min(1e-6),
-                torch.zeros_like(cmax),
+                cmax > 1e-6, (cmax - cmin) / cmax.clamp_min(1e-6), torch.zeros_like(cmax)
             )
-            channels = torch.stack(
-                [l_star / 100.0, a_star / 128.0, b_star / 128.0, sat], dim=1
-            )  # (B, 4, H, W)
+            channels = torch.stack([l_star / 100.0, a_star / 128.0, b_star / 128.0, sat], dim=1)
 
         w_f = support_w.float().clamp_min(0.0)
-        mass = w_f.sum(dim=(-2, -1))  # (B, 1)
+        mass = w_f.sum(dim=(-2, -1))
         valid = mass[:, 0] > eps_mass
         denom = torch.where(valid[:, None], mass, torch.ones_like(mass))
-        mean = (channels * w_f).sum(dim=(-2, -1)) / denom  # (B, 4)
+        mean = (channels * w_f).sum(dim=(-2, -1)) / denom
         var = ((channels - mean[:, :, None, None]).square() * w_f).sum(dim=(-2, -1)) / denom
         std = (var.clamp_min(0.0) + 1e-6).sqrt()
-        stats = torch.cat([mean, std], dim=1)  # (B, 8)
+        stats = torch.cat([mean, std], dim=1)
         stats = torch.where(valid[:, None], stats, torch.zeros_like(stats))
         return stats, valid
 
@@ -199,11 +403,8 @@ class ForegroundMaskHead(nn.Module):
         )
 
     def forward(
-        self,
-        stages: list[torch.Tensor],
-        content_mask: torch.Tensor,
+        self, stages: list[torch.Tensor], content_mask: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return (mask_logits, mask_probs, content_at_stage0) all at stage-1 spatial resolution."""
         target_hw = stages[0].shape[-2:]
         aligned = []
         for idx, lat in enumerate(self.lateral):
@@ -245,23 +446,9 @@ class RevisedSeedraReadout(nn.Module):
         self.norm = nn.ModuleDict({str(i): nn.LayerNorm(d) for i in range(4)})
         self.regional = nn.ModuleDict({str(i): nn.Linear(2 * d, d) for i in (1, 2)})
         self.deep = nn.Linear(2 * d, d)
-        if self.include_p:
-            self.color_abs = nn.Sequential(nn.Linear(8, d), nn.LayerNorm(d))
-        else:
-            self.color_abs = None
+        self.color_abs = nn.Sequential(nn.Linear(8, d), nn.LayerNorm(d)) if self.include_p else None
 
-        self.ids = [
-            "d1+",
-            "d1-",
-            "d2+",
-            "d2-",
-            "m2b",
-            "m2i",
-            "m3b",
-            "m3i",
-            "native",
-            "deep",
-        ]
+        self.ids = ["d1+", "d1-", "d2+", "d2-", "m2b", "m2i", "m3b", "m3i", "native", "deep"]
         if self.include_p:
             self.ids.append("absolute")
         self.token_id = nn.Parameter(torch.randn(len(self.ids), d) * 0.02)
@@ -281,10 +468,7 @@ class RevisedSeedraReadout(nn.Module):
         )
 
     @staticmethod
-    def derive_soft_regions(
-        support_s0: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Differentiable soft erosion (zero-padded 3x3 min-pool) into (boundary, interior)."""
+    def derive_soft_regions(support_s0: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         padded = F.pad(support_s0.float(), (1, 1, 1, 1), mode="constant", value=0.0)
         interior = -F.max_pool2d(-padded, kernel_size=3, stride=1, padding=0)
         boundary = (support_s0.float() - interior).clamp_min(0.0)
@@ -302,7 +486,6 @@ class RevisedSeedraReadout(nn.Module):
     ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
         mask_logits, mask_probs, content_s0 = self.mask_head(stages, content_mask)
         support_s0 = mask_probs if override_support_s0 is None else override_support_s0.float()
-        # Enforce strict zero on letterbox padding even for unit-test overrides.
         support_s0 = support_s0.clamp(0.0, 1.0) * (content_s0 > 1e-4).float() * content_s0
         boundary_s0, interior_s0 = self.derive_soft_regions(support_s0)
 
@@ -326,7 +509,6 @@ class RevisedSeedraReadout(nn.Module):
             flags.append(valid)
 
         with torch.autocast(g.device.type, enabled=False):
-            # D: signed center-excluded 5x5 local deviations at stages 1-2 (0-indexed 0, 1).
             for stage_idx in (0, 1):
                 w = _pool(support_s0, stage_idx)
                 residual, valid_w = soft_local_deviation(
@@ -336,30 +518,24 @@ class RevisedSeedraReadout(nn.Module):
                     val = residual.abs() if self.config.tail == "magnitude" else sign * residual
                     _add(
                         *soft_tail_mean(
-                            val,
-                            valid_w,
-                            self.tau,
-                            mean_only=(self.config.tail == "mean"),
+                            val, valid_w, self.tau, mean_only=(self.config.tail == "mean")
                         )
                     )
 
-            # M: regional weighted means and stds at stages 2-3 (0-indexed 1, 2).
             for stage_idx in (1, 2):
                 for plane in (boundary_s0, interior_s0):
                     w = _pool(plane if self.config.regions == "bands" else support_s0, stage_idx)
                     stats, valid = soft_moments(maps[stage_idx], w)
                     _add(self.regional[str(stage_idx)](stats.to(dtype=g.dtype)), valid)
 
-            # Global bypass + deep stage-4 pooled evidence with global/content fallback.
             _add(g, always)
             w_sup3 = _pool(support_s0, 3)
             w_cnt3 = _pool(content_s0, 3)
-            has_sup3 = w_sup3.sum(dim=(-2, -1)) > 1e-4  # (B, 1)
+            has_sup3 = w_sup3.sum(dim=(-2, -1)) > 1e-4
             w_deep = torch.where(has_sup3[..., None, None], w_sup3, w_cnt3)
             deep_stats, deep_valid = soft_moments(maps[3], w_deep)
             _add(self.deep(deep_stats.to(dtype=g.dtype)), deep_valid)
 
-            # P: FP32 absolute foreground colour statistics from post-augmentation RGB.
             if self.include_p and self.color_abs is not None:
                 c_full = content_mask.float().clamp(0.0, 1.0)
                 w_full = (
@@ -376,8 +552,8 @@ class RevisedSeedraReadout(nn.Module):
                 )
                 _add(color_tok, color_valid)
 
-            values = torch.stack(evidence, dim=1)  # (B, T, d)
-            valid_mask = torch.stack(flags, dim=1)  # (B, T)
+            values = torch.stack(evidence, dim=1)
+            valid_mask = torch.stack(flags, dim=1)
             tokens = torch.where(
                 valid_mask[..., None], values + self.token_id.float(), torch.zeros_like(values)
             )
@@ -408,28 +584,44 @@ class RevisedSeedraReadout(nn.Module):
         return logits, aux
 
 
-class RgbSeedraClassifier(nn.Module):
-    """Unified RGB-only classifier supporting both plain A0 and Revised SEEDRA (with/without P)."""
+def count_bn_layers(module: nn.Module) -> int:
+    return sum(
+        1
+        for m in module.modules()
+        if isinstance(m, (nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d, nn.SyncBatchNorm))
+    )
+
+
+class RgbModel(nn.Module):
+    """Unified RGB-only model supporting Full Revised SEEDRA and all 7 matched linear baselines."""
 
     def __init__(
         self,
         cfg: Config,
+        model_spec: ModelSpec,
         *,
-        kind: str = "revised_seedra",
-        include_p: bool = True,
         allow_weights: bool = False,
         restore: bool = False,
         root: Path | None = None,
     ):
         super().__init__()
-        if kind not in ("a0", "revised_seedra"):
-            raise ValueError(f"unknown RGB model kind: {kind!r}")
+        if cfg.model.name != model_spec.encoder_key:
+            raise ValueError(
+                f"model config encoder {cfg.model.name!r} != spec encoder {model_spec.encoder_key!r}"
+            )
+        if cfg.model.pretrained and not restore:
+            pin = PINS[model_spec.encoder_key]
+            if cfg.model.weights_revision != pin.revision or cfg.model.weights_sha256 != pin.sha256:
+                raise ValueError(
+                    f"encoder {model_spec.encoder_key} pin mismatch; refusing to load mismatched weights"
+                )
         self.cfg = cfg
-        self.kind = kind
-        self.include_p = bool(include_p) if kind == "revised_seedra" else False
+        self.model_spec = model_spec
+        self.head_type = model_spec.head_type
+        self.include_p = bool(model_spec.include_p) if self.head_type == "revised_seedra" else False
 
-        # Always construct the unmodified A0 Classifier to reuse exact pinned DINOv3 weight
-        # verification & loading logic (and exact A0 linear heads when kind == "a0").
+        # Construct locked Classifier(variant="A0") to guarantee exact offline pinned weight checks
+        # and exact timm img_size=512 adaptation across all 7 distinct encoders.
         a0_dump = cfg.model_dump()
         a0_dump["model"]["variant"] = "A0"
         a0_dump["model"]["remove"] = []
@@ -439,7 +631,7 @@ class RgbSeedraClassifier(nn.Module):
         self.encoder = base.encoder
         self.dropout = base.dropout
 
-        spec = ENCODERS[cfg.model.name]
+        spec = ENCODERS[model_spec.encoder_key]
         self.register_buffer(
             "rgb_mean",
             torch.tensor(spec.mean, dtype=torch.float32).view(1, 3, 1, 1),
@@ -451,15 +643,35 @@ class RgbSeedraClassifier(nn.Module):
             persistent=False,
         )
 
-        if kind == "a0":
+        # Inspect architecture-specific CAM feature layout directly on the instantiated encoder.
+        self.cam_layout = self._detect_cam_layout()
+        self.bn_layer_count = count_bn_layers(self.encoder)
+
+        if self.head_type == "linear":
             self.heads = base.heads
             self.readout = None
         else:
             self.heads = None
             stage_chs = [f["num_chs"] for f in self.encoder.feature_info]
             self.readout = RevisedSeedraReadout(
-                cfg.model, stage_chs, spec.features, include_p=include_p
+                cfg.model, stage_chs, spec.features, include_p=self.include_p
             )
+
+    def _detect_cam_layout(self) -> dict[str, object]:
+        if self.head_type == "revised_seedra":
+            return {"format": "NCHW", "num_prefix_tokens": 0, "grid_size": None}
+        if hasattr(self.encoder, "patch_embed") and hasattr(self.encoder, "num_prefix_tokens"):
+            grid = getattr(self.encoder.patch_embed, "grid_size", None)
+            if grid is not None:
+                return {
+                    "format": "BNC",
+                    "num_prefix_tokens": int(self.encoder.num_prefix_tokens),
+                    "grid_size": (int(grid[0]), int(grid[1])),
+                }
+        out_fmt = str(getattr(self.encoder, "output_fmt", "NCHW"))
+        if out_fmt == "NHWC":
+            return {"format": "NHWC", "num_prefix_tokens": 0, "grid_size": None}
+        return {"format": "NCHW", "num_prefix_tokens": 0, "grid_size": None}
 
     def unnormalize_rgb(self, x: torch.Tensor) -> torch.Tensor:
         with torch.autocast(x.device.type, enabled=False):
@@ -484,13 +696,18 @@ class RgbSeedraClassifier(nn.Module):
         else:
             content_mask = content_mask.to(device=x.device, dtype=torch.float32)
 
-        if self.kind == "a0":
+        if self.head_type == "linear":
             feats = self.encoder.forward_features(x)
             pooled = self.encoder.forward_head(feats, pre_logits=True)
             pooled = self.dropout(pooled)
             logits = {name: head(pooled) for name, head in self.heads.items()}
             if return_aux:
-                return logits, {"feats": feats, "mask_logits": None, "mask_probs": None}
+                return logits, {
+                    "feats": feats,
+                    "cam_layout": self.cam_layout,
+                    "mask_logits": None,
+                    "mask_probs": None,
+                }
             return logits
 
         final, stages = self.encoder.forward_intermediates(x)
@@ -504,13 +721,14 @@ class RgbSeedraClassifier(nn.Module):
             use_math_sdpa=use_math_sdpa,
             override_support_s0=override_support_s0,
         )
+        aux["cam_layout"] = self.cam_layout
         if return_aux:
             return logits, aux
         return logits
 
 
-def optimizer_for_rgb_model(model: RgbSeedraClassifier, cfg: Config) -> torch.optim.AdamW:
-    """AdamW matching study recipe: backbone 5e-5, readout + mask head 5e-4, wd 0.03."""
+def optimizer_for_rgb_model(model: RgbModel, cfg: Config) -> torch.optim.AdamW:
+    """AdamW matching study recipe: backbone 5e-5, head/readout 5e-4, weight decay 0.03."""
     groups: dict[tuple[float, float], list[nn.Parameter]] = {}
     for name, param in model.named_parameters():
         if not param.requires_grad:
@@ -546,6 +764,66 @@ def _dilate_tensor_mask(mask_b1hw: torch.Tensor, radius_px: int) -> torch.Tensor
     return (dilated > 0.0).float()
 
 
+def _to_spatial_cam_pair(
+    feats: torch.Tensor,
+    grad: torch.Tensor,
+    cam_layout: dict[str, object] | None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Transform live feature tensor and its gradient together into (B, C, H, W) spatial maps.
+
+    - NCHW: returned directly as FP32.
+    - NHWC (Swin V2): both activation and gradient permuted (0, 3, 1, 2) together.
+    - BNC (DINOv3 ViT): model-specific prefix tokens (CLS + registers) stripped from both
+      activation and gradient before reshaping to verified patch grid (B, C, H_p, W_p).
+    """
+    layout = cam_layout or {"format": "NCHW", "num_prefix_tokens": 0, "grid_size": None}
+    fmt = str(layout.get("format", "NCHW"))
+    if fmt == "NCHW":
+        if feats.ndim != 4:
+            raise ValueError(f"expected 4D NCHW feature tensor, got shape {tuple(feats.shape)}")
+        return feats.float(), grad.float()
+    if fmt == "NHWC":
+        if feats.ndim != 4:
+            raise ValueError(f"expected 4D NHWC feature tensor, got shape {tuple(feats.shape)}")
+        return feats.permute(0, 3, 1, 2).float(), grad.permute(0, 3, 1, 2).float()
+    if fmt == "BNC":
+        if feats.ndim != 3:
+            raise ValueError(f"expected 3D BNC token sequence, got shape {tuple(feats.shape)}")
+        n_pre = int(layout.get("num_prefix_tokens", 0))
+        grid = layout.get("grid_size")
+        if grid is None:
+            raise ValueError("BNC layout requires verified patch grid_size")
+        gh, gw = int(grid[0]), int(grid[1])
+        bsz, n_tok, chs = feats.shape
+        if n_tok != n_pre + gh * gw:
+            raise ValueError(
+                f"token count mismatch: got {n_tok}, expected prefix({n_pre}) + grid({gh}x{gw})"
+            )
+        f_patch = feats[:, n_pre:, :].float()
+        g_patch = grad[:, n_pre:, :].float()
+        if float(g_patch.detach().abs().max().item()) == 0.0:
+            raise RuntimeError(
+                "ViT CAM patch gradients are identically zero — refusing silent degenerate CAM"
+            )
+        f_sp = f_patch.transpose(1, 2).reshape(bsz, chs, gh, gw)
+        g_sp = g_patch.transpose(1, 2).reshape(bsz, chs, gh, gw)
+        return f_sp, g_sp
+    raise ValueError(f"unsupported CAM feature layout: {fmt!r}")
+
+
+def _cam_grid_hw(feats: torch.Tensor, cam_layout: dict[str, object] | None) -> tuple[int, int]:
+    layout = cam_layout or {"format": "NCHW"}
+    fmt = str(layout.get("format", "NCHW"))
+    if fmt == "NCHW":
+        return int(feats.shape[-2]), int(feats.shape[-1])
+    if fmt == "NHWC":
+        return int(feats.shape[1]), int(feats.shape[2])
+    if fmt == "BNC":
+        grid = layout["grid_size"]
+        return int(grid[0]), int(grid[1])
+    raise ValueError(f"unsupported CAM feature layout: {fmt!r}")
+
+
 def gradcam_bg_penalty_per_sample(
     logits: dict[str, torch.Tensor],
     feats: torch.Tensor,
@@ -555,17 +833,17 @@ def gradcam_bg_penalty_per_sample(
     mask_valid: torch.Tensor,
     attrs: list[str] | tuple[str, ...],
     *,
+    cam_layout: dict[str, object] | None = None,
     active_mask: torch.Tensor | None = None,
     dilation_px: int | None = None,
     eps: float = 1e-6,
     create_graph: bool = True,
     use_math_sdpa: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, dict[str, object]]:
-    """Differentiable signed-magnitude Grad-CAM BG penalty returning per-example ratios [B].
+    """Differentiable signed-magnitude Grad-CAM BG penalty across CNN, ViT, MaxViT, and Swin V2.
 
-    Uses true-minus-opposite margins for all 3 binary heads on the final spatial feature map.
-    Penalizes bg_abs_mass / (content_abs_mass + eps) outside dilated cached foreground.
-    Never uses predicted masks as CAM targets.
+    Always differentiates wrt the actual live feature tensor `feats` FIRST before removing
+    prefix tokens or permuting channel dimensions. Never uses predicted masks as targets.
     """
     device = feats.device
     bsz = feats.shape[0]
@@ -578,7 +856,7 @@ def gradcam_bg_penalty_per_sample(
     fg_dil = _dilate_tensor_mask(support, dil)
     bg_in = (content * (1.0 - fg_dil)).clamp(0.0, 1.0)
 
-    grid_hw = feats.shape[-2:]
+    grid_hw = _cam_grid_hw(feats, cam_layout)
     w_content = _area_pool(content, grid_hw).squeeze(1)
     w_bg = torch.minimum(_area_pool(bg_in, grid_hw).squeeze(1), w_content)
     area_content = w_content.sum(dim=(-2, -1))
@@ -602,6 +880,7 @@ def gradcam_bg_penalty_per_sample(
             "fg_area_frac": 0.0,
             "tiny_mass_count": 0,
             "dilation_px": dil,
+            "grid_hw": list(grid_hw),
             "per_head": {
                 a: {
                     "signed_bg_frac": 0.0,
@@ -620,7 +899,6 @@ def gradcam_bg_penalty_per_sample(
         if use_math_sdpa
         else contextlib.nullcontext()
     )
-    feats_f = feats.float()
     per_head_signed: list[torch.Tensor] = []
     per_head_pos: list[torch.Tensor] = []
     per_head_ct_mass: list[torch.Tensor] = []
@@ -633,15 +911,16 @@ def gradcam_bg_penalty_per_sample(
             z = logits[attr].float()
             y = targets[attr].to(device=device, dtype=torch.long)
             margin = z.gather(1, y[:, None]).squeeze(1) - z.gather(1, (1 - y)[:, None]).squeeze(1)
-            grad = torch.autograd.grad(
+            raw_grad = torch.autograd.grad(
                 margin.sum(),
                 feats,
                 create_graph=create_graph,
                 retain_graph=True,
                 allow_unused=False,
             )[0]
-            alpha = grad.float().mean(dim=(-2, -1), keepdim=True)
-            signed_map = (alpha * feats_f).sum(dim=1)
+            feats_sp, grad_sp = _to_spatial_cam_pair(feats, raw_grad, cam_layout)
+            alpha = grad_sp.mean(dim=(-2, -1), keepdim=True)
+            signed_map = (alpha * feats_sp).sum(dim=1)
             abs_map = signed_map.abs()
             pos_map = signed_map.clamp_min(0.0)
 
@@ -668,7 +947,7 @@ def gradcam_bg_penalty_per_sample(
                 "tiny_mass": tiny,
             }
 
-    per_sample = torch.stack(per_head_signed, dim=1).mean(dim=1)  # (B,)
+    per_sample = torch.stack(per_head_signed, dim=1).mean(dim=1)
     per_sample = torch.where(eligible, per_sample, torch.zeros_like(per_sample))
     telemetry = {
         "eligible": eligible_count,
@@ -683,6 +962,7 @@ def gradcam_bg_penalty_per_sample(
         "fg_area_frac": float((area_fg[eligible] / area_content[eligible]).mean().item()),
         "tiny_mass_count": tiny_mass_count,
         "dilation_px": dil,
+        "grid_hw": list(grid_hw),
         "per_head": per_head_stats,
     }
     return per_sample, eligible, telemetry
@@ -694,11 +974,7 @@ def mask_supervision_loss(
     content_mask: torch.Tensor,
     mask_valid: torch.Tensor,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """Equally weighted BCE-with-logits + soft Dice restricted to valid content and valid masks.
-
-    Uses soft area targets at mask prediction resolution (128x128 at 512px).
-    Returns finite zero tensor when no samples qualify.
-    """
+    """Equally weighted BCE-with-logits + soft Dice restricted to valid content and valid masks."""
     device = mask_logits.device
     with torch.autocast(device.type, enabled=False):
         logits_f = mask_logits.float()
@@ -745,28 +1021,154 @@ def mask_supervision_loss(
         return loss, stats
 
 
-class RgbSeedraPredictor:
+# ---------------------------------------------------------------------------
+# HuggingFace-ready model bundle export & standalone RGB-only predictor
+# ---------------------------------------------------------------------------
+
+
+def save_hf_model(
+    model: RgbModel,
+    model_spec: ModelSpec,
+    cfg: Config,
+    model_dir: Path,
+    *,
+    best_epoch: int,
+    split_version: str,
+    split_fingerprint: str,
+    augment_policy: dict[str, object] | None = None,
+    val_summary: dict[str, object] | None = None,
+) -> dict[str, str]:
+    """Export clean HuggingFace-uploadable model bundle into models/<model_key>/.
+
+    Writes:
+      - model.safetensors (contiguous CPU weights)
+      - config.json (self-contained model + preprocessing + vocabulary config)
+      - README.md (HuggingFace YAML-frontmatter model card)
+    """
+    model_dir = Path(model_dir).resolve()
+    model_dir.mkdir(parents=True, exist_ok=True)
+
+    enc_spec = ENCODERS[model_spec.encoder_key]
+    pin = PINS[model_spec.encoder_key]
+    weights_path = model_dir / "model.safetensors"
+    config_path = model_dir / "config.json"
+    readme_path = model_dir / "README.md"
+
+    # Safetensors requires contiguous CPU tensors (clone breaks shared storage safely).
+    state = {k: v.detach().cpu().contiguous().clone() for k, v in model.state_dict().items()}
+    with runs.atomic(weights_path) as tmp:
+        save_safetensors(state, str(tmp))
+    weights_sha = file_hash(weights_path)
+
+    hf_config: dict[str, object] = {
+        "schema": 1,
+        "architectures": ["RgbModel"],
+        "model_type": "seedra_rgb_classifier",
+        "model_key": model_spec.key,
+        "display_name": model_spec.display_name,
+        "head_type": model_spec.head_type,
+        "include_p": model_spec.include_p,
+        "backbone": model_spec.encoder_key,
+        "timm_weights": enc_spec.weights,
+        "feature_dim": enc_spec.features,
+        "image_size": int(cfg.data.size),
+        "interpolation": enc_spec.interpolation,
+        "mean": list(enc_spec.mean),
+        "std": list(enc_spec.std),
+        "attributes": list(cfg.model.attributes),
+        "vocab": {a: list(VOCAB[a]) for a in cfg.model.attributes},
+        "joint_vocabulary": vocabulary(),
+        "num_joint_classes": 2 ** len(cfg.model.attributes),
+        "width": int(cfg.model.width),
+        "tau": float(cfg.model.tau),
+        "dropout": float(cfg.model.dropout),
+        "baseline_dropout": float(cfg.model.baseline_dropout),
+        "bn_layer_count": int(model.bn_layer_count),
+        "cam_layout": model.cam_layout,
+        "best_epoch": int(best_epoch),
+        "split_version": split_version,
+        "split_fingerprint": split_fingerprint,
+        "pretrained_revision": pin.revision,
+        "pretrained_sha256": pin.sha256,
+        "model_safetensors_sha256": weights_sha,
+        "seedra_config": cfg.model_dump(),
+        "augment_policy": augment_policy or {},
+        "dev_validation_summary": val_summary or {},
+    }
+    runs.put_json(config_path, hf_config)
+
+    val_lines = ""
+    if val_summary:
+        val_lines = (
+            f"- **Dev Validation Joint Accuracy:** `{val_summary.get('accuracy', 'pending')}` "
+            f"(`{val_summary.get('correct', '—')}/{val_summary.get('samples', 757)}`)\n"
+            f"- **Dev Validation Macro-F1:** `{val_summary.get('macro_f1_all', 'pending')}`\n"
+            f"- **Dev Validation NLL:** `{val_summary.get('nll', 'pending')}`\n"
+        )
+    card = f"""---
+library_name: timm
+tags:
+- image-classification
+- agriculture
+- seedra
+- rgb-only
+---
+
+# SEEDRA — {model_spec.display_name} (`{model_spec.key}`)
+
+RGB-only multi-attribute seed image classifier (`license_status`, `crop_type`, `quality` -> 8 joint classes) trained under the SEEDRA 70/15/15 (`{split_version}`) shared recipe at `{cfg.data.size}x{cfg.data.size}`.
+
+## Model Details
+- **Model Key:** `{model_spec.key}`
+- **Backbone:** `{model_spec.encoder_key}` (`{enc_spec.weights}`)
+- **Head:** `{model_spec.head_type}` (explicit colour stream P: `{model_spec.include_p}`, mask loss: `{model_spec.mask_loss}`)
+- **Pretraining:** {model_spec.pretraining}
+- **Normalization:** `mean={list(enc_spec.mean)}`, `std={list(enc_spec.std)}`, `interpolation={enc_spec.interpolation}`
+- **Selected Checkpoint:** epoch `{best_epoch}` (development validation macro-F1 -> accuracy -> earliest epoch)
+{val_lines}
+## Standalone RGB Inference
+Requires only an ordinary colour photograph — zero SAM, cache, or external mask dependency at inference:
+
+```python
+from pathlib import Path
+from PIL import Image
+from seedra.models.revised_seedra import load_rgb_predictor
+
+predictor = load_rgb_predictor(Path("models/{model_spec.key}"), device="cuda")
+result = predictor(Image.open("seed.jpg"))
+print(result["prediction"], result["derived_attributes"], result["binary_probabilities"])
+```
+
+> **Note:** Metrics reported in `config.json` are **development validation** metrics (`n=757`, single seed `42`). Training resume checkpoints live separately in `checkpoints/` and do not need to be uploaded to Hugging Face.
+"""
+    with runs.atomic(readme_path) as tmp:
+        tmp.write_text(card, encoding="utf-8")
+
+    return {
+        "model_safetensors": str(weights_path),
+        "model_safetensors_sha256": weights_sha,
+        "config_json": str(config_path),
+        "readme_md": str(readme_path),
+    }
+
+
+class RgbPredictor:
     """Standalone RGB-only callable accepting an ordinary colour photograph.
 
     Requires zero access to cache, SAM, external descriptors, dataset CSV, or training labels.
     """
 
-    def __init__(
-        self,
-        model: RgbSeedraClassifier,
-        cfg: Config,
-        *,
-        device: str | None = None,
-    ):
+    def __init__(self, model: RgbModel, cfg: Config, *, device: str | None = None):
         self.cfg = cfg
+        self.model_spec = model.model_spec
         self.device = device or cfg.training.device
         self.model = model.to(self.device).eval()
-        self.spec = ENCODERS[cfg.model.name]
+        self.spec = ENCODERS[self.model_spec.encoder_key]
 
     def __call__(self, image: Image.Image | np.ndarray) -> dict[str, object]:
         from torchvision.transforms.functional import normalize
 
-        from .sampler import deterministic_letterbox_rgb
+        from seedra.data.augment import deterministic_letterbox_rgb
 
         if isinstance(image, np.ndarray):
             pil_img = Image.fromarray(np.asarray(image, dtype=np.uint8)).convert("RGB")
@@ -804,6 +1206,7 @@ class RgbSeedraPredictor:
             )
 
         return {
+            "model_key": self.model_spec.key,
             "prediction": int(probs["prediction"][0]),
             "derived_attributes": {a: int(v[0]) for a, v in probs["derived"].items()},
             "binary_probabilities": {a: float(v[0]) for a, v in probs["marginal"].items()},
@@ -815,20 +1218,57 @@ class RgbSeedraPredictor:
 
 
 def load_rgb_predictor(
-    checkpoint_path: Path | str,
+    path: Path | str,
     *,
     device: str | None = None,
-) -> RgbSeedraPredictor:
-    """Reload a saved RGB-SEEDRA checkpoint into a standalone RGB-only predictor."""
-    ckpt = torch.load(Path(checkpoint_path), map_location="cpu", weights_only=True)
+) -> RgbPredictor:
+    """Reload either a HuggingFace model directory (`models/<key>/`) or a `.pt` checkpoint."""
+    target = Path(path).resolve()
+    if target.is_dir():
+        cfg_path = target / "config.json"
+        weights_path = target / "model.safetensors"
+        if not cfg_path.is_file() or not weights_path.is_file():
+            raise ValueError(f"incomplete HuggingFace model directory: {target}")
+        hf_cfg = json.loads(cfg_path.read_text())
+        cfg = Config.model_validate(hf_cfg["seedra_config"], strict=True)
+        model_spec = get_model_spec(str(hf_cfg["model_key"]))
+        dev = device or cfg.training.device
+        model = RgbModel(cfg, model_spec, allow_weights=False, restore=True)
+        state = load_safetensors(str(weights_path), device="cpu")
+        model.load_state_dict(state, strict=True)
+        return RgbPredictor(model, cfg, device=dev)
+
+    ckpt = torch.load(target, map_location="cpu", weights_only=True)
     if ckpt.get("schema") != 1 or "model" not in ckpt or "config" not in ckpt:
-        raise ValueError(f"invalid RGB-SEEDRA checkpoint: {checkpoint_path}")
+        raise ValueError(f"invalid SEEDRA checkpoint: {target}")
     cfg = Config.model_validate(ckpt["config"], strict=True)
-    kind = str(ckpt["model_kind"])
-    include_p = bool(ckpt.get("include_p", True))
+    model_spec = get_model_spec(str(ckpt["model_key"]))
     dev = device or cfg.training.device
-    model = RgbSeedraClassifier(
-        cfg, kind=kind, include_p=include_p, allow_weights=False, restore=True
-    )
+    model = RgbModel(cfg, model_spec, allow_weights=False, restore=True)
     model.load_state_dict(ckpt["model"], strict=True)
-    return RgbSeedraPredictor(model, cfg, device=dev)
+    return RgbPredictor(model, cfg, device=dev)
+
+
+__all__ = [
+    "MODELS_BY_KEY",
+    "MODEL_KEYS",
+    "MODEL_SPECS",
+    "REGION_DERIVATION_NOTE",
+    "ForegroundMaskHead",
+    "ModelSpec",
+    "RevisedSeedraReadout",
+    "RgbModel",
+    "RgbPredictor",
+    "build_model_config",
+    "count_bn_layers",
+    "get_model_spec",
+    "gradcam_bg_penalty_per_sample",
+    "load_rgb_predictor",
+    "mask_supervision_loss",
+    "optimizer_for_rgb_model",
+    "rgb_to_lab_hsv_stats",
+    "save_hf_model",
+    "soft_local_deviation",
+    "soft_moments",
+    "soft_tail_mean",
+]

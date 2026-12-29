@@ -85,13 +85,13 @@ def test_epoch_resume(project, monkeypatch):
     assert torch.equal(weights["joint"], torch.ones(8))
 
 
-def test_matrix_script(project, run_script):
+def test_matrix_script(project):
     root, _ = project
-    setup_run(root)
-    run_script("train", "--root", root, "--dry-run")
+    cfg = setup_run(root)
+    preview = train(root, cfg, dry=True)
+    assert preview["fingerprint"] and not (root / "outputs").exists()
     from conftest import fixture_plan
 
-    cfg = load(root)
     fixture_plan(root, cfg, [43])
     assert len(matrix(root)["runs"]) == 2
     assert not (root / "outputs").exists()

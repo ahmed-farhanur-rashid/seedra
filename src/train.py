@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""Unified SEEDRA + 7 matched-baselines training CLI.
+
+Usage:
+    python src/train.py                           # Train all 8 models starting with SEEDRA
+    python src/train.py --model seedra            # Train full revised SEEDRA alone
+    python src/train.py --model seedra resnet50   # Train a chosen subset in order
+    python src/train.py --dry-run                 # Preview split, weights, batch policy, paths
+    python src/train.py --smoke                   # Isolated GPU scratch smoke (no writes)
+    python src/train.py --status                  # Inspect progress & weight availability
+
+Permanent train-time augmentations are ON by default and individually toggleable OFF via
+`--no-mixed-views`, `--no-rotation`, `--no-brightness`, `--no-contrast`, `--no-soft-shadow`,
+`--no-colour-jitter`, `--no-fg-color-norm`, `--no-grayscale`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+# Configure deterministic offline runtime environment BEFORE importing Torch.
+_DEFAULT_ROOT = Path(__file__).resolve().parents[1]
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "2")
+os.environ.setdefault("MKL_NUM_THREADS", "2")
+os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+os.environ.setdefault("MPLCONFIGDIR", str(_DEFAULT_ROOT / "outputs/.mplconfig"))
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    from seedra.models.revised_seedra import MODEL_KEYS
+    from seedra.training.campaign import (
+        DEFAULT_EPOCHS,
+        DEFAULT_PATIENCE,
+        DEFAULT_SEED,
+        DEFAULT_SIZE,
+        DEFAULT_WORKERS,
+    )
+
+    choices = ("all", *MODEL_KEYS)
+    epilog = (
+        "Examples:\n"
+        "  python src/train.py --model seedra                    Train SEEDRA alone\n"
+        "  python src/train.py                                   Train all 8 models (SEEDRA first)\n"
+        "  python src/train.py --model seedra convnext_dino      Train primary comparison pair\n"
+        "  python src/train.py --model seedra --no-grayscale     Disable one augmentation gate\n"
+        "  python src/train.py --dry-run                         Inspect queue & missing weights\n"
+        "  python src/train.py --smoke                           Run isolated GPU smoke test\n"
+    )
+    parser = argparse.ArgumentParser(
+        prog="src/train.py",
+        description="Unified trainer for Revised SEEDRA and seven matched RGB baselines (512px, 70/15/15).",
+        epilog=epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--model",
+        nargs="+",
+        choices=choices,
+        default=["all"],
+        metavar="MODEL",
+        help=(
+            "Model(s) to train in order (default: all 8 starting with seedra). "
+            f"Choices: {', '.join(choices)}."
+        ),
+    )
+
+    aug = parser.add_argument_group(
+        "Train-time augmentations (permanent defaults ON; disable individually)"
+    )
+    aug.add_argument(
+        "--no-mixed-views",
+        action="store_true",
+        help="Disable 50%% intact / 12.5%% orig / 12.5%% crop / 25%% seg mixed-view sampling",
+    )
+    aug.add_argument("--no-rotation", action="store_true", help="Disable 50%% +/-180 deg rotation")
+    aug.add_argument(
+        "--no-brightness", action="store_true", help="Disable 25%% +/-0.25 EV linear brightness"
+    )
+    aug.add_argument("--no-contrast", action="store_true", help="Disable 10%% 0.8-1.2 contrast")
+    aug.add_argument(
+        "--no-soft-shadow", action="store_true", help="Disable 10%% directional cosine soft shadow"
+    )
+    aug.add_argument(
+        "--no-colour-jitter",
+        action="store_true",
+        help="Disable 50%% saturation / opposing R-B / hue colour jitter",
+    )
+    aug.add_argument(
+        "--no-fg-color-norm",
+        action="store_true",
+        help="Disable 50%% partial foreground colour normalization",
+    )
+    aug.add_argument(
+        "--no-grayscale", action="store_true", help="Disable 30%% Rec.709 linear grayscale"
+    )
+
+    recipe = parser.add_argument_group("Loss & supervision switches (defaults ON)")
+    recipe.add_argument(
+        "--no-class-weights",
+        action="store_true",
+        help="Disable inverse-square-root joint-class weighting",
+    )
+    recipe.add_argument(
+        "--no-cam",
+        action="store_true",
+        help="Disable cosine-decayed signed-magnitude Grad-CAM background penalty",
+    )
+    recipe.add_argument(
+        "--no-mask-loss",
+        action="store_true",
+        help="Disable 0.1 auxiliary foreground mask supervision on SEEDRA",
+    )
+
+    run = parser.add_argument_group("Execution & hyperparameters")
+    run.add_argument(
+        "--dry-run", action="store_true", help="Preview plan & weights without writing"
+    )
+    run.add_argument(
+        "--smoke", action="store_true", help="Run isolated GPU scratch smoke (no writes)"
+    )
+    run.add_argument("--status", action="store_true", help="Print status of all 8 models and exit")
+    run.add_argument(
+        "--resume",
+        action="store_true",
+        help="Require resuming an existing interrupted run (default run also auto-resumes)",
+    )
+    run.add_argument(
+        "--evaluate-only",
+        action="store_true",
+        help="Skip training and regenerate val metrics, diagnostics, plots, REPORT.md, and ZIP",
+    )
+    run.add_argument(
+        "--epochs", type=int, default=DEFAULT_EPOCHS, help=f"Max epochs (default {DEFAULT_EPOCHS})"
+    )
+    run.add_argument(
+        "--patience",
+        type=int,
+        default=DEFAULT_PATIENCE,
+        help=f"Early-stop patience (default {DEFAULT_PATIENCE})",
+    )
+    run.add_argument(
+        "--batch-size",
+        type=int,
+        default=None,
+        help="Override microbatch size (default: auto safe batch policy preserving effective batch 32)",
+    )
+    run.add_argument(
+        "--accum",
+        type=int,
+        default=None,
+        help="Override gradient accumulation steps (default: auto safe batch policy)",
+    )
+    run.add_argument(
+        "--workers",
+        type=int,
+        default=DEFAULT_WORKERS,
+        help=f"DataLoader workers (default {DEFAULT_WORKERS})",
+    )
+    run.add_argument(
+        "--seed", type=int, default=DEFAULT_SEED, help=f"Random seed (default {DEFAULT_SEED})"
+    )
+    run.add_argument(
+        "--size", type=int, default=DEFAULT_SIZE, help=f"Input resolution (default {DEFAULT_SIZE})"
+    )
+    run.add_argument("--root", type=Path, default=_DEFAULT_ROOT, help="Project root directory")
+    run.add_argument(
+        "--models-dir", type=Path, default=None, help="Override models output directory"
+    )
+    run.add_argument(
+        "--results-dir", type=Path, default=None, help="Override results output directory"
+    )
+    return parser
+
+
+def _policy_from_args(args: argparse.Namespace):
+    from seedra.data.augment import AugmentPolicy
+    from seedra.training.campaign import TrainingPolicy
+
+    aug = AugmentPolicy(
+        mixed_views=not args.no_mixed_views,
+        rotation=not args.no_rotation,
+        brightness=not args.no_brightness,
+        contrast=not args.no_contrast,
+        soft_shadow=not args.no_soft_shadow,
+        colour_jitter=not args.no_colour_jitter,
+        partial_fg_color_norm=not args.no_fg_color_norm,
+        grayscale=not args.no_grayscale,
+    )
+    return TrainingPolicy(
+        augment=aug,
+        class_weights=not args.no_class_weights,
+        cosine_cam=not args.no_cam,
+        mask_loss=not args.no_mask_loss,
+        epochs=int(args.epochs),
+        patience=int(args.patience),
+        size=int(args.size),
+        seed=int(args.seed),
+        workers=int(args.workers),
+        batch_override=args.batch_size,
+        accum_override=args.accum,
+    )
+
+
+def _print_status(root: Path, results_base: Path | None = None) -> dict[str, object]:
+    from seedra.models.revised_seedra import MODEL_SPECS
+    from seedra.training.campaign import inspect_all_encoder_weights, load_batch_policy
+
+    root = root.resolve()
+    r_root = results_base.resolve() if results_base is not None else (root / "results")
+    weights = inspect_all_encoder_weights(root, verify_hash=False)
+    bp = load_batch_policy(root, results_base=results_base).get("models", {})
+
+    rows = []
+    for spec in MODEL_SPECS:
+        res_dir = r_root / spec.key
+        st = (
+            json.loads((res_dir / "state.json").read_text())
+            if (res_dir / "state.json").is_file()
+            else {"status": "not_started"}
+        )
+        vm = (
+            json.loads((res_dir / "val_metrics.json").read_text())
+            if (res_dir / "val_metrics.json").is_file()
+            else None
+        )
+        rows.append(
+            {
+                "order": spec.order,
+                "key": spec.key,
+                "display_name": spec.display_name,
+                "encoder_key": spec.encoder_key,
+                "weights_available": weights[spec.encoder_key]["available"],
+                "fetch_command": None
+                if weights[spec.encoder_key]["available"]
+                else weights[spec.encoder_key]["fetch_command"],
+                "batch_policy": bp.get(spec.key),
+                "status": st.get("status", "not_started"),
+                "best_epoch": st.get("best_epoch"),
+                "val_correct": f"{vm['correct']}/{vm['samples']}" if vm else None,
+                "val_acc": round(float(vm["metrics"]["joint"]["accuracy"]), 4) if vm else None,
+                "val_macro_f1": round(float(vm["metrics"]["joint"]["macro_f1_all"]), 4)
+                if vm
+                else None,
+            }
+        )
+    return {"models": rows}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+
+    if args.status:
+        print(json.dumps(_print_status(root, args.results_dir), indent=2))
+        return 0
+
+    from seedra.training.campaign import run_queue
+
+    policy = _policy_from_args(args)
+    try:
+        result = run_queue(
+            root,
+            model_keys=args.model,
+            policy=policy,
+            dry_run=args.dry_run,
+            smoke=args.smoke,
+            resume_only=args.resume,
+            evaluate_only=args.evaluate_only,
+            models_base=args.models_dir,
+            results_base=args.results_dir,
+        )
+    except KeyboardInterrupt:
+        print("Training interrupted cleanly at epoch boundary.", file=sys.stderr)
+        return 130
+    except (ValueError, FileNotFoundError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

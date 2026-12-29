@@ -1,14 +1,18 @@
-"""Graphical Rich Live dashboard for training, keeping src/ untouched for run identity."""
+"""Rich Live training dashboard and progress display for SEEDRA."""
+
+from __future__ import annotations
 
 import os
+import shutil
 import sys
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 import torch
 
 
-def format_duration(seconds):
+def format_duration(seconds: float | None) -> str:
     if seconds is None:
         return "—"
     total = max(0, round(seconds))
@@ -21,7 +25,7 @@ def format_duration(seconds):
     return f"{secs}s"
 
 
-def extract_lrs(optimizer, cfg):
+def extract_lrs(optimizer, cfg) -> tuple[float | None, float | None]:
     backbone_target = cfg.training.backbone_lr
     head_target = cfg.training.lr
     enc_lr = None
@@ -38,19 +42,19 @@ def extract_lrs(optimizer, cfg):
     return enc_lr, head_lr
 
 
-def _fmt_lr(value):
+def _fmt_lr(value: float | None) -> str:
     return f"{value:.2e}" if value is not None else "—"
 
 
-def _fmt_metric(value, fmt=".4f"):
+def _fmt_metric(value: float | None, fmt: str = ".4f") -> str:
     return f"{value:{fmt}}" if value is not None else "—"
 
 
-def _fmt_acc(value):
+def _fmt_acc(value: float | None) -> str:
     return f"{value * 100:.1f}%" if value is not None else "—"
 
 
-def _should_enable(console):
+def _should_enable(console) -> bool:
     if console is not None:
         return True
     if os.environ.get("SEEDRA_PROGRESS", "1") == "0":
@@ -58,14 +62,14 @@ def _should_enable(console):
     return bool(sys.stderr.isatty())
 
 
-def _variant_tag(cfg):
+def _variant_tag(cfg) -> str:
     variant = cfg.model.variant
     if cfg.model.remove:
         return f"{variant}-{'-'.join(cfg.model.remove)}"
     return variant
 
 
-def _best_from_history(history):
+def _best_from_history(history) -> tuple[int, float | None, float | None]:
     best_key = (-1.0, -1.0)
     best_epoch = 0
     best_f1 = None
@@ -97,13 +101,13 @@ class Dashboard:
     def __init__(
         self,
         cfg,
-        run_id,
+        run_id: str,
         context=None,
         *,
-        epochs_done=0,
+        epochs_done: int = 0,
         history=None,
         console=None,
-        min_interval=0.5,
+        min_interval: float = 0.5,
     ):
         self.cfg = cfg
         self.run_id = run_id
@@ -137,7 +141,7 @@ class Dashboard:
         self._peak_vram_bytes = None
 
         history = history or []
-        self._epoch_durations = []
+        self._epoch_durations: list[float] = []
         self._resume_durations = [
             float(h["seconds"]) for h in history[-5:] if "seconds" in h and h["seconds"] is not None
         ]
@@ -188,13 +192,13 @@ class Dashboard:
             self._live.start()
             self.enabled = True
 
-    def _sample_vram(self):
+    def _sample_vram(self) -> None:
         if self.cfg.training.device == "cuda" and torch.cuda.is_available():
             current = torch.cuda.max_memory_allocated()
             if self._peak_vram_bytes is None or current > self._peak_vram_bytes:
                 self._peak_vram_bytes = current
 
-    def epoch_start(self, epoch):
+    def epoch_start(self, epoch: int) -> None:
         now = time.monotonic()
         self._epoch = epoch
         self._epoch_start = now
@@ -211,7 +215,7 @@ class Dashboard:
         self._val_running = False
         self._render(force=True)
 
-    def phase(self, name):
+    def phase(self, name: str) -> None:
         now = time.monotonic()
         if name == "val":
             self._phase = "loading_val"
@@ -237,15 +241,15 @@ class Dashboard:
 
     def batch(
         self,
-        phase,
-        batch_index,
-        total_batches,
-        samples,
-        loss_sum,
-        correct,
-        steps,
+        phase: str,
+        batch_index: int,
+        total_batches: int,
+        samples: int,
+        loss_sum: float,
+        correct: int,
+        steps: int,
         optimizer=None,
-    ):
+    ) -> None:
         now = time.monotonic()
         if phase != self._phase:
             self._phase = phase
@@ -275,7 +279,7 @@ class Dashboard:
         self._sample_vram()
         self._render(force=batch_index == total_batches)
 
-    def epoch_end(self, history, best_epoch):
+    def epoch_end(self, history, best_epoch: int) -> None:
         now = time.monotonic()
         if self._epoch_start is not None:
             self._epoch_durations.append(now - self._epoch_start)
@@ -304,7 +308,7 @@ class Dashboard:
         self._sample_vram()
         self._render(force=True)
 
-    def eta_to_cap(self, now=None, phase_eta=None):
+    def eta_to_cap(self, now: float | None = None, phase_eta: float | None = None):
         if now is None:
             now = time.monotonic()
         remaining = max(0, self.cfg.training.epochs - self._epochs_done)
@@ -325,12 +329,12 @@ class Dashboard:
             return max(floor, raw), note
         return max(0.0, raw), note
 
-    def log(self, message):
+    def log(self, message: str) -> None:
         if self.enabled:
             return
         print(message, file=sys.stderr, flush=True)
 
-    def _build_renderable(self, width=None):
+    def _build_renderable(self, width: int | None = None):
         from rich.console import Group
         from rich.panel import Panel
         from rich.progress_bar import ProgressBar
@@ -363,7 +367,6 @@ class Dashboard:
         suite_total = self.context.get("suite_total")
         stage = self.context.get("stage")
 
-        # Header line: single identity, optional suite position, styled phase badge.
         head = Table.grid(expand=True)
         head.add_column(justify="left", ratio=1, no_wrap=True, overflow="ellipsis")
         head.add_column(justify="right", no_wrap=True)
@@ -375,84 +378,91 @@ class Dashboard:
                 title += f"  [{suite_idx}/{suite_total} {stage}]"
             else:
                 title += f" [{suite_idx}/{suite_total}]"
-        left_hdr = Text(title, style="bold")
-        right_hdr = Text(phase_label, style=f"bold {phase_style}")
-        head.add_row(left_hdr, right_hdr)
+        head.add_row(Text(title, style="bold"), Text(phase_label, style=f"bold {phase_style}"))
 
-        # Progress bars: epochs against cap + current phase batches, stretched edge-to-edge.
         bars = Table.grid(expand=True, padding=(0, 1))
         bars.add_column(width=8 if compact else 10, no_wrap=True, style="bold")
         bars.add_column(ratio=1, no_wrap=True)
         bars.add_column(width=14, justify="right", no_wrap=True)
 
         ep_pct = (100.0 * self._epochs_done / cap) if cap else 0.0
-        ep_bar = ProgressBar(
-            total=cap,
-            completed=self._epochs_done,
-            width=None,
-            style="grey35",
-            complete_style="cyan",
-            finished_style="green",
+        bars.add_row(
+            "Epochs",
+            ProgressBar(
+                total=cap,
+                completed=self._epochs_done,
+                width=None,
+                style="grey35",
+                complete_style="cyan",
+                finished_style="green",
+            ),
+            Text(f"{self._epochs_done}/{cap} ({ep_pct:.0f}%)", style="cyan"),
         )
-        ep_txt = f"{self._epochs_done}/{cap} ({ep_pct:.0f}%)"
-        bars.add_row("Epochs", ep_bar, Text(ep_txt, style="cyan"))
 
         if self._phase in ("train", "val") and self._total_batches > 0:
             b_label = "Train" if self._phase == "train" else "Val"
             b_color = "cyan" if self._phase == "train" else "green"
             b_pct = 100.0 * self._batch_index / self._total_batches
-            b_bar = ProgressBar(
-                total=self._total_batches,
-                completed=self._batch_index,
-                width=None,
-                style="grey35",
-                complete_style=b_color,
-                finished_style="green",
+            bars.add_row(
+                b_label,
+                ProgressBar(
+                    total=self._total_batches,
+                    completed=self._batch_index,
+                    width=None,
+                    style="grey35",
+                    complete_style=b_color,
+                    finished_style="green",
+                ),
+                Text(f"{self._batch_index}/{self._total_batches} ({b_pct:.0f}%)", style=b_color),
             )
-            b_txt = f"{self._batch_index}/{self._total_batches} ({b_pct:.0f}%)"
-            bars.add_row(b_label, b_bar, Text(b_txt, style=b_color))
         elif self._phase == "saving":
-            s_bar = ProgressBar(
-                total=1,
-                completed=0,
-                pulse=True,
-                width=None,
-                style="grey35",
-                pulse_style="magenta",
+            bars.add_row(
+                "Save",
+                ProgressBar(
+                    total=1,
+                    completed=0,
+                    pulse=True,
+                    width=None,
+                    style="grey35",
+                    pulse_style="magenta",
+                ),
+                Text("saving", style="magenta"),
             )
-            bars.add_row("Save", s_bar, Text("saving", style="magenta"))
         elif self._phase == "loading_val":
-            l_bar = ProgressBar(
-                total=1,
-                completed=0,
-                pulse=True,
-                width=None,
-                style="grey35",
-                pulse_style="yellow",
+            bars.add_row(
+                "Val",
+                ProgressBar(
+                    total=1,
+                    completed=0,
+                    pulse=True,
+                    width=None,
+                    style="grey35",
+                    pulse_style="yellow",
+                ),
+                Text("loading", style="yellow"),
             )
-            bars.add_row("Val", l_bar, Text("loading", style="yellow"))
         elif self._phase == "loading_train":
-            l_bar = ProgressBar(
-                total=1,
-                completed=0,
-                pulse=True,
-                width=None,
-                style="grey35",
-                pulse_style="yellow",
+            bars.add_row(
+                "Train",
+                ProgressBar(
+                    total=1,
+                    completed=0,
+                    pulse=True,
+                    width=None,
+                    style="grey35",
+                    pulse_style="yellow",
+                ),
+                Text("loading", style="yellow"),
             )
-            bars.add_row("Train", l_bar, Text("loading", style="yellow"))
         else:
-            i_bar = ProgressBar(
-                total=1,
-                completed=0,
-                pulse=True,
-                width=None,
-                style="grey35",
-                pulse_style="cyan",
+            bars.add_row(
+                "Phase",
+                ProgressBar(
+                    total=1, completed=0, pulse=True, width=None, style="grey35", pulse_style="cyan"
+                ),
+                Text("starting", style="dim"),
             )
-            bars.add_row("Phase", i_bar, Text("starting", style="dim"))
 
-        # Timing row: elapsed, phase ETA, estimated remaining to cap.
         rem_str = "estimating" if cap_eta is None else f"{format_duration(cap_eta)} ({cap_note})"
         timing = Text()
         timing.append("Elapsed ", style="dim")
@@ -469,7 +479,6 @@ class Dashboard:
             timing.append("  ·  Est. remaining ", style="dim")
             timing.append(rem_str, style="bold")
 
-        # Metrics: preserve training metrics during validation & saving, clearly mark running vs done.
         if self._train_running:
             tr_tag = "Train (running)"
             tr_loss, tr_acc = self._train_loss, self._train_acc
@@ -523,7 +532,6 @@ class Dashboard:
         best_line.append(f"{patience_used}/{cfg.training.patience}", style="bold")
         best_line.append("  ·  Target 90% acc", style="dim")
 
-        # Secondary line: throughput, updates, LRs, peak VRAM (no host load / filler).
         vram = (
             f"{self._peak_vram_bytes / (1024**3):.2f} GiB"
             if self._peak_vram_bytes is not None
@@ -563,11 +571,11 @@ class Dashboard:
         body = Group(head, bars, timing, metrics, best_line, sec)
         return Panel(body, padding=(0, 1), border_style="bright_black", expand=True)
 
-    def render(self, width=None):
+    def render(self, width: int | None = None):
         """Return the current renderable without touching the Live context (for tests/previews)."""
         return self._build_renderable(width=width)
 
-    def _render(self, force=False):
+    def _render(self, force: bool = False) -> None:
         if not self.enabled or self.closed or self._live is None:
             return
         if self._auto_refresh and not force:
@@ -592,9 +600,9 @@ class Dashboard:
         target_note = ""
         if self._best_acc is not None:
             target_note = " (≥90%)" if self._best_acc >= 0.90 else " (<90%)"
-        ckpt = f"models/{cfg.model.name}/{self.run_id}/best.pt"
+        ckpt = f"models/{cfg.model.name}/checkpoints/best.pt"
         text = Text()
-        text.append(f"{status}", style="bold green" if status == "Completed" else "bold yellow")
+        text.append(status, style="bold green" if status == "Completed" else "bold yellow")
         text.append(
             f" · {cfg.model.name} {_variant_tag(cfg)} · {cfg.data.view} {cfg.data.size}px"
             f" · ep {self._epochs_done}/{cap} · {elapsed}\n"
@@ -609,7 +617,7 @@ class Dashboard:
             border_style="green" if status == "Completed" else "yellow",
         )
 
-    def close(self):
+    def close(self) -> None:
         if self.closed:
             return
         self.closed = True
@@ -621,7 +629,7 @@ class Dashboard:
                     self._console.print(
                         f"[yellow]Interrupted[/yellow] · saved epoch "
                         f"{self._epochs_done}/{self.cfg.training.epochs} · "
-                        f"resume: python scripts/train.py --resume {self.run_id}"
+                        f"resume: python src/train.py --resume"
                     )
                 else:
                     self._console.print("[yellow]Interrupted[/yellow] before first saved epoch")
@@ -629,9 +637,247 @@ class Dashboard:
                 self._console.print(self._summary_renderable())
 
 
+class TrainingDashboard(Dashboard):
+    """Rich Live dashboard for the unified 8-model SEEDRA + matched-baselines trainer."""
+
+    def __init__(
+        self,
+        cfg,
+        run_id: str,
+        context=None,
+        *,
+        root: Path | None = None,
+        model_spec=None,
+        queue_index: int = 1,
+        queue_total: int = 8,
+        epochs_done: int = 0,
+        history=None,
+        console=None,
+        min_interval: float = 0.5,
+    ):
+        # Always initialize subclass attributes BEFORE super().__init__ (Live renders immediately).
+        self._root = Path(root) if root is not None else Path(".")
+        self._model_spec = model_spec
+        self._queue_index = int(queue_index)
+        self._queue_total = int(queue_total)
+        self._comp_cls: float | None = None
+        self._comp_mask: float | None = None
+        self._comp_cam: float | None = None
+        self._comp_total: float | None = None
+        self._val_nll: float | None = None
+        self._free_gib: float | None = None
+        self._last_disk_check = 0.0
+        if history:
+            last_tr = history[-1].get("train", {})
+            last_va = history[-1].get("val", {})
+            self._comp_cls = last_tr.get("cls_loss")
+            self._comp_mask = last_tr.get("mask_loss")
+            self._comp_cam = last_tr.get("cam_loss")
+            self._comp_total = last_tr.get("loss")
+            self._val_nll = last_va.get("nll")
+        super().__init__(
+            cfg,
+            run_id,
+            context=context,
+            epochs_done=epochs_done,
+            history=history,
+            console=console,
+            min_interval=min_interval,
+        )
+
+    def set_components(
+        self, cls_loss: float, mask_loss: float, cam_loss: float, total_loss: float
+    ) -> None:
+        self._comp_cls = cls_loss
+        self._comp_mask = mask_loss
+        self._comp_cam = cam_loss
+        self._comp_total = total_loss
+
+    def epoch_end(self, history, best_epoch: int) -> None:
+        if history:
+            self._val_nll = history[-1].get("val", {}).get("nll")
+        super().epoch_end(history, best_epoch)
+
+    def _free_disk_gib(self) -> float | None:
+        now = time.monotonic()
+        if self._free_gib is None or (now - self._last_disk_check) >= 15.0:
+            self._last_disk_check = now
+            try:
+                self._free_gib = shutil.disk_usage(self._root).free / 2**30
+            except OSError:
+                self._free_gib = None
+        return self._free_gib
+
+    def _build_renderable(self, width: int | None = None):
+        from rich.console import Group
+        from rich.panel import Panel
+        from rich.progress_bar import ProgressBar
+        from rich.table import Table
+        from rich.text import Text
+
+        now = time.monotonic()
+        cfg = self.cfg
+        term_w = width or (self._console.size.width if self._console is not None else 100)
+        compact = term_w < 96
+
+        phase_label, phase_style = _PHASE_LABELS.get(self._phase, (self._phase, "cyan"))
+        phase_elapsed = max(0.0, now - self._phase_start)
+        session_elapsed = max(0.0, now - self._session_start)
+        if (
+            self._phase in ("train", "val")
+            and self._batch_index > 0
+            and self._total_batches >= self._batch_index
+        ):
+            phase_eta = (phase_elapsed / self._batch_index) * (
+                self._total_batches - self._batch_index
+            )
+        else:
+            phase_eta = None
+        cap_eta, cap_note = self.eta_to_cap(now=now, phase_eta=phase_eta)
+        cap = cfg.training.epochs
+
+        if self._model_spec is not None:
+            title = (
+                f"[{self._queue_index}/{self._queue_total}] {self._model_spec.display_name} "
+                f"({self._model_spec.key}) · {cfg.data.size}px"
+            )
+        else:
+            title = f"[{self._queue_index}/{self._queue_total}] {self.run_id} · {cfg.data.size}px"
+
+        head = Table.grid(expand=True)
+        head.add_column(justify="left", ratio=1, no_wrap=True, overflow="ellipsis")
+        head.add_column(justify="right", no_wrap=True)
+        head.add_row(Text(title, style="bold"), Text(phase_label, style=f"bold {phase_style}"))
+
+        bars = Table.grid(expand=True, padding=(0, 1))
+        bars.add_column(width=8 if compact else 10, no_wrap=True, style="bold")
+        bars.add_column(ratio=1, no_wrap=True)
+        bars.add_column(width=14, justify="right", no_wrap=True)
+        bars.add_row(
+            "Epochs",
+            ProgressBar(
+                total=cap,
+                completed=self._epochs_done,
+                width=None,
+                style="grey35",
+                complete_style="cyan",
+                finished_style="green",
+            ),
+            Text(f"{self._epochs_done}/{cap}", style="cyan"),
+        )
+        if self._phase in ("train", "val") and self._total_batches > 0:
+            bars.add_row(
+                "Train" if self._phase == "train" else "Val",
+                ProgressBar(
+                    total=self._total_batches,
+                    completed=self._batch_index,
+                    width=None,
+                    style="grey35",
+                    complete_style="green" if self._phase == "val" else "cyan",
+                ),
+                Text(f"{self._batch_index}/{self._total_batches}"),
+            )
+        else:
+            bars.add_row(
+                "Phase",
+                ProgressBar(
+                    total=1,
+                    completed=0,
+                    pulse=True,
+                    width=None,
+                    style="grey35",
+                    pulse_style="yellow",
+                ),
+                Text(phase_label, style=phase_style),
+            )
+
+        timing = Text()
+        timing.append("Elapsed ", style="dim")
+        timing.append(format_duration(session_elapsed), style="bold")
+        timing.append("  ·  Phase ETA ", style="dim")
+        timing.append(format_duration(phase_eta), style="bold")
+        timing.append("  ·  Rem ", style="dim")
+        timing.append(
+            "estimating" if cap_eta is None else f"{format_duration(cap_eta)} ({cap_note})",
+            style="bold",
+        )
+        rate_str = f"{self._rate:.1f} img/s" if self._rate is not None else "— img/s"
+        timing.append(f"  ·  {rate_str}", style="dim")
+
+        losses = Text()
+        losses.append("Train ", style="bold")
+        losses.append(
+            f"tot {_fmt_metric(self._comp_total if self._comp_total is not None else self._train_loss)} "
+            f"(cls {_fmt_metric(self._comp_cls)} mask {_fmt_metric(self._comp_mask)} cam {_fmt_metric(self._comp_cam)}) "
+            f"acc {_fmt_acc(self._train_acc)}"
+        )
+
+        val_line = Text()
+        val_line.append("Val   ", style="bold")
+        val_line.append(
+            f"loss {_fmt_metric(self._val_loss)} NLL {_fmt_metric(self._val_nll)} "
+            f"acc {_fmt_acc(self._val_acc)} F1 {_fmt_metric(self._last_val_f1)}  |  "
+            f"Best F1 {_fmt_metric(self._best_f1)} @ep{self._best_epoch or '—'}"
+        )
+
+        pat_used = max(0, self._epochs_done - self._best_epoch) if self._best_epoch else 0
+        vram = (
+            f"{self._peak_vram_bytes / (1024**3):.2f} GiB"
+            if self._peak_vram_bytes is not None
+            else "n/a"
+        )
+        free_d = self._free_disk_gib()
+        free_str = f"{free_d:.1f} GiB" if free_d is not None else "n/a"
+        res = Text(style="dim")
+        res.append(
+            f"Patience {pat_used}/{cfg.training.patience} · "
+            f"Batch {cfg.training.batch}×{cfg.training.accumulation} · "
+            f"LR {_fmt_lr(self._enc_lr)}/{_fmt_lr(self._head_lr)} · "
+            f"VRAM {vram} · Free {free_str}"
+        )
+        return Panel(
+            Group(head, bars, timing, losses, val_line, res),
+            padding=(0, 1),
+            border_style="bright_black",
+            expand=True,
+        )
+
+    def _summary_renderable(self):
+        from rich.panel import Panel
+        from rich.text import Text
+
+        cfg = self.cfg
+        elapsed = format_duration(time.monotonic() - self._session_start)
+        cap = cfg.training.epochs
+        pat_hit = (
+            self._best_epoch > 0 and (self._epochs_done - self._best_epoch) >= cfg.training.patience
+        )
+        status = "Completed" if (self._epochs_done >= cap or pat_hit) else "Paused"
+        label = (
+            f"[{self._queue_index}/{self._queue_total}] {self._model_spec.display_name} "
+            f"({self._model_spec.key})"
+            if self._model_spec is not None
+            else self.run_id
+        )
+        text = Text()
+        text.append(status, style="bold green" if status == "Completed" else "bold yellow")
+        text.append(f" · {label} · ep {self._epochs_done}/{cap} · {elapsed}\n")
+        text.append(
+            f"Best ep {self._best_epoch} · val macro-F1 {_fmt_metric(self._best_f1)} · "
+            f"val acc {_fmt_acc(self._best_acc)} · val NLL {_fmt_metric(self._val_nll)}"
+        )
+        return Panel(
+            text, padding=(0, 1), border_style="green" if status == "Completed" else "yellow"
+        )
+
+    def log_plain(self, message: str) -> None:
+        if not self.enabled:
+            print(message, file=sys.stderr, flush=True)
+
+
 @contextmanager
 def use_dashboard(dashboard_cls=Dashboard):
-    """Temporarily bind engine.Progress without modifying src/."""
+    """Temporarily bind engine.Progress without modifying locked src/training/engine.py."""
     from seedra.training import engine
 
     previous = engine.Progress
@@ -640,3 +886,12 @@ def use_dashboard(dashboard_cls=Dashboard):
         yield
     finally:
         engine.Progress = previous
+
+
+__all__ = [
+    "Dashboard",
+    "TrainingDashboard",
+    "extract_lrs",
+    "format_duration",
+    "use_dashboard",
+]

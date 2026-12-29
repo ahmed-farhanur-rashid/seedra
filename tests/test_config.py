@@ -1,4 +1,3 @@
-import json
 import shutil
 from pathlib import Path
 
@@ -12,12 +11,11 @@ from seedra.schema import fingerprint, joint_id, vocabulary
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_study(tmp_path, monkeypatch, run_script):
+def test_study(tmp_path, monkeypatch):
     write_study(tmp_path, training={"batch": 8, "epochs": 3})
     monkeypatch.chdir("/")
     cfg = load(tmp_path, overrides=["training.batch=10"])
     assert (cfg.training.batch, cfg.training.epochs) == (10, 3)
-    run_script("train", "--show-config", "--root", tmp_path, "--dry-run")
     assert fingerprint({"a": 1, "b": 2}) == fingerprint({"b": 2, "a": 1})
     for i, labels in enumerate(vocabulary()["joint"]):
         assert joint_id(labels) == i
@@ -59,7 +57,7 @@ def test_only_one_recipe(tmp_path):
             experiments(tmp_path).rows(load(ROOT), "staged")
 
 
-def test_recipe_edit_and_saved_id(tmp_path, monkeypatch, run_script):
+def test_recipe_edit_and_saved_id(tmp_path, monkeypatch):
     from seedra.data import offline
     from seedra.evaluation.stages import collect
     from seedra.training import matrix, runs
@@ -105,19 +103,16 @@ def test_recipe_edit_and_saved_id(tmp_path, monkeypatch, run_script):
     assert len(first) == 3 and all(
         row["configuration"]["training"]["lr"] == 0.0003 for row in first
     )
-    direct = json.loads(run_script("train", "--root", tmp_path, "--show-config").stdout)
-    assert direct["configuration"] == cfg.model_dump()
+    assert load(tmp_path).model_dump() == cfg.model_dump()
     dry_all = matrix.matrix(tmp_path)
     assert dry_all["full_training_runs"] == 39
     assert not any(r["conditional"] for r in dry_all["runs"])
     assert not (tmp_path / "outputs/suites").exists()
     assert offline.implementation() == source and cfg.data == old.data and cfg.split == old.split
-    saved = json.loads(
-        run_script("train", "--root", tmp_path, "--show-config", "--run-id", run.name).stdout
-    )
+    _, saved_meta, saved_cfg = runs.get(tmp_path, run.name)
     assert (
-        saved["configuration"] == old.model_dump()
-        and saved["configuration"]["training"]["lr"] == 0.0005
+        saved_cfg.model_dump() == old.model_dump()
+        and saved_meta["identity"]["config"]["training"]["lr"] == 0.0005
     )
     assert {p.name for p in folder.iterdir()} == {"study.yaml", "experiments.yaml"}
 
