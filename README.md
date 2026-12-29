@@ -33,20 +33,20 @@ Of **5,190** inventoried files, **5,050** are eligible after excluding **140** q
 
 ---
 
-## Eight-Model Matched-Baselines Suite
+## Eight-Model 224×224 Matched-Baselines Suite
 
-All eight models train at `512 × 512`, `BF16`, deterministic CUDA, AdamW (backbone LR `5e-5`, head LR `5e-4`, weight decay `0.03`), effective batch `32` (`4 × 8`), max `30` epochs, early-stopping patience `8`, seed `42`, under identical keyed pre-normalization RGB data draws, inverse-square-root joint-class weighting, and cosine-decayed signed-magnitude Grad-CAM background supervision (`0.10` original / `0.05` crop / `0.0` segmented → `0.0` at epoch 30). Only `seedra` adds the learned FPN foreground head and `0.1` auxiliary mask loss.
+All eight models train at `224 × 224`, `BF16`, deterministic CUDA, AdamW (backbone LR `5e-5`, head LR `5e-4`, weight decay `0.03`), effective batch `32` (`4 × 8`), max `30` epochs, early-stopping patience `8`, seed `42`, under identical keyed crop-first pre-normalization RGB draws (50% cropped / 50% segmented selected first, followed by an independent 50% intact protection gate per view), inverse-square-root joint-class weighting, and cosine-decayed signed-magnitude Grad-CAM background supervision (`0.05` original fallback / `0.025` crop / `0.0` segmented → `0.0` at epoch 30, resolution-scaled `2 px` dilation). Validation uses deterministic cached cropped RGB with automatic full-frame fallback (all 757 images retained). Only `seedra` adds the learned FPN foreground head and `0.1` auxiliary mask loss.
 
-| Order | `--model` Key | Model | Registry Encoder | Head | Normalization (`mean` / `std`) |
+| Order | `--model` Key | Model | Encoder Key | Head | Normalization (`mean` / `std`) |
 |---:|---|---|---|---|---|
-| 1 | `seedra` | Full revised SEEDRA | `convnext_dino` | FPN mask head + soft erosion + FP32 `P` + 4-head cross-attn | ImageNet (`bicubic`) |
-| 2 | `convnext_dino` | DINOv3 ConvNeXt-Base *(primary matched baseline)* | `convnext_dino` | 3 binary linear heads | ImageNet (`bicubic`) |
-| 3 | `convnext_v2` | ConvNeXt V2-Base | `convnext_v2` | 3 binary linear heads | ImageNet (`bicubic`) |
-| 4 | `dinov3_vit_base` | DINOv3 ViT-Base/16 | `dinov3_vit_base` | 3 binary linear heads | ImageNet (`bicubic`) |
-| 5 | `maxvit_base` | MaxViT-Base | `maxvit_base` | 3 binary linear heads | `0.5 / 0.5` (`bicubic`) |
-| 6 | `resnet50` | ResNet-50 | `resnet50` | 3 binary linear heads | ImageNet (`bicubic`) |
-| 7 | `tf_efficientnetv2_s` | EfficientNetV2-S | `tf_efficientnetv2_s` | 3 binary linear heads | `0.5 / 0.5` (`bicubic`) |
-| 8 | `swinv2_tiny` | Swin Transformer V2-Tiny | `swinv2_tiny` | 3 binary linear heads | ImageNet (`bicubic`) |
+| 1 | `seedra` | Full revised SEEDRA | `convnext_tiny` | FPN mask head + soft erosion + FP32 `P` + 4-head cross-attn | ImageNet (`bicubic`) |
+| 2 | `convnext_tiny` | ConvNeXt-Tiny *(backbone-matched baseline)* | `convnext_tiny` | 3 binary linear heads | ImageNet (`bicubic`) |
+| 3 | `densenet201` | DenseNet-201 | `densenet201` | 3 binary linear heads | ImageNet (`bicubic`) |
+| 4 | `resnet50` | ResNet-50 | `resnet50` | 3 binary linear heads | ImageNet (`bicubic`) |
+| 5 | `tf_efficientnetv2_s` | EfficientNetV2-S | `tf_efficientnetv2_s` | 3 binary linear heads | `0.5 / 0.5` (`bicubic`) |
+| 6 | `deit_small_patch16_224` | DeiT-Small | `deit_small_patch16_224` | 3 binary linear heads | ImageNet (`bicubic`) |
+| 7 | `swin_tiny_patch4_window7_224` | Swin-Tiny (V1) | `swin_tiny_patch4_window7_224` | 3 binary linear heads | ImageNet (`bicubic`) |
+| 8 | `maxvit_tiny_tf_224` | MaxViT-Tiny | `maxvit_tiny_tf_224` | 3 binary linear heads | ImageNet (`bicubic`) |
 
 ---
 
@@ -103,19 +103,19 @@ pip install -e ".[dev]"
 All encoders are pinned by exact Hugging Face revision and SHA-256 digest in [src/models/pins.py](src/models/pins.py) and downloaded offline into `outputs/pretrained/`. Training runs strictly with `HF_HUB_OFFLINE=1`. Check upstream weight licenses before fetching.
 
 ```bash
-# Required for SEEDRA (#1) and primary matched baseline (#2):
-python scripts/fetch_encoder.py --model convnext_dino
+# Required for SEEDRA (#1) and backbone-matched baseline (#2):
+python scripts/fetch_encoder.py --model convnext_tiny
 
 # Required for the six additional matched baselines (#3–#8):
-python scripts/fetch_encoder.py --model convnext_v2
-python scripts/fetch_encoder.py --model dinov3_vit_base
-python scripts/fetch_encoder.py --model maxvit_base
+python scripts/fetch_encoder.py --model densenet201
 python scripts/fetch_encoder.py --model resnet50
 python scripts/fetch_encoder.py --model tf_efficientnetv2_s
-python scripts/fetch_encoder.py --model swinv2_tiny
+python scripts/fetch_encoder.py --model deit_small_patch16_224
+python scripts/fetch_encoder.py --model swin_tiny_patch4_window7_224
+python scripts/fetch_encoder.py --model maxvit_tiny_tf_224
 
 # Dry-run any pin without downloading:
-python scripts/fetch_encoder.py --model convnext_dino --dry-run
+python scripts/fetch_encoder.py --model convnext_tiny --dry-run
 ```
 
 ### 3. Dataset Audit, 70/15/15 Split & Native Cache Verification
@@ -164,7 +164,7 @@ python src/train.py --model seedra
 python src/train.py
 
 # Train any specific subset in order (e.g. primary comparison pair):
-python src/train.py --model seedra convnext_dino
+python src/train.py --model seedra convnext_tiny
 
 # Explicitly require resuming an interrupted fit:
 python src/train.py --model seedra --resume
@@ -175,7 +175,7 @@ python src/train.py --evaluate-only
 
 #### Permanent Train-Time Augmentation & Loss Toggles
 
-All train-time augmentations and loss terms are **ON by default** (50% protected intact RGB; 50% eligible branch with 25% original / 25% crop / 50% segmented views and keyed fixed-order transforms) and can be disabled individually via CLI flags:
+All train-time augmentations and loss terms are **ON by default** (50% cropped / 50% segmented selected first, followed by an independent 50% protected intact gate per view and keyed fixed-order transforms on the eligible half) and can be disabled individually via CLI flags:
 
 ```bash
 python src/train.py --model seedra \
@@ -192,7 +192,7 @@ python src/train.py --model seedra \
   --no-mask-loss
 ```
 
-Additional runtime overrides: `--epochs 30`, `--patience 8`, `--batch-size 4`, `--accum 8`, `--workers 8`, `--seed 42`, `--size 512`, `--models-dir PATH`, `--results-dir PATH`.
+Additional runtime overrides: `--epochs 30`, `--patience 8`, `--batch-size 4`, `--accum 8`, `--workers 8`, `--seed 42`, `--size 224`, `--models-dir PATH`, `--results-dir PATH`.
 
 ### 6. Standalone RGB Inference (HuggingFace Bundle)
 
@@ -231,4 +231,4 @@ pytest -q tests/test_matched_baselines.py tests/test_final_protocol.py tests/tes
 - **`models/<model_key>/`** — Upload-ready Hugging Face bundle (`model.safetensors`, `config.json`, `README.md`) with resumable training state isolated under `models/<model_key>/checkpoints/{best.pt, last.pt}`.
 - **`results/<model_key>/`** — `config.yaml`, `epoch_log.csv` (including validation NLL), `history.json`, `val_metrics.json`, `val_predictions.csv`, `bg_swap_diagnostic.json`, `photometric_diagnostic.json`, `training_curve.png`, `confusion_matrix.png`, and atomic run state files.
 - **`results/`** — Combined `summary.csv`, `summary.json`, `split_audit.json`, `batch_policy.json`, `study_settings.json`, and `REPORT.md`.
-- **`no-upload/seedra-matched-baselines-review.zip`** — Sanitized, SHA-256-manifested review archive excluding raw images, test IDs, model weights, and local home paths.
+- **`no-upload/seedra-224-review.zip`** — Sanitized, SHA-256-manifested review archive excluding raw images, test IDs, model weights, and local home paths.

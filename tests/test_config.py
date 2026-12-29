@@ -22,11 +22,12 @@ def test_study(tmp_path, monkeypatch):
 
 
 def test_only_one_recipe(tmp_path):
-    from seedra.models.pins import PINS
+    from seedra.models.pins import ALL_ENCODERS, PINS
     from seedra.models.registry import ENCODERS
     from seedra.training.matrix import experiments
 
-    assert PINS.keys() == ENCODERS.keys()
+    assert PINS.keys() == ALL_ENCODERS.keys()
+    assert ENCODERS.keys() <= PINS.keys()
     assert load(ROOT, overrides=["model.pretrained=false"]).model.weights_revision is None
     with pytest.raises(ValueError, match="duplicate"):
         load(ROOT, overrides=["training.lr=0.1", "training.lr=0.2"])

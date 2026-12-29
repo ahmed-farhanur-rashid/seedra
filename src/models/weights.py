@@ -7,13 +7,12 @@ import timm
 from huggingface_hub import HfApi, hf_hub_download
 
 from ..schema import confined, file_hash, publish, publish_json
-from .pins import PINS
-from .registry import ENCODERS
+from .pins import ALL_ENCODERS, PINS
 
 
 def fetch(root, name, revision=None):
     pin, expected = PINS[name]
-    tag = ENCODERS[name].weights
+    tag = ALL_ENCODERS[name].weights
     if revision is not None and revision != pin:
         raise ValueError("requested checkpoint differs from the encoder pin")
     model = timm.get_pretrained_cfg(tag)

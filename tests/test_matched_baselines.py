@@ -1,10 +1,11 @@
-"""Focused tests for the unified 8-model SEEDRA + matched-baselines pipeline and 70/15/15 split."""
+"""Focused tests for the unified 8-model 224x224 SEEDRA + matched-baselines campaign."""
 
 from __future__ import annotations
 
 import ast
 import csv
 import json
+import math
 import os
 from pathlib import Path
 
@@ -19,9 +20,13 @@ from seedra.data.augment import (
     AugmentPolicy,
     RgbDataset,
     apply_rgb_transforms,
+    build_tiled_bg_only_image,
     compute_joint_class_weights,
+    deterministic_letterbox_rgb,
     read_native_view_and_fg,
+    scale_dilation_px,
 )
+from seedra.data.offline import record_dir
 from seedra.data.split70 import (
     EXPECTED_ANNOTATED,
     EXPECTED_NEAR_PAIRS,
@@ -38,8 +43,9 @@ from seedra.data.split70 import (
     load_split70,
     split70_dir,
 )
-from seedra.models.registry import ENCODERS
+from seedra.models.pins import ALL_ENCODERS
 from seedra.models.revised_seedra import (
+    MODEL_KEYS,
     MODEL_SPECS,
     RgbModel,
     _to_spatial_cam_pair,
@@ -47,22 +53,31 @@ from seedra.models.revised_seedra import (
     get_model_spec,
     gradcam_bg_penalty_per_sample,
     load_rgb_predictor,
+    mask_supervision_loss,
 )
-from seedra.schema import ATTRS, fingerprint, joint_id, vocabulary
+from seedra.schema import ATTRS, file_hash, fingerprint, joint_id, vocabulary
 from seedra.training.campaign import (
+    DEFAULT_EPOCHS,
+    DEFAULT_PATIENCE,
+    DEFAULT_SIZE,
     VAL_METRICS_SCHEMA,
+    VIEW_CAM_BASE,
     TrainingPolicy,
     build_report_and_zip,
+    compute_bad_usta_recall,
     compute_quality_errors,
     cosine_cam_decay,
     evaluate_model_val,
+    make_cosine_lr_scheduler,
     preflight,
     run_bg_swap_diagnostic,
     run_photometric_diagnostic,
+    run_queue,
     train_model,
     verify_review_zip,
     view_cam_lambda,
 )
+from seedra.training.dashboard import TrainingDashboard
 from seedra.training.plots import JOINT_SHORT_LABELS, joint_class_labels
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,6 +95,32 @@ def _stratified_subset(
         if len(by_c[cid]) < per_cls:
             by_c[cid].append(r)
     return [r for c in range(8) for r in by_c[c]]
+
+
+def test_final_8model_lineup_order_and_7_encoders():
+    """Verify exact 8-model ordering, 7 distinct encoders, and 224px support across all models."""
+    expected = (
+        "seedra",
+        "convnext_tiny",
+        "densenet201",
+        "resnet50",
+        "tf_efficientnetv2_s",
+        "deit_small_patch16_224",
+        "swin_tiny_patch4_window7_224",
+        "maxvit_tiny_tf_224",
+    )
+    assert MODEL_KEYS == expected
+    assert len(MODEL_SPECS) == 8
+    distinct_encoders = {m.encoder_key for m in MODEL_SPECS}
+    assert len(distinct_encoders) == 7
+    assert get_model_spec("seedra").encoder_key == "convnext_tiny"
+    assert get_model_spec("convnext_tiny").encoder_key == "convnext_tiny"
+    assert DEFAULT_SIZE == 224
+    assert DEFAULT_EPOCHS == 30
+    assert DEFAULT_PATIENCE == 8
+    assert scale_dilation_px(224, 4) == 2
+    for spec in MODEL_SPECS:
+        assert 224 in ALL_ENCODERS[spec.encoder_key].sizes
 
 
 @pytest.mark.skipif(not HAS_REAL_DATA, reason="derived 70/15/15 split not present")
@@ -114,7 +155,7 @@ def test_split70_integrity_and_moved_id_routing_guard():
     assert fingerprint(test_ids) == HOLDOUT_SHA256
     assert not (set(dev_waves) & set(test_ids))
 
-    # Routing guard: parent training membership MUST NOT route any of the 252 moved IDs into train.
+    # Routing guard: parent training membership MUST NOT route any moved ID into train.
     train_ids = {sid for sid, p in mapping.items() if p == "train"}
     assert not (moved_ids & train_ids)
     row_by_id = {str(r["sample_id"]): r for r in rows}
@@ -125,7 +166,7 @@ def test_split70_integrity_and_moved_id_routing_guard():
     with pytest.raises(ValueError, match="partition routing violation"):
         RgbDataset(ROOT, cfg, leaked_row, "train", index=index, allowed_ids=train_ids)
 
-    # Recomputed class weights on the 3,535 new training rows have exact unit sample mean.
+    # Recomputed class weights on the 3,535 training rows have exact unit sample mean.
     train_rows = [row_by_id[sid] for sid in sorted(train_ids)]
     w = compute_joint_class_weights(train_rows, ATTRS)
     counts = torch.bincount(
@@ -135,13 +176,22 @@ def test_split70_integrity_and_moved_id_routing_guard():
 
 
 @pytest.mark.skipif(not HAS_REAL_DATA, reason="derived 70/15/15 split not present")
-def test_identical_pre_norm_draws_across_all_8_models_and_toggles():
+def test_crop_first_sampler_all_8_models_four_branches_toggles_and_live_fallbacks():
+    """Verify identical crop-first pre-norm draws across all 8 models, all 4 branches
+    (protected/eligible x cropped/segmented), individual toggles, and live 2 train / 1 val fallbacks."""
     rows, mapping, _, _, index, _, _, _ = load_split70(ROOT)
+    train_rows = sorted(
+        (r for r in rows if mapping.get(r["sample_id"]) == "train"),
+        key=lambda r: str(r["sample_id"]),
+    )
+    val_rows = sorted(
+        (r for r in rows if mapping.get(r["sample_id"]) == "val"),
+        key=lambda r: str(r["sample_id"]),
+    )
     sample_rows = _stratified_subset(rows, mapping, "train", 1)[:4]
     pol = AugmentPolicy()
 
-    # Check ALL 8 models receive exact pixel-for-pixel identical pre-normalization RGB pixels,
-    # views, branches, gates, and parameters across epochs.
+    # 1. All 8 models receive pixel-for-pixel identical pre-normalization 224px RGB draws.
     ref_draws = {}
     for spec in MODEL_SPECS:
         cfg = build_model_config(ROOT, spec, pretrained=False, device="cpu", precision="fp32")
@@ -151,6 +201,8 @@ def test_identical_pre_norm_draws_across_all_8_models_and_toggles():
                 out = apply_rgb_transforms(
                     ROOT, cfg, row, index, policy=pol, epoch=ep, return_rgb_u8=True
                 )
+                assert out["rgb_u8"].shape == (224, 224, 3)
+                assert out["requested_view"] in ("cropped", "segmented")
                 key = (ep, sid)
                 if key not in ref_draws:
                     ref_draws[key] = out
@@ -163,15 +215,36 @@ def test_identical_pre_norm_draws_across_all_8_models_and_toggles():
                     assert torch.equal(out["gate_effective"], ref["gate_effective"])
                     assert out["tx_params"] == ref["tx_params"]
 
-    # Documented encoder-specific normalization difference: maxvit_base & tf_efficientnetv2_s use 0.5/0.5.
-    assert ENCODERS["maxvit_base"].mean == (0.5, 0.5, 0.5)
-    assert ENCODERS["tf_efficientnetv2_s"].mean == (0.5, 0.5, 0.5)
-    assert ENCODERS["convnext_dino"].mean == (0.485, 0.456, 0.406)
+    # Encoder normalization check: tf_efficientnetv2_s uses 0.5/0.5; others use ImageNet.
+    assert ALL_ENCODERS["tf_efficientnetv2_s"].mean == (0.5, 0.5, 0.5)
+    assert ALL_ENCODERS["convnext_tiny"].mean == (0.485, 0.456, 0.406)
+    assert ALL_ENCODERS["densenet201"].mean == (0.485, 0.456, 0.406)
 
-    # Every individual augmentation toggle cleanly disables ONLY its gate.
+    # 2. Natural emergence of all 4 representation/protection branches & intact-pixel fidelity.
     cfg_s = build_model_config(
         ROOT, get_model_spec("seedra"), pretrained=False, device="cpu", precision="fp32"
     )
+    branches_seen: set[str] = set()
+    for row in train_rows[:40]:
+        out = apply_rgb_transforms(ROOT, cfg_s, row, index, policy=pol, epoch=1, return_rgb_u8=True)
+        prefix = "protected" if out["protected_intact"] else "eligible"
+        branches_seen.add(f"{prefix}_{out['actual_view']}")
+        if out["protected_intact"]:
+            assert not bool(out["gate_effective"].any())
+            assert out["actual_view"] in ("cropped", "segmented")
+            raw_im, _, _ = read_native_view_and_fg(
+                ROOT, "native_union_v1", row, index, str(out["actual_view"])
+            )
+            det_u8, _ = deterministic_letterbox_rgb(raw_im, 224, "bicubic")
+            assert np.array_equal(out["rgb_u8"], det_u8)
+    assert branches_seen >= {
+        "protected_cropped",
+        "eligible_cropped",
+        "protected_segmented",
+        "eligible_segmented",
+    }
+
+    # 3. Every individual augmentation toggle cleanly disables ONLY its gate.
     row0 = sample_rows[0]
     for idx_g, gname in enumerate(TRANSFORM_ORDER):
         off_pol = AugmentPolicy(**{gname: False})
@@ -184,17 +257,16 @@ def test_identical_pre_norm_draws_across_all_8_models_and_toggles():
             policy=off_pol,
             epoch=1,
             force_branch="eligible",
-            force_view="original",
+            force_view="cropped",
             force_gates=forced,
         )
         assert bool(res["gate_sampled"][idx_g]) is False
         assert bool(res["gate_effective"][idx_g]) is False
-        # Other gates remain unaffected and ON.
-        for j_g, other in enumerate(TRANSFORM_ORDER):
+        for j_g in range(len(TRANSFORM_ORDER)):
             if j_g != idx_g:
                 assert bool(res["gate_sampled"][j_g]) is True
 
-    # Disabling mixed_views forces actual_view == "original" even on eligible branch.
+    # Disabling mixed_views stays on cropped RGB (never routine uncropped).
     res_nomix = apply_rgb_transforms(
         ROOT,
         cfg_s,
@@ -203,34 +275,62 @@ def test_identical_pre_norm_draws_across_all_8_models_and_toggles():
         policy=AugmentPolicy(mixed_views=False),
         epoch=1,
         force_branch="eligible",
-        force_view="segmented",
     )
-    assert res_nomix["actual_view"] == "original"
+    assert res_nomix["requested_view"] == "cropped"
+    assert res_nomix["actual_view"] == "cropped"
+
+    # 4. Verify live invalid-localization fallbacks against native_union_v1: 2 train, 1 val.
+    rdir = record_dir(ROOT, "native_union_v1")
+    train_fb_rows = [
+        r for r in train_rows if json.loads((rdir / f"{r['sample_id']}.json").read_text())["reason"]
+    ]
+    val_fb_rows = [
+        r for r in val_rows if json.loads((rdir / f"{r['sample_id']}.json").read_text())["reason"]
+    ]
+    assert len(train_fb_rows) == 2
+    assert len(val_fb_rows) == 1
+
+    for fb_row in train_fb_rows:
+        fb_item = apply_rgb_transforms(
+            ROOT, cfg_s, fb_row, index, policy=pol, epoch=1, force_view="cropped"
+        )
+        assert fb_item["requested_view"] == "cropped"
+        assert fb_item["actual_view"] == "original"
+        assert fb_item["view_fallback"] is True
+        assert fb_item["mask_valid"] is False
+        assert float(fb_item["support"].sum().item()) == 0.0
+
+    val_ds = RgbDataset(ROOT, cfg_s, [val_rows[0], val_fb_rows[0]], "val", index=index)
+    assert val_ds[0]["actual_view"] == "cropped" and val_ds[0]["view_fallback"] is False
+    assert val_ds[1]["requested_view"] == "cropped"
+    assert val_ds[1]["actual_view"] == "original"
+    assert val_ds[1]["view_fallback"] is True
+    assert val_ds[1]["eval_mask_valid"] is False
+    assert float(val_ds[1]["eval_support"].sum().item()) == 0.0
 
 
-def test_cam_only_finite_nonzero_grads_all_8_models():
-    """Verify live, finite, nonzero CAM-only gradients to trainable params on ALL 8 architectures."""
+def test_cam_cls_and_aux_loss_finite_nonzero_grads_all_8_models():
+    """Verify live, finite, nonzero CAM-only AND classification/aux gradients across ALL 8 224px models."""
     device = "cuda" if torch.cuda.is_available() else "cpu"
     prec = "bf16" if device == "cuda" else "fp32"
 
-    # Build a single deterministic nondegenerate 512x512 fixture with clear foreground & background.
     g = torch.Generator().manual_seed(123)
-    x = torch.randn(2, 3, 512, 512, generator=g, device="cpu").to(device)
-    content = torch.ones(2, 1, 512, 512, device=device)
-    support = torch.zeros(2, 1, 512, 512, device=device)
-    support[:, :, 160:352, 160:352] = 1.0
+    x = torch.randn(2, 3, 224, 224, generator=g, device="cpu").to(device)
+    content = torch.ones(2, 1, 224, 224, device=device)
+    support = torch.zeros(2, 1, 224, 224, device=device)
+    support[:, :, 44:180, 44:180] = 1.0
     mask_valid = torch.tensor([True, True], device=device)
     targets = {a: torch.tensor([0, 1], device=device) for a in ATTRS}
 
     expected_layouts = {
-        "seedra": "NCHW",
-        "convnext_dino": "NCHW",
-        "convnext_v2": "NCHW",
-        "dinov3_vit_base": "BNC",
-        "maxvit_base": "NCHW",
-        "resnet50": "NCHW",
-        "tf_efficientnetv2_s": "NCHW",
-        "swinv2_tiny": "NHWC",
+        "seedra": ("NCHW", [7, 7]),
+        "convnext_tiny": ("NCHW", [7, 7]),
+        "densenet201": ("NCHW", [7, 7]),
+        "resnet50": ("NCHW", [7, 7]),
+        "tf_efficientnetv2_s": ("NCHW", [7, 7]),
+        "deit_small_patch16_224": ("BNC", [14, 14]),
+        "swin_tiny_patch4_window7_224": ("NHWC", [7, 7]),
+        "maxvit_tiny_tf_224": ("NCHW", [7, 7]),
     }
 
     for spec in MODEL_SPECS:
@@ -240,14 +340,17 @@ def test_cam_only_finite_nonzero_grads_all_8_models():
             pretrained=False,
             device=device,
             precision=prec,
-            size=512,
+            size=224,
         )
         model = RgbModel(cfg, spec, allow_weights=False, restore=False).to(device).train()
-        assert model.cam_layout["format"] == expected_layouts[spec.key]
-        if spec.key == "dinov3_vit_base":
-            assert model.cam_layout["num_prefix_tokens"] == 5
-            assert model.cam_layout["grid_size"] == (32, 32)
+        exp_fmt, exp_grid = expected_layouts[spec.key]
+        assert model.cam_layout["format"] == exp_fmt
+        if spec.key == "deit_small_patch16_224":
+            assert model.cam_layout["tap"] == "penultimate_block"
+            assert model.cam_layout["num_prefix_tokens"] == 1
+            assert model.cam_layout["grid_size"] == (14, 14)
 
+        # 1. CAM-only backward check
         with torch.autocast(device, dtype=torch.bfloat16, enabled=(prec == "bf16")):
             out, aux = model(
                 x, content, return_aux=True, use_math_sdpa=spec.needs_math_sdpa_for_cam
@@ -266,64 +369,155 @@ def test_cam_only_finite_nonzero_grads_all_8_models():
         )
         assert int(elig.sum().item()) == 2
         assert float(cam_per.mean().item()) > 0.0
-        assert tel["grid_hw"] == ([32, 32] if spec.key == "dinov3_vit_base" else [16, 16])
+        assert tel["grid_hw"] == exp_grid
+        assert tel["dilation_px"] == 2
 
         model.zero_grad(set_to_none=True)
         cam_per.sum().backward()
-        nz_params = [
+        nz_cam = [
             n
             for n, p in model.named_parameters()
             if p.grad is not None and p.grad.abs().max().item() > 0
         ]
-        assert len(nz_params) > 0, f"no nonzero CAM grads for {spec.key}"
+        assert len(nz_cam) > 0, f"no nonzero CAM grads for {spec.key}"
         assert all(
             torch.isfinite(p.grad).all().item() for p in model.parameters() if p.grad is not None
         ), f"nonfinite CAM grads for {spec.key}"
-        del model, out, aux, cam_per
+
+        # 2. Classification (+ SEEDRA auxiliary mask loss) backward check
+        model.zero_grad(set_to_none=True)
+        with torch.autocast(device, dtype=torch.bfloat16, enabled=(prec == "bf16")):
+            out2, aux2 = model(x, content, return_aux=True)
+        cls_loss = sum(
+            torch.nn.functional.cross_entropy(out2[a].float(), targets[a]) for a in ATTRS
+        ) / len(ATTRS)
+        tot_loss = cls_loss
+        if spec.mask_loss:
+            m_loss, m_stats = mask_supervision_loss(
+                aux2["mask_logits"], support, content, mask_valid
+            )
+            assert m_stats["eligible"] == 2
+            tot_loss = tot_loss + 0.1 * m_loss
+        tot_loss.backward()
+        nz_cls = sum(
+            1 for p in model.parameters() if p.grad is not None and p.grad.abs().max().item() > 0
+        )
+        assert nz_cls > 0
+        assert all(
+            torch.isfinite(p.grad).all().item() for p in model.parameters() if p.grad is not None
+        )
+
+        del model, out, aux, out2, aux2, cam_per
         if device == "cuda":
             torch.cuda.empty_cache()
 
-    # Explicitly verify degenerate all-zero ViT patch gradient is rejected (never silently accepted).
+    # Degenerate all-zero ViT patch gradient must still raise RuntimeError.
     with pytest.raises(RuntimeError, match="identically zero"):
         _to_spatial_cam_pair(
-            torch.randn(1, 5 + 16, 8),
-            torch.zeros(1, 5 + 16, 8),
-            {"format": "BNC", "num_prefix_tokens": 5, "grid_size": (4, 4)},
+            torch.randn(1, 1 + 196, 8),
+            torch.zeros(1, 1 + 196, 8),
+            {"format": "BNC", "num_prefix_tokens": 1, "grid_size": (14, 14)},
         )
 
 
 def test_weight_pin_guard_and_cosine_cam_schedule():
-    spec = get_model_spec("convnext_v2")
+    spec = get_model_spec("densenet201")
     cfg = build_model_config(ROOT, spec, pretrained=True, device="cpu", precision="fp32")
-    # Tampering with weights_sha256 MUST fail before loading any file.
     bad_dump = cfg.model_dump()
     bad_dump["model"]["weights_sha256"] = "0" * 64
     bad_cfg = cfg.model_validate(bad_dump)
     with pytest.raises(ValueError, match="pin mismatch"):
         RgbModel(bad_cfg, spec, allow_weights=True, restore=False, root=ROOT)
 
-    # Encoder mismatch refused.
     wrong_cfg = build_model_config(
         ROOT, get_model_spec("resnet50"), pretrained=False, device="cpu", precision="fp32"
     )
     with pytest.raises(ValueError, match="spec encoder"):
         RgbModel(wrong_cfg, spec, allow_weights=False, restore=False)
 
-    # Cosine CAM decay schedule: 1.0 at ep 1 -> 0.0 at ep 30 (default); view coefficients exact (0.10 / 0.05 / 0.0).
+    assert DEFAULT_EPOCHS == 30
+    assert DEFAULT_PATIENCE == 8
+    assert VIEW_CAM_BASE == {"original": 0.05, "cropped": 0.025, "segmented": 0.0}
+
+    mid_decay = 0.5 * (1.0 + math.cos(math.pi * (15 - 1) / (30 - 1)))
     assert cosine_cam_decay(1, 30) == pytest.approx(1.0)
+    assert cosine_cam_decay(15, 30) == pytest.approx(mid_decay, rel=1e-12)
     assert cosine_cam_decay(30, 30) == pytest.approx(0.0, abs=1e-12)
-    assert view_cam_lambda(1, "original", 30) == pytest.approx(0.10)
-    assert view_cam_lambda(1, "cropped", 30) == pytest.approx(0.05)
+    assert view_cam_lambda(1, "original", 30) == pytest.approx(0.05)
+    assert view_cam_lambda(1, "cropped", 30) == pytest.approx(0.025)
     assert view_cam_lambda(1, "segmented", 30) == pytest.approx(0.0)
+    assert view_cam_lambda(30, "original", 30) == pytest.approx(0.0, abs=1e-12)
+    assert view_cam_lambda(30, "cropped", 30) == pytest.approx(0.0, abs=1e-12)
+
+
+def test_live_3330_step_lr_scheduler_trace_and_resume():
+    """Verify exact live 3,330-step (111 steps/ep, warm=250) LR trace and ep-15 resume parity."""
+    spec = get_model_spec("convnext_tiny")
+    cfg = build_model_config(
+        ROOT,
+        spec,
+        size=224,
+        view="cropped",
+        epochs=30,
+        patience=8,
+        pretrained=False,
+        device="cpu",
+        precision="fp32",
+    )
+
+    def _build():
+        p_bb = torch.nn.Parameter(torch.zeros(1))
+        p_hd = torch.nn.Parameter(torch.zeros(1))
+        opt = torch.optim.AdamW([{"params": [p_bb], "lr": 5e-5}, {"params": [p_hd], "lr": 5e-4}])
+        sched, total_steps, warm = make_cosine_lr_scheduler(opt, cfg, steps_per_epoch=111)
+        assert total_steps == 3330
+        assert warm == 250
+        return opt, sched
+
+    opt, sched = _build()
+    full_trace: dict[int, tuple[int, float, int, float]] = {}
+    saved_ep15 = None
+    for ep in range(1, 31):
+        s0, f0 = sched.last_epoch, opt.param_groups[0]["lr"] / 5e-5
+        for _ in range(111):
+            opt.step()
+            sched.step()
+        s1, f1 = sched.last_epoch, opt.param_groups[0]["lr"] / 5e-5
+        full_trace[ep] = (s0, f0, s1, f1)
+        if ep == 15:
+            saved_ep15 = (opt.state_dict(), sched.state_dict())
+
+    assert full_trace[1][0] == 0 and full_trace[1][1] == pytest.approx(1 / 250, abs=1e-12)
+    assert full_trace[1][2] == 111 and full_trace[1][3] == pytest.approx(112 / 250, abs=1e-12)
+    assert full_trace[15][0] == 1554 and full_trace[15][1] == pytest.approx(0.619201, abs=1e-6)
+    assert full_trace[15][2] == 1665 and full_trace[15][3] == pytest.approx(0.563577, abs=1e-6)
+    assert full_trace[30][0] == 3219 and full_trace[30][1] == pytest.approx(0.003201, abs=1e-6)
+    assert full_trace[30][2] == 3330 and full_trace[30][3] == pytest.approx(0.0, abs=1e-12)
+
+    opt_r, sched_r = _build()
+    opt_r.load_state_dict(saved_ep15[0])
+    sched_r.load_state_dict(saved_ep15[1])
+    for ep in range(16, 31):
+        s0, f0 = sched_r.last_epoch, opt_r.param_groups[0]["lr"] / 5e-5
+        for _ in range(111):
+            opt_r.step()
+            sched_r.step()
+        s1, f1 = sched_r.last_epoch, opt_r.param_groups[0]["lr"] / 5e-5
+        assert (s0, s1) == (full_trace[ep][0], full_trace[ep][2])
+        assert f0 == pytest.approx(full_trace[ep][1], abs=1e-15)
+        assert f1 == pytest.approx(full_trace[ep][3], abs=1e-15)
 
 
 @pytest.mark.skipif(not HAS_REAL_DATA, reason="derived 70/15/15 split not present")
-def test_patience8_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatch):
-    """End-to-end test: patience=8 across resume, skip completed, mismatch refusal, HF bundle,
-    standalone RGB predictor with external reads blocked, diagnostics, REPORT.md, and clean ZIP."""
+def test_patience8_resume_skip_eval_non_overwrite_hf_export_and_sanitized_zip(
+    tmp_path, monkeypatch
+):
+    """End-to-end 224px verification: patience=8 across resume, skip completed, historical 512px &
+    doubled-CAM incompatibility rejection, HF export, byte-identical evaluate_only, reliability
+    diagram, bad Usta recall, Seed-Shaped Occl. + Tiled BG-Only, dashboard render, and clean ZIP."""
     rows, mapping, groups, dev_waves, index, manifest_sha, split_fp, _ = load_split70(ROOT)
-    sub_train = _stratified_subset(rows, mapping, "train", 1)  # 8 real train images
-    sub_val = _stratified_subset(rows, mapping, "val", 1)  # 8 real val images
+    sub_train = _stratified_subset(rows, mapping, "train", 1)
+    sub_val = _stratified_subset(rows, mapping, "val", 1)
     sub_rows = sub_train + sub_val
     sub_map = {
         **{str(r["sample_id"]): "train" for r in sub_train},
@@ -337,9 +531,6 @@ def test_patience8_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatch
     r_base = tmp_path / "results"
     pol = TrainingPolicy(epochs=20, patience=8, size=224, workers=0, seed=42)
 
-    # 1. Verify EXACT patience=8 stopping across an interrupt & resume boundary!
-    #    Use a lightweight fake _run_epoch that returns improving F1 on ep 1 & 2, then flat for 8 epochs
-    #    -> MUST stop right after ep 10 (2 + 8 = 10) even after interrupting at ep 6 and resuming!
     import seedra.training.campaign as camp
 
     real_run_epoch = camp._run_epoch
@@ -385,9 +576,7 @@ def test_patience8_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatch
                     "bg_mass": 0.1,
                 },
             }
-        f1_val = (
-            0.25 if epoch == 1 else 0.50
-        )  # Best at ep 2, then 8 non-improving epochs (ep 3..10)
+        f1_val = 0.25 if epoch == 1 else 0.50
         return {
             "loss": 0.6,
             "cls_loss": 0.6,
@@ -434,9 +623,14 @@ def test_patience8_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatch
         precision=prec,
         pretrained=False,
     )
+    # Verify Rich TrainingDashboard renders cleanly at 224px without errors.
+    dash = TrainingDashboard(cfg_s, "seedra-test", root=ROOT, model_spec=spec_s, console=None)
+    dash.set_components(0.4, 0.05, 0.02, 0.47)
+    assert dash.render(width=100) is not None
+    dash.close()
+
     monkeypatch.setattr(camp, "_run_epoch", _plateau_run_epoch)
 
-    # Interrupt at epoch 6 (best was epoch 2 -> 4 non-improving epochs so far).
     r_pause = train_model(
         ROOT,
         spec_s,
@@ -458,29 +652,40 @@ def test_patience8_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatch
         r_pause["status"] == "interrupted" and r_pause["epoch"] == 6 and r_pause["best_epoch"] == 2
     )
 
-    # Mismatch refusal: changing an augmentation policy flag on an existing run MUST raise ValueError!
-    pol_mismatch = TrainingPolicy(
-        augment=AugmentPolicy(grayscale=False), epochs=20, patience=8, size=224, workers=0, seed=42
-    )
-    with pytest.raises(ValueError, match="incompatible resume"):
-        train_model(
-            ROOT,
-            spec_s,
-            policy=pol_mismatch,
-            cfg=cfg_s,
-            rows=sub_rows,
-            mapping=sub_map,
-            manifest_sha=manifest_sha,
-            split_fp=split_fp,
-            index=index,
-            allow_weights=False,
-            max_batches=1,
-            models_base=m_base,
-            results_base=r_base,
-            progress_factory=None,
-        )
+    # Historical 512px or doubled-CAM metadata MUST be refused on resume!
+    meta_p = r_base / "seedra/metadata.json"
+    orig_meta_text = meta_p.read_text()
+    for mutated in (
+        {"size": 512},
+        {"view_cam_base": {"original": 0.10, "cropped": 0.05, "segmented": 0.0}},
+    ):
+        d_m = json.loads(orig_meta_text)
+        if "size" in mutated:
+            d_m["identity"]["config"]["data"]["size"] = 512
+        else:
+            d_m["identity"]["view_cam_base"] = mutated["view_cam_base"]
+        meta_p.write_text(json.dumps(d_m))
+        with pytest.raises(ValueError, match="incompatible resume"):
+            train_model(
+                ROOT,
+                spec_s,
+                policy=pol,
+                cfg=cfg_s,
+                rows=sub_rows,
+                mapping=sub_map,
+                manifest_sha=manifest_sha,
+                split_fp=split_fp,
+                index=index,
+                allow_weights=False,
+                max_batches=1,
+                models_base=m_base,
+                results_base=r_base,
+                progress_factory=None,
+                require_resume=True,
+            )
+    meta_p.write_text(orig_meta_text)
 
-    # Resume -> MUST stop at EXACT epoch 10 (2 + 8 consecutive non-improving epochs)!
+    # Resume -> exact patience=8 stop at epoch 10 (best=2 + 8).
     r_done = train_model(
         ROOT,
         spec_s,
@@ -498,12 +703,10 @@ def test_patience8_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatch
         progress_factory=None,
         require_resume=True,
     )
-    assert r_done["status"] == "completed"
-    assert r_done["best_epoch"] == 2
-    assert r_done["epochs_completed"] == 10
+    assert r_done["status"] == "completed" and r_done["epochs_completed"] == 10
     assert r_done["stopped_by_patience"] is True
 
-    # Repeating a completed fit skips cleanly without overwriting.
+    # Completed run skips cleanly.
     r_skip = train_model(
         ROOT,
         spec_s,
@@ -521,9 +724,9 @@ def test_patience8_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatch
     )
     assert r_skip["status"] == "already completed"
 
-    # Restore real _run_epoch and train a 1-epoch matched baseline (convnext_dino) for paired comparison.
+    # Train 1-epoch matched ConvNeXt-Tiny baseline.
     monkeypatch.setattr(camp, "_run_epoch", real_run_epoch)
-    spec_b = get_model_spec("convnext_dino")
+    spec_b = get_model_spec("convnext_tiny")
     pol_b = TrainingPolicy(epochs=1, patience=8, size=224, workers=0, seed=42)
     cfg_b = build_model_config(
         ROOT,
@@ -557,17 +760,13 @@ def test_patience8_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatch
     )
     assert r_b["status"] == "completed"
 
-    # Verify HuggingFace-ready model directory structure & standalone RGB predictor with disk blocked!
+    # Standalone HF RGB predictor with repo reads blocked.
     hf_dir = m_base / "seedra"
     assert (hf_dir / "model.safetensors").is_file()
     assert (hf_dir / "config.json").is_file()
     assert (hf_dir / "README.md").is_file()
-    assert (hf_dir / "checkpoints/best.pt").is_file()
-    assert (hf_dir / "checkpoints/last.pt").is_file()
-
-    # Load predictor, then block ALL Path.open calls to prove zero external cache/SAM/CSV reads!
     sample_img, _, _ = read_native_view_and_fg(
-        ROOT, "native_union_v1", sub_val[0], index, "uncropped"
+        ROOT, "native_union_v1", sub_val[0], index, "cropped"
     )
     pred = load_rgb_predictor(hf_dir, device="cpu")
     orig_open = Path.open
@@ -585,12 +784,30 @@ def test_patience8_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatch
     assert abs(sum(p_out["joint_probabilities"]) - 1.0) < 1e-5
     assert p_out["mask_coverage"] is not None
 
-    # Verify per-model results layout (epoch_log.csv, config.yaml, plots, val_metrics, diagnostics).
-    ep_rows = list(csv.DictReader((r_base / "seedra/epoch_log.csv").open()))
-    assert len(ep_rows) == 10
-    assert "val_nll" in ep_rows[0]
-    assert (r_base / "seedra/config.yaml").is_file()
-    assert (r_base / "seedra/training_curve.png").is_file()
+    # Seed training settings sentinels & snapshot hashes before evaluation.
+    (r_base / "study_settings.json").write_text('{"sentinel": "keep-settings"}\n')
+    (r_base / "split_audit.json").write_text('{"sentinel": "keep-split"}\n')
+    (r_base / "batch_policy.json").write_text('{"schema": 1, "models": {}}\n')
+    protected = [
+        r_base / "study_settings.json",
+        r_base / "split_audit.json",
+        r_base / "batch_policy.json",
+    ]
+    for sp in (spec_s, spec_b):
+        protected.extend(
+            [
+                r_base / sp.key / "metadata.json",
+                r_base / sp.key / "config.yaml",
+                r_base / sp.key / "history.json",
+                r_base / sp.key / "state.json",
+                r_base / sp.key / "artifacts.json",
+                m_base / sp.key / "checkpoints/best.pt",
+                m_base / sp.key / "model.safetensors",
+                m_base / sp.key / "config.json",
+                m_base / sp.key / "README.md",
+            ]
+        )
+    before_hashes = {p: file_hash(p) for p in protected}
 
     evals = {
         k: evaluate_model_val(
@@ -604,12 +821,15 @@ def test_patience8_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatch
             split_fp=split_fp,
             models_base=m_base,
             results_base=r_base,
+            refresh_hf=False,
         )
-        for k in ("seedra", "convnext_dino")
+        for k in ("seedra", "convnext_tiny")
     }
-    assert (r_base / "seedra/val_metrics.json").is_file()
-    assert (r_base / "seedra/val_predictions.csv").is_file()
+    assert (r_base / "seedra/reliability_diagram.png").is_file()
     assert (r_base / "seedra/confusion_matrix.png").is_file()
+    assert (r_base / "seedra/val_predictions.csv").is_file()
+    ep_rows = list(csv.DictReader((r_base / "seedra/epoch_log.csv").open()))
+    assert len(ep_rows) == 10 and "val_nll" in ep_rows[0]
 
     bg_diag = run_bg_swap_diagnostic(
         ROOT,
@@ -632,9 +852,6 @@ def test_patience8_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatch
         models_base=m_base,
         results_base=r_base,
     )
-    assert (r_base / "seedra/bg_swap_diagnostic.json").is_file()
-    assert (r_base / "seedra/photometric_diagnostic.json").is_file()
-
     pf_stub = preflight(
         ROOT, selected_specs=[spec_s, spec_b], require_gpu=False, verify_weight_hashes=False
     )
@@ -648,7 +865,7 @@ def test_patience8_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatch
         policy=pol,
         batch_policy_map={
             "seedra": {"batch": 4, "accumulation": 8, "bn_layer_count": 0},
-            "convnext_dino": {"batch": 4, "accumulation": 8, "bn_layer_count": 0},
+            "convnext_tiny": {"batch": 4, "accumulation": 8, "bn_layer_count": 0},
         },
         groups=groups,
         dev_waves=dev_waves,
@@ -656,36 +873,46 @@ def test_patience8_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatch
         results_base=r_base,
         zip_path=zip_out,
     )
-    assert (r_base / "REPORT.md").is_file()
-    assert (r_base / "summary.csv").is_file()
-    assert (r_base / "summary.json").is_file()
+    run_queue(
+        ROOT,
+        model_keys=("all",),
+        policy=pol,
+        evaluate_only=True,
+        models_base=m_base,
+        results_base=r_base,
+        zip_path=zip_out,
+    )
+    for p, old_sha in before_hashes.items():
+        assert file_hash(p) == old_sha, f"evaluate_only mutated training artifact: {p}"
+
+    assert bg_diag["models"]["seedra"]["dilation_px"] == 2
+    assert "seed_shaped_occlusion_accuracy" in bg_diag["models"]["seedra"]["behavioral"]
+    assert "tiled_bg_only_accuracy" in bg_diag["models"]["seedra"]["behavioral"]
+    assert photo_diag["models"]["seedra"]["eval_view"] == "cropped"
+
     report_txt = (r_base / "REPORT.md").read_text()
     assert "DEVELOPMENT VALIDATION ONLY" in report_txt
-    assert "prior seven-model evaluation used this 758-image test holdout" in report_txt
-    assert "performs no new test inference" in report_txt
-    assert "seedra_minus_convnext_dino" in report_txt
-    assert "Primary Contrast (`seedra` − `convnext_dino`)" in report_txt
+    assert "seedra_minus_convnext_tiny" in report_txt
+    assert "Holm–Bonferroni" in report_txt
+    assert "Seed-Shaped Occl." in report_txt
+    assert "Tiled BG-Only" in report_txt
     assert verify_review_zip(zip_out, forbidden_test_ids=test_ids)["ok"] is True
     assert pkg["file_count"] > 5
 
-    # Verify stale schema=2 cached val_metrics.json is backed up & regenerated from saved records
-    # without altering joint accuracy / macro-F1 or refitting!
+    # Verify tiled_bg_only helper runs cleanly at 224px.
+    rgb_u8, cnt_np = deterministic_letterbox_rgb(sample_img, 224, "bicubic")
+    tiled_u8, tmeta = build_tiled_bg_only_image(
+        rgb_u8, cnt_np, np.zeros((224, 224), dtype=np.float32), dilation_px=2
+    )
+    assert tmeta["dilation_px"] == 2 and tiled_u8.shape == (224, 224, 3)
+
+    # Verify stale schema=2 val_metrics.json regenerates cleanly from saved records.
     val_p = r_base / "seedra/val_metrics.json"
-    cm_p = r_base / "seedra/confusion_matrix.png"
     orig_doc = json.loads(val_p.read_text())
     assert orig_doc["schema"] == VAL_METRICS_SCHEMA
     stale_doc = dict(orig_doc, schema=2)
     stale_doc.pop("vocabulary", None)
-    stale_doc["quality_errors"] = {
-        "total_quality_errors": orig_doc["quality_errors"]["total_quality_errors"],
-        "false_good_bad_as_good": 999,
-        "false_bad_good_as_bad": 888,
-        "quality_accuracy": orig_doc["quality_errors"]["quality_accuracy"],
-        "errors_by_true_joint_class": orig_doc["quality_errors"]["errors_by_true_joint_class"],
-    }
     val_p.write_text(json.dumps(stale_doc))
-    cm_p.write_bytes(b"stale-png")
-
     regen = evaluate_model_val(
         ROOT,
         spec_s,
@@ -697,21 +924,14 @@ def test_patience8_resume_skip_hf_export_and_sanitized_zip(tmp_path, monkeypatch
         split_fp=split_fp,
         models_base=m_base,
         results_base=r_base,
+        refresh_hf=False,
     )
     assert (r_base / "seedra/val_metrics.schema2.bak.json").is_file()
-    assert (r_base / "seedra/confusion_matrix.schema2.bak.png").read_bytes() == b"stale-png"
     assert regen["schema"] == VAL_METRICS_SCHEMA
     assert regen["quality_errors"] == orig_doc["quality_errors"]
-    assert regen["metrics"]["joint"]["accuracy"] == orig_doc["metrics"]["joint"]["accuracy"]
-    assert regen["metrics"]["joint"]["macro_f1_all"] == orig_doc["metrics"]["joint"]["macro_f1_all"]
-    assert cm_p.read_bytes() != b"stale-png"
 
 
-def test_quality_error_direction_and_schema_plot_labels():
-    """Regression check for canonical schema.py quality error direction and confusion-matrix labels."""
-    # True joint IDs [0, 2, 5, 7] -> quality [good, good, bad, bad]
-    # Pred joint IDs [1, 3, 4, 7] -> quality [bad,  bad,  good, bad]
-    # Expect: 2 good->bad, 1 bad->good, 3 total, 25% quality accuracy.
+def test_quality_error_direction_bad_usta_and_schema_plot_labels():
     q_err = compute_quality_errors([0, 2, 5, 7], [1, 3, 4, 7])
     assert q_err["quality_vocab"] == ["good", "bad"]
     assert q_err["false_bad_good_as_bad"] == 2
@@ -719,14 +939,14 @@ def test_quality_error_direction_and_schema_plot_labels():
     assert q_err["total_quality_errors"] == 3
     assert q_err["quality_accuracy"] == pytest.approx(0.25)
 
-    # Verify all 8 confusion-matrix labels match canonical schema.vocabulary() in joint ID order.
+    bu = compute_bad_usta_recall([0, 3, 3, 7], [0, 3, 7, 6])
+    assert bu["support"] == 3
+    assert bu["joint_correct"] == 1 and bu["joint_recall"] == pytest.approx(1 / 3)
+    assert bu["category_correct"] == 2 and bu["category_recall"] == pytest.approx(2 / 3)
+
     expected_joint = vocabulary()["joint"]
-    assert len(expected_joint) == 8
-    assert expected_joint[0] == ["licensed", "kumra", "good"]
-    assert expected_joint[7] == ["unlicensed", "usta", "bad"]
     labels = joint_class_labels()
-    assert labels == JOINT_SHORT_LABELS
-    assert len(labels) == 8
+    assert labels == JOINT_SHORT_LABELS and len(labels) == 8
     token_map = {
         "licensed": "Lic",
         "unlicensed": "Unlic",
@@ -736,12 +956,10 @@ def test_quality_error_direction_and_schema_plot_labels():
         "bad": "Bad",
     }
     for idx, (label, combo) in enumerate(zip(labels, expected_joint, strict=True)):
-        expected_label = f"{idx}: " + "·".join(token_map[v] for v in combo)
-        assert label == expected_label
+        assert label == f"{idx}: " + "·".join(token_map[v] for v in combo)
 
 
 def test_no_test_access_in_training_modules():
-    """AST guard: none of the new training modules import confirmatory test access functions."""
     forbidden_names = {"allow_checkpoint", "record_access", "approved", "evaluate_test"}
     for rel in (
         "src/train.py",

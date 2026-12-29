@@ -165,6 +165,7 @@ def test_pins_and_fetch_encoder_dry_run(run_script):
 def test_src_train_cli_help_status_and_dry_run():
     help_text = _run_src_train("--help").stdout
     assert "src/train.py" in help_text
+    assert "--pilot-224" not in help_text
     for flag in (
         "--model",
         "--no-mixed-views",
@@ -200,7 +201,10 @@ def test_src_train_cli_help_status_and_dry_run():
         assert all_plan["writes"] is False
         assert all_plan["split_counts"] == {"train": 3535, "val": 757, "test": 758}
         assert [m["key"] for m in all_plan["models"]] == list(MODEL_KEYS)
-        assert all(m["epochs"] == 30 and m["patience"] == 8 for m in all_plan["models"])
+        assert all(
+            m["size"] == 224 and m["epochs"] == 30 and m["patience"] == 8
+            for m in all_plan["models"]
+        )
 
         one_plan = json.loads(
             _run_src_train(

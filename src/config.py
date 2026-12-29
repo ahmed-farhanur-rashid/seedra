@@ -7,8 +7,7 @@ from typing import Annotated, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, PositiveInt, model_validator
 
-from .models.pins import PINS
-from .models.registry import ENCODERS
+from .models.pins import ALL_ENCODERS, PINS
 from .schema import ATTRS, confined, file_hash
 
 Token = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")]
@@ -152,7 +151,7 @@ class Config(Options):
 
     @model_validator(mode="after")
     def encoder(self):
-        spec = ENCODERS.get(self.model.name)
+        spec = ALL_ENCODERS.get(self.model.name)
         if spec is None or self.data.size not in spec.sizes:
             raise ValueError(f"unsupported model/resolution: {self.model.name} at {self.data.size}")
         if self.model.variant != "A0" and (

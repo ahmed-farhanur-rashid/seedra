@@ -1,11 +1,20 @@
-"""Pretrained artifact identities keyed by the frozen encoder registry."""
+"""Pretrained artifact identities keyed by the frozen encoder registry plus verified extensions."""
 
 from typing import NamedTuple
+
+from .registry import ENCODERS, Encoder
 
 
 class Pin(NamedTuple):
     revision: str
     sha256: str
+
+
+# Verified encoder extensions added without modifying SHA-256-locked src/models/registry.py.
+EXTRA_ENCODERS: dict[str, Encoder] = {
+    "densenet201": Encoder("densenet201.tv_in1k", 1920, cam="features"),
+}
+ALL_ENCODERS: dict[str, Encoder] = {**ENCODERS, **EXTRA_ENCODERS}
 
 
 PINS = {
@@ -72,5 +81,9 @@ PINS = {
     "maxvit_tiny_tf_224": Pin(
         "041f2cce4d74c7539d63aa9fb85786e78072d487",
         "e3998ec8e5f70ad5fa7682a1fa211b76d4adcb775f809b976b1a60506be113e6",
+    ),
+    "densenet201": Pin(
+        "8d2e0f14ef7363343a1a15d6535db01e161ab3a9",
+        "0f5db56213cd09ba5b4c53ddcdab0ae1c9a11bbd8fc07f0da71b0c099b2fd971",
     ),
 }

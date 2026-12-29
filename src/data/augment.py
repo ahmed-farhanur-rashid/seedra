@@ -22,7 +22,7 @@ from seedra.config import Config
 from seedra.data.datasets import worker_seed
 from seedra.data.native import NEUTRAL
 from seedra.data.offline import base_dir, load_index, payload, record_dir
-from seedra.models.registry import ENCODERS
+from seedra.models.pins import ALL_ENCODERS
 from seedra.schema import ATTRS, VOCAB, confined, file_hash, fingerprint, joint_id
 from seedra.training import runs
 
@@ -39,14 +39,16 @@ TRANSFORM_ORDER: tuple[str, ...] = (
 )
 
 TRANSFORM_SPEC: dict[str, object] = {
-    "protected_intact_prob": 0.50,
-    "eligible_conditional_views": {"original": 0.25, "cropped": 0.25, "segmented": 0.50},
-    "effective_unconditional_rates": {
-        "protected_intact": 0.50,
-        "eligible_original": 0.125,
-        "eligible_cropped": 0.125,
+    "policy": "crop_first_view_then_independent_protection",
+    "view_draw_first": {"cropped": 0.50, "segmented": 0.50, "original": 0.0},
+    "independent_protected_prob": 0.50,
+    "expected_unconditional_rates": {
+        "protected_cropped": 0.25,
+        "eligible_cropped": 0.25,
+        "protected_segmented": 0.25,
         "eligible_segmented": 0.25,
     },
+    "invalid_localization_fallback": "original",
     "order": list(TRANSFORM_ORDER),
     "gates_on_eligible_branch": {
         "rotation": {"prob": 0.50, "degrees": [-180.0, 180.0], "preserve_full_specimen": True},
@@ -426,7 +428,7 @@ def apply_rgb_transforms(
     sid = str(row["sample_id"])
     seed = int(cfg.training.seed)
     size = int(cfg.data.size)
-    spec = ENCODERS[cfg.model.name]
+    spec = ALL_ENCODERS[cfg.model.name]
     cache_ver = cfg.data.cache_version
 
     rec_path = record_dir(root, cache_ver) / f"{sid}.json"
@@ -434,46 +436,35 @@ def apply_rgb_transforms(
     mask_valid = bool(rec_meta["color_valid"][0]) and not bool(rec_meta["reason"])
     fallback_reason = str(rec_meta["reason"])
 
-    if not pol.mixed_views:
-        # When mixed_views is turned OFF, stay on full original RGB while still allowing
-        # individually enabled geometric/colour gates on the eligible 50% branch if requested,
-        # OR stay pure intact if all gates are off.
-        if not pol.any_colour_or_geom_enabled():
-            protected_intact = True
+    # Step A: select representation first (50% cropped / 50% segmented when mixed_views=True,
+    # 100% cropped when mixed_views=False; 0% routine uncropped).
+    if pol.mixed_views:
+        vw_rng = keyed_rng(seed, epoch, sid, "view_first")
+        vw_u = vw_rng.random()
+        if force_view is not None:
+            requested_view = force_view
         else:
-            br_rng = keyed_rng(seed, epoch, sid, "branch")
-            protected_intact = (
-                (force_branch == "intact") if force_branch is not None else (br_rng.random() < 0.50)
-            )
-        requested_view = "original"
-        actual_view = "original"
-        view_fallback = False
+            requested_view = "cropped" if vw_u < 0.50 else "segmented"
     else:
-        br_rng = keyed_rng(seed, epoch, sid, "branch")
-        br_u = br_rng.random()
-        protected_intact = (force_branch == "intact") if force_branch is not None else (br_u < 0.50)
-        if protected_intact:
-            requested_view = "original"
-            actual_view = "original"
-            view_fallback = False
-        else:
-            vw_rng = keyed_rng(seed, epoch, sid, "view")
-            vw_u = vw_rng.random()
-            if force_view is not None:
-                requested_view = force_view
-            elif vw_u < 0.25:
-                requested_view = "original"
-            elif vw_u < 0.50:
-                requested_view = "cropped"
-            else:
-                requested_view = "segmented"
+        requested_view = force_view if force_view is not None else "cropped"
 
-            if not mask_valid and requested_view != "original":
-                actual_view = "original"
-                view_fallback = True
-            else:
-                actual_view = requested_view
-                view_fallback = False
+    # Step B: independently protect 50% of draws within the selected view (never forces back to original).
+    if not pol.any_colour_or_geom_enabled() and force_branch is None:
+        protected_intact = True
+    else:
+        prot_rng = keyed_rng(seed, epoch, sid, "protected_gate")
+        prot_u = prot_rng.random()
+        protected_intact = (
+            (force_branch == "intact") if force_branch is not None else (prot_u < 0.50)
+        )
+
+    # Invalid localization falls back to cached full RGB ("original") with mask_valid=False.
+    if not mask_valid and requested_view != "original":
+        actual_view = "original"
+        view_fallback = True
+    else:
+        actual_view = requested_view
+        view_fallback = False
 
     view_to_native = {"original": "uncropped", "cropped": "cropped", "segmented": "segmented"}
     img, fg_u8, _ = read_native_view_and_fg(
@@ -593,7 +584,7 @@ class RgbDataset(Dataset):
         self.policy = policy if policy is not None else AugmentPolicy()
         self.epoch = int(epoch)
         self.index = index if index is not None else load_index(self.root, cfg)
-        self.spec = ENCODERS[cfg.model.name]
+        self.spec = ALL_ENCODERS[cfg.model.name]
 
     def __len__(self) -> int:
         return len(self.rows)
@@ -620,9 +611,23 @@ class RgbDataset(Dataset):
             )
             return item
 
-        # Validation ALWAYS uses full original RGB with deterministic letterbox resize & normalization.
+        # Deterministic validation on cached cropped RGB (local background retained).
+        # Invalid localization falls back cleanly to cached full RGB ("original") in the denominator.
+        rec_path = record_dir(self.root, self.cfg.data.cache_version) / f"{sid}.json"
+        rec_meta = json.loads(rec_path.read_text())
+        mask_valid = bool(rec_meta["color_valid"][0]) and not bool(rec_meta["reason"])
+        requested_view = "cropped"
+        if mask_valid:
+            actual_view = "cropped"
+            native_key = "cropped"
+            view_fallback = False
+        else:
+            actual_view = "original"
+            native_key = "uncropped"
+            view_fallback = True
+
         img, fg_u8, rec = read_native_view_and_fg(
-            self.root, self.cfg.data.cache_version, row, self.index, "uncropped"
+            self.root, self.cfg.data.cache_version, row, self.index, native_key
         )
         rgb_u8, content_np = deterministic_letterbox_rgb(
             img, self.cfg.data.size, self.spec.interpolation
@@ -630,7 +635,6 @@ class RgbDataset(Dataset):
         _, eval_sup_np, _ = project_aligned_planes(
             img, fg_u8, self.cfg.data.size, self.spec.interpolation, angle_deg=0.0
         )
-        mask_valid = bool(rec["color_valid"][0]) and not bool(rec["reason"])
         x = normalize(
             torch.from_numpy(np.array(rgb_u8, copy=True)).permute(2, 0, 1).float() / 255.0,
             self.spec.mean,
@@ -643,7 +647,9 @@ class RgbDataset(Dataset):
             if mask_valid
             else torch.zeros((1, self.cfg.data.size, self.cfg.data.size), dtype=torch.float32),
             "eval_mask_valid": bool(mask_valid),
-            "actual_view": "original",
+            "requested_view": requested_view,
+            "actual_view": actual_view,
+            "view_fallback": bool(view_fallback),
             "protected_intact": True,
             "fallback": str(rec["reason"]),
             "sample_id": sid,
@@ -932,6 +938,50 @@ def _render_tiled_donor(
     return tiled[sy : sy + oh, sx : sx + ow].copy()
 
 
+def build_tiled_bg_only_image(
+    rgb_hwc: np.ndarray,
+    content_hw: np.ndarray,
+    support_hw: np.ndarray,
+    *,
+    dilation_px: int | None = None,
+    min_tile: int = 8,
+    fallback_donor_tile: np.ndarray | None = None,
+) -> tuple[np.ndarray, dict[str, object]]:
+    """Shape-independent background-only control using seed-free background tiles.
+
+    Extracts the largest seed-free rectangle outside the dilated foreground mask within the image's
+    own content region (falling back to a training-only donor tile if none meets min_tile) and tiles
+    it across the entire content rectangle, removing any seed-shaped occlusion silhouette.
+    """
+    h, w = rgb_hwc.shape[:2]
+    dil = scale_dilation_px(max(h, w), 4) if dilation_px is None else int(dilation_px)
+    content = content_hw > 0.5
+    fg = support_hw > 0.0
+    protected = dilate_binary_mask(fg, dil) if fg.any() else np.zeros((h, w), dtype=bool)
+    safe_bg = content & (~protected)
+    rect = _largest_true_rect(safe_bg)
+    source = "own_seed_free_tile"
+    tile: np.ndarray | None = None
+    tile_hw = [0, 0]
+    if rect is not None:
+        y0, x0, y1, x1 = rect
+        if (y1 - y0) >= min_tile and (x1 - x0) >= min_tile:
+            tile = rgb_hwc[y0:y1, x0:x1].copy()
+            tile_hw = [int(y1 - y0), int(x1 - x0)]
+    if tile is None and fallback_donor_tile is not None:
+        tile = fallback_donor_tile
+        tile_hw = [int(tile.shape[0]), int(tile.shape[1])]
+        source = "donor_seed_free_tile"
+    if tile is None:
+        out = np.full_like(rgb_hwc, NEUTRAL)
+        return out, {"source": "neutral_fallback", "tile_hw": [0, 0], "dilation_px": dil}
+
+    tiled = _render_tiled_donor(tile, (h, w), flip_h=False, flip_v=False, rot90=0, off_y=0, off_x=0)
+    out = np.full_like(rgb_hwc, NEUTRAL)
+    out[content] = tiled[content]
+    return out, {"source": source, "tile_hw": tile_hw, "dilation_px": dil}
+
+
 def apply_protected_bg_swap(
     rgb_hwc: np.ndarray,
     content_hw: np.ndarray,
@@ -1177,6 +1227,7 @@ __all__ = [
     "apply_rgb_transforms",
     "build_behavioral_swap_bank",
     "build_donor_bank",
+    "build_tiled_bg_only_image",
     "compute_joint_class_weights",
     "deterministic_letterbox_rgb",
     "dilate_binary_mask",

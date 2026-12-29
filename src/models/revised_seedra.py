@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
+import timm
 import torch
 from PIL import Image
 from safetensors.torch import load_file as load_safetensors
@@ -18,13 +19,13 @@ from torch.nn import functional as F
 
 from seedra.config import Config, load, resolve
 from seedra.models.classifier import Classifier, probabilities
-from seedra.models.pins import PINS
+from seedra.models.pins import ALL_ENCODERS, PINS
 from seedra.models.registry import ENCODERS
-from seedra.schema import VOCAB, file_hash, vocabulary
+from seedra.schema import VOCAB, confined, file_hash, vocabulary
 from seedra.training import runs
 
 REGION_DERIVATION_NOTE = (
-    "Predicted soft support at stage-1 grid (128x128 at 512px) is eroded with a zero-padded "
+    "Predicted soft support at stage-1 grid (56x56 at 224px) is eroded with a zero-padded "
     "3x3 min-pool to obtain differentiable interior; boundary = clamp_min(support - interior, 0). "
     "Unlike historical offline per-component 0.25*radius distance-transform bands, this has fixed "
     "1-cell boundary width at the stage-1 grid and requires no external masks at inference."
@@ -46,7 +47,7 @@ class ModelSpec:
     cam_layer_note: str
 
     def to_dict(self) -> dict[str, object]:
-        spec = ENCODERS[self.encoder_key]
+        spec = ALL_ENCODERS[self.encoder_key]
         pin = PINS[self.encoder_key]
         return {
             **asdict(self),
@@ -60,82 +61,52 @@ class ModelSpec:
         }
 
 
-# Exact launch sequence specified in SEEDRA-matched-baselines.md (all 8 at 512px, seed 42).
+# Authoritative 8-model 224x224 training lineup (7 distinct pinned encoders; SEEDRA first).
 MODEL_SPECS: tuple[ModelSpec, ...] = (
     ModelSpec(
         order=1,
         key="seedra",
         display_name="Full revised SEEDRA",
-        encoder_key="convnext_dino",
+        encoder_key="convnext_tiny",
         head_type="revised_seedra",
         include_p=True,
         mask_loss=True,
         needs_math_sdpa_for_cam=True,
-        pretraining="DINOv3 self-supervised on LVD-1689M",
+        pretraining="Supervised ImageNet-12K -> ImageNet-1K (timm convnext_tiny.in12k_ft_in1k)",
         dropout_note="Readout MLP head dropout=0.1; backbone stochastic depth default",
         cam_layer_note=(
-            "Encoder stage-4 NCHW (16x16x1024); stage-4 CAM does not directly cover "
+            "Encoder stage-4 NCHW (7x7x768 at 224px); stage-4 CAM does not directly cover "
             "earlier stages 1-3 deviation/regional streams or FP32 colour stream P"
         ),
     ),
     ModelSpec(
         order=2,
-        key="convnext_dino",
-        display_name="DINOv3 ConvNeXt-Base",
-        encoder_key="convnext_dino",
+        key="convnext_tiny",
+        display_name="ConvNeXt-Tiny",
+        encoder_key="convnext_tiny",
         head_type="linear",
         include_p=False,
         mask_loss=False,
         needs_math_sdpa_for_cam=False,
-        pretraining="DINOv3 self-supervised on LVD-1689M",
+        pretraining="Supervised ImageNet-12K -> ImageNet-1K (timm convnext_tiny.in12k_ft_in1k)",
         dropout_note="Baseline head dropout=0.0",
-        cam_layer_note="Final spatial feature map forward_features NCHW (16x16x1024)",
+        cam_layer_note="Final spatial feature map forward_features NCHW (7x7x768 at 224px)",
     ),
     ModelSpec(
         order=3,
-        key="convnext_v2",
-        display_name="ConvNeXt V2-Base",
-        encoder_key="convnext_v2",
+        key="densenet201",
+        display_name="DenseNet-201",
+        encoder_key="densenet201",
         head_type="linear",
         include_p=False,
         mask_loss=False,
         needs_math_sdpa_for_cam=False,
-        pretraining="FCMAE self-supervised + ImageNet-22K/1K fine-tuned (384px native)",
+        pretraining="Supervised ImageNet-1K (torchvision weights via timm densenet201.tv_in1k)",
         dropout_note="Baseline head dropout=0.0",
-        cam_layer_note="Final spatial feature map forward_features NCHW (16x16x1024)",
+        cam_layer_note="Final dense block feature map forward_features NCHW (7x7x1920 at 224px)",
     ),
     ModelSpec(
         order=4,
-        key="dinov3_vit_base",
-        display_name="DINOv3 ViT-Base/16",
-        encoder_key="dinov3_vit_base",
-        head_type="linear",
-        include_p=False,
-        mask_loss=False,
-        needs_math_sdpa_for_cam=False,
-        pretraining="DINOv3 self-supervised on LVD-1689M",
-        dropout_note="Baseline head dropout=0.0",
-        cam_layer_note=(
-            "Final transformer token sequence forward_features BNC (1029x768, global_pool=avg "
-            "over patch tokens); differentiated wrt live sequence first, stripping 5 prefix tokens "
-            "(1 CLS + 4 registers) from activation & gradient before reshaping to 32x32 grid"
-        ),
-    ),
-    ModelSpec(
-        order=5,
-        key="maxvit_base",
-        display_name="MaxViT-Base",
-        encoder_key="maxvit_base",
-        head_type="linear",
-        include_p=False,
-        mask_loss=False,
-        needs_math_sdpa_for_cam=False,
-        pretraining="Supervised ImageNet-21K -> ImageNet-1K (384px native; 48 rel_pos tables adapted to 512px by timm)",
-        dropout_note="Baseline head dropout=0.0",
-        cam_layer_note="Final stage NCHW feature map forward_features (16x16x768)",
-    ),
-    ModelSpec(
-        order=6,
         key="resnet50",
         display_name="ResNet-50",
         encoder_key="resnet50",
@@ -145,10 +116,10 @@ MODEL_SPECS: tuple[ModelSpec, ...] = (
         needs_math_sdpa_for_cam=False,
         pretraining="Supervised ImageNet-1K (timm A1 recipe)",
         dropout_note="Baseline head dropout=0.0",
-        cam_layer_note="Final residual stage layer4 NCHW feature map forward_features (16x16x2048)",
+        cam_layer_note="Final residual stage layer4 NCHW feature map forward_features (7x7x2048 at 224px)",
     ),
     ModelSpec(
-        order=7,
+        order=5,
         key="tf_efficientnetv2_s",
         display_name="EfficientNetV2-S",
         encoder_key="tf_efficientnetv2_s",
@@ -158,23 +129,53 @@ MODEL_SPECS: tuple[ModelSpec, ...] = (
         needs_math_sdpa_for_cam=False,
         pretraining="Supervised ImageNet-21K -> ImageNet-1K (TF weights)",
         dropout_note="Baseline head dropout=0.0",
-        cam_layer_note="Final conv_head NCHW feature map forward_features (16x16x1280)",
+        cam_layer_note="Final conv_head NCHW feature map forward_features (7x7x1280 at 224px)",
     ),
     ModelSpec(
-        order=8,
-        key="swinv2_tiny",
-        display_name="Swin Transformer V2-Tiny",
-        encoder_key="swinv2_tiny",
+        order=6,
+        key="deit_small_patch16_224",
+        display_name="DeiT-Small",
+        encoder_key="deit_small_patch16_224",
+        head_type="linear",
+        include_p=False,
+        mask_loss=False,
+        needs_math_sdpa_for_cam=True,
+        pretraining="Supervised ImageNet-1K (Meta DeiT-Small patch16 224px)",
+        dropout_note="Baseline head dropout=0.0",
+        cam_layer_note=(
+            "Penultimate transformer block output blocks[-2] BNC (197x384 at 224px; 1 CLS + 14x14 "
+            "patches) feeding final block blocks[-1] (math SDPA) so CLS-token pooling retains live "
+            "differentiable gradients to all 14x14 spatial patch tokens"
+        ),
+    ),
+    ModelSpec(
+        order=7,
+        key="swin_tiny_patch4_window7_224",
+        display_name="Swin-Tiny",
+        encoder_key="swin_tiny_patch4_window7_224",
         head_type="linear",
         include_p=False,
         mask_loss=False,
         needs_math_sdpa_for_cam=False,
-        pretraining="Supervised ImageNet-1K (window8, 256px native adapted to 512px via img_size=512)",
+        pretraining="Supervised ImageNet-1K (Swin Transformer V1 Tiny window7 224px)",
         dropout_note="Baseline head dropout=0.0",
         cam_layer_note=(
-            "Final stage NHWC feature map forward_features (16x16x768); differentiated wrt live "
-            "NHWC tensor first, then activation & gradient permuted together to NCHW (768x16x16)"
+            "Final stage NHWC feature map forward_features (7x7x768 at 224px); differentiated wrt "
+            "live NHWC tensor first, then activation & gradient permuted together to NCHW (768x7x7)"
         ),
+    ),
+    ModelSpec(
+        order=8,
+        key="maxvit_tiny_tf_224",
+        display_name="MaxViT-Tiny",
+        encoder_key="maxvit_tiny_tf_224",
+        head_type="linear",
+        include_p=False,
+        mask_loss=False,
+        needs_math_sdpa_for_cam=False,
+        pretraining="Supervised ImageNet-1K (TF MaxViT-Tiny 224px)",
+        dropout_note="Baseline head dropout=0.0",
+        cam_layer_note="Final stage NCHW feature map forward_features (7x7x512 at 224px)",
     ),
 )
 
@@ -196,7 +197,8 @@ def build_model_config(
     accumulation: int = 8,
     epochs: int = 30,
     patience: int = 8,
-    size: int = 512,
+    size: int = 224,
+    view: str = "cropped",
     seed: int = 42,
     workers: int = 8,
     device: str = "cuda",
@@ -204,12 +206,12 @@ def build_model_config(
     pretrained: bool = True,
     overrides: tuple[str, ...] = (),
 ) -> Config:
-    """Resolve one validated Config from configs/study.yaml for a specific model in the 8-model queue."""
+    """Resolve one validated Config from configs/study.yaml for a specific model."""
     pin = PINS[model_spec.encoder_key]
     base = load(root, overrides=overrides)
     values = base.model_dump()
     values["data"].update(
-        view="uncropped",
+        view=str(view),
         size=int(size),
         background_descriptors=False,
         flip_h=0.0,
@@ -620,18 +622,57 @@ class RgbModel(nn.Module):
         self.head_type = model_spec.head_type
         self.include_p = bool(model_spec.include_p) if self.head_type == "revised_seedra" else False
 
-        # Construct locked Classifier(variant="A0") to guarantee exact offline pinned weight checks
-        # and exact timm img_size=512 adaptation across all 7 distinct encoders.
-        a0_dump = cfg.model_dump()
-        a0_dump["model"]["variant"] = "A0"
-        a0_dump["model"]["remove"] = []
-        a0_dump["model"]["mode"] = "multi_task"
-        a0_cfg = Config.model_validate(a0_dump)
-        base = Classifier(a0_cfg, allow_weights=allow_weights, restore=restore, root=root)
-        self.encoder = base.encoder
-        self.dropout = base.dropout
+        spec = ALL_ENCODERS[model_spec.encoder_key]
+        if model_spec.encoder_key in ENCODERS:
+            # Construct locked Classifier(variant="A0") for registry encoders to guarantee exact
+            # offline pinned weight checks and timm img_size handling.
+            a0_dump = cfg.model_dump()
+            a0_dump["model"]["variant"] = "A0"
+            a0_dump["model"]["remove"] = []
+            a0_dump["model"]["mode"] = "multi_task"
+            a0_cfg = Config.model_validate(a0_dump)
+            base = Classifier(a0_cfg, allow_weights=allow_weights, restore=restore, root=root)
+            self.encoder = base.encoder
+            self.dropout = base.dropout
+            base_heads = base.heads
+        else:
+            # Verified extension encoder (e.g. densenet201.tv_in1k) loaded with identical offline
+            # pin & SHA-256 verification without altering SHA-256-locked registry.py/classifier.py.
+            pretrained = cfg.model.pretrained and not restore
+            if pretrained and not allow_weights:
+                raise ValueError("pretrained initialization requires explicit weight authorization")
+            kwargs: dict[str, object] = {}
+            if spec.weights.startswith(("swin", "deit", "vit_", "maxvit")):
+                kwargs["img_size"] = cfg.data.size
+            if pretrained:
+                directory = confined(root, "outputs/pretrained/" + spec.weights)
+                wpath = confined(directory, "model.safetensors")
+                provenance = json.loads(confined(directory, "provenance.json").read_text())
+                if (
+                    provenance["revision"] != cfg.model.weights_revision
+                    or provenance["sha256"] != cfg.model.weights_sha256
+                    or provenance["tag"] != spec.weights
+                    or file_hash(wpath) != cfg.model.weights_sha256
+                ):
+                    raise ValueError("pretrained artifact identity mismatch")
+                kwargs["pretrained_cfg_overlay"] = {
+                    "file": str(wpath),
+                    "hf_hub_id": None,
+                    "url": None,
+                }
+            self.encoder = timm.create_model(
+                spec.weights, pretrained=pretrained, num_classes=0, **kwargs
+            )
+            if (
+                getattr(self.encoder, "head_hidden_size", self.encoder.num_features)
+                != spec.features
+            ):
+                raise ValueError("encoder feature width differs from registry")
+            self.dropout = nn.Dropout(cfg.model.baseline_dropout)
+            base_heads = nn.ModuleDict(
+                {a: nn.Linear(spec.features, 2) for a in cfg.model.attributes}
+            )
 
-        spec = ENCODERS[model_spec.encoder_key]
         self.register_buffer(
             "rgb_mean",
             torch.tensor(spec.mean, dtype=torch.float32).view(1, 3, 1, 1),
@@ -648,7 +689,7 @@ class RgbModel(nn.Module):
         self.bn_layer_count = count_bn_layers(self.encoder)
 
         if self.head_type == "linear":
-            self.heads = base.heads
+            self.heads = base_heads
             self.readout = None
         else:
             self.heads = None
@@ -659,23 +700,57 @@ class RgbModel(nn.Module):
 
     def _detect_cam_layout(self) -> dict[str, object]:
         if self.head_type == "revised_seedra":
-            return {"format": "NCHW", "num_prefix_tokens": 0, "grid_size": None}
+            return {"format": "NCHW", "num_prefix_tokens": 0, "grid_size": None, "tap": "stage4"}
         if hasattr(self.encoder, "patch_embed") and hasattr(self.encoder, "num_prefix_tokens"):
             grid = getattr(self.encoder.patch_embed, "grid_size", None)
             if grid is not None:
+                # Token-pooled ViTs (e.g. DeiT-Small with global_pool='token') discard final-block
+                # patch tokens in forward_head; tap penultimate block output (blocks[-2]) so final
+                # self-attention block blocks[-1] connects CLS logits to all spatial patch tokens.
+                tap = (
+                    "penultimate_block"
+                    if (
+                        getattr(self.encoder, "global_pool", None) == "token"
+                        and hasattr(self.encoder, "blocks")
+                        and len(self.encoder.blocks) >= 2
+                    )
+                    else "final_tokens"
+                )
                 return {
                     "format": "BNC",
                     "num_prefix_tokens": int(self.encoder.num_prefix_tokens),
                     "grid_size": (int(grid[0]), int(grid[1])),
+                    "tap": tap,
                 }
         out_fmt = str(getattr(self.encoder, "output_fmt", "NCHW"))
         if out_fmt == "NHWC":
-            return {"format": "NHWC", "num_prefix_tokens": 0, "grid_size": None}
-        return {"format": "NCHW", "num_prefix_tokens": 0, "grid_size": None}
+            return {"format": "NHWC", "num_prefix_tokens": 0, "grid_size": None, "tap": "final"}
+        return {"format": "NCHW", "num_prefix_tokens": 0, "grid_size": None, "tap": "final"}
 
     def unnormalize_rgb(self, x: torch.Tensor) -> torch.Tensor:
         with torch.autocast(x.device.type, enabled=False):
             return (x.float() * self.rgb_std + self.rgb_mean).clamp(0.0, 1.0)
+
+    def _forward_vit_penultimate_tap(
+        self, x: torch.Tensor, *, use_math_sdpa: bool = False
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Exact timm VisionTransformer forward_features exposing blocks[-2] output for live CAM."""
+        enc = self.encoder
+        t = enc.patch_embed(x)
+        t = enc._pos_embed(t)
+        t = enc.patch_drop(t)
+        t = enc.norm_pre(t)
+        for blk in enc.blocks[:-1]:
+            t = blk(t)
+        cam_feats = t
+        sdpa_ctx = (
+            torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH)
+            if use_math_sdpa
+            else contextlib.nullcontext()
+        )
+        with sdpa_ctx:
+            final_feats = enc.norm(enc.blocks[-1](cam_feats))
+        return final_feats, cam_feats
 
     def forward(
         self,
@@ -697,13 +772,17 @@ class RgbModel(nn.Module):
             content_mask = content_mask.to(device=x.device, dtype=torch.float32)
 
         if self.head_type == "linear":
-            feats = self.encoder.forward_features(x)
+            if return_aux and self.cam_layout.get("tap") == "penultimate_block":
+                feats, cam_feats = self._forward_vit_penultimate_tap(x, use_math_sdpa=use_math_sdpa)
+            else:
+                feats = self.encoder.forward_features(x)
+                cam_feats = feats
             pooled = self.encoder.forward_head(feats, pre_logits=True)
             pooled = self.dropout(pooled)
             logits = {name: head(pooled) for name, head in self.heads.items()}
             if return_aux:
                 return logits, {
-                    "feats": feats,
+                    "feats": cam_feats,
                     "cam_layout": self.cam_layout,
                     "mask_logits": None,
                     "mask_probs": None,
@@ -1048,7 +1127,7 @@ def save_hf_model(
     model_dir = Path(model_dir).resolve()
     model_dir.mkdir(parents=True, exist_ok=True)
 
-    enc_spec = ENCODERS[model_spec.encoder_key]
+    enc_spec = ALL_ENCODERS[model_spec.encoder_key]
     pin = PINS[model_spec.encoder_key]
     weights_path = model_dir / "model.safetensors"
     config_path = model_dir / "config.json"
@@ -1060,6 +1139,11 @@ def save_hf_model(
         save_safetensors(state, str(tmp))
     weights_sha = file_hash(weights_path)
 
+    input_contract = (
+        "pre_cropped_rgb_with_upstream_localization"
+        if cfg.data.view == "cropped"
+        else "full_frame_rgb"
+    )
     hf_config: dict[str, object] = {
         "schema": 1,
         "architectures": ["RgbModel"],
@@ -1072,6 +1156,8 @@ def save_hf_model(
         "timm_weights": enc_spec.weights,
         "feature_dim": enc_spec.features,
         "image_size": int(cfg.data.size),
+        "input_view": str(cfg.data.view),
+        "input_contract": input_contract,
         "interpolation": enc_spec.interpolation,
         "mean": list(enc_spec.mean),
         "std": list(enc_spec.std),
@@ -1109,6 +1195,12 @@ def save_hf_model(
     joint_list = vocabulary(cfg.model.attributes)["joint"]
     first_cls = " ".join(joint_list[0])
     last_cls = " ".join(joint_list[-1])
+    contract_note = (
+        "Accepts a pre-cropped RGB specimen image (local background retained); full-frame photographs "
+        "require an upstream localization/cropping step before inference."
+        if cfg.data.view == "cropped"
+        else "Requires only an ordinary colour photograph — zero SAM, cache, or external mask dependency at inference:"
+    )
     card = f"""---
 library_name: timm
 tags:
@@ -1120,18 +1212,19 @@ tags:
 
 # SEEDRA — {model_spec.display_name} (`{model_spec.key}`)
 
-RGB-only multi-attribute seed image classifier ({vocab_desc} -> {len(joint_list)} joint classes: `0 = {first_cls}` through `{len(joint_list) - 1} = {last_cls}`) trained under the SEEDRA 70/15/15 (`{split_version}`) shared recipe at `{cfg.data.size}x{cfg.data.size}`.
+RGB-only multi-attribute seed image classifier ({vocab_desc} -> {len(joint_list)} joint classes: `0 = {first_cls}` through `{len(joint_list) - 1} = {last_cls}`) trained under the SEEDRA 70/15/15 (`{split_version}`) shared recipe at `{cfg.data.size}x{cfg.data.size}` (`view={cfg.data.view}`).
 
 ## Model Details
 - **Model Key:** `{model_spec.key}`
 - **Backbone:** `{model_spec.encoder_key}` (`{enc_spec.weights}`)
 - **Head:** `{model_spec.head_type}` (explicit colour stream P: `{model_spec.include_p}`, mask loss: `{model_spec.mask_loss}`)
 - **Pretraining:** {model_spec.pretraining}
+- **Input Contract:** `{input_contract}`
 - **Normalization:** `mean={list(enc_spec.mean)}`, `std={list(enc_spec.std)}`, `interpolation={enc_spec.interpolation}`
 - **Selected Checkpoint:** epoch `{best_epoch}` (development validation macro-F1 -> accuracy -> earliest epoch)
 {val_lines}
 ## Standalone RGB Inference
-Requires only an ordinary colour photograph — zero SAM, cache, or external mask dependency at inference:
+{contract_note}
 
 ```python
 from pathlib import Path
@@ -1167,7 +1260,7 @@ class RgbPredictor:
         self.model_spec = model.model_spec
         self.device = device or cfg.training.device
         self.model = model.to(self.device).eval()
-        self.spec = ENCODERS[self.model_spec.encoder_key]
+        self.spec = ALL_ENCODERS[self.model_spec.encoder_key]
 
     def __call__(self, image: Image.Image | np.ndarray) -> dict[str, object]:
         from torchvision.transforms.functional import normalize

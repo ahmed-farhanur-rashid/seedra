@@ -44,16 +44,17 @@ def _build_parser() -> argparse.ArgumentParser:
     choices = ("all", *MODEL_KEYS)
     epilog = (
         "Examples:\n"
-        "  python src/train.py --model seedra                    Train SEEDRA alone\n"
         "  python src/train.py                                   Train all 8 models (SEEDRA first)\n"
-        "  python src/train.py --model seedra convnext_dino      Train primary comparison pair\n"
-        "  python src/train.py --model seedra --no-grayscale     Disable one augmentation gate\n"
-        "  python src/train.py --dry-run                         Inspect queue & missing weights\n"
+        "  python src/train.py --model seedra                    Train SEEDRA alone\n"
+        "  python src/train.py --model convnext_tiny             Train ConvNeXt-Tiny baseline alone\n"
+        "  python src/train.py --model seedra densenet201        Train a chosen subset in order\n"
+        "  python src/train.py --dry-run                         Preview queue, pins & paths\n"
         "  python src/train.py --smoke                           Run isolated GPU smoke test\n"
+        "  python src/train.py --status                          Inspect training & weight status\n"
     )
     parser = argparse.ArgumentParser(
         prog="src/train.py",
-        description="Unified trainer for Revised SEEDRA and seven matched RGB baselines (512px, 70/15/15).",
+        description="Unified 224x224 trainer for Revised SEEDRA and seven matched RGB baselines (70/15/15).",
         epilog=epilog,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -75,7 +76,7 @@ def _build_parser() -> argparse.ArgumentParser:
     aug.add_argument(
         "--no-mixed-views",
         action="store_true",
-        help="Disable 50%% intact / 12.5%% orig / 12.5%% crop / 25%% seg mixed-view sampling",
+        help="Disable 50%% cropped / 50%% segmented mixed-view sampling (stays on cropped RGB)",
     )
     aug.add_argument("--no-rotation", action="store_true", help="Disable 50%% +/-180 deg rotation")
     aug.add_argument(
@@ -165,7 +166,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--seed", type=int, default=DEFAULT_SEED, help=f"Random seed (default {DEFAULT_SEED})"
     )
     run.add_argument(
-        "--size", type=int, default=DEFAULT_SIZE, help=f"Input resolution (default {DEFAULT_SIZE})"
+        "--size",
+        type=int,
+        default=DEFAULT_SIZE,
+        help=f"Input resolution (default {DEFAULT_SIZE})",
     )
     run.add_argument("--root", type=Path, default=_DEFAULT_ROOT, help="Project root directory")
     run.add_argument(
@@ -212,8 +216,8 @@ def _print_status(root: Path, results_base: Path | None = None) -> dict[str, obj
 
     root = root.resolve()
     r_root = results_base.resolve() if results_base is not None else (root / "results")
-    weights = inspect_all_encoder_weights(root, verify_hash=False)
-    bp = load_batch_policy(root, results_base=results_base).get("models", {})
+    weights = inspect_all_encoder_weights(root, specs=MODEL_SPECS, verify_hash=False)
+    bp = load_batch_policy(root, results_base=r_root).get("models", {})
 
     rows = []
     for spec in MODEL_SPECS:
@@ -248,7 +252,7 @@ def _print_status(root: Path, results_base: Path | None = None) -> dict[str, obj
                 else None,
             }
         )
-    return {"models": rows}
+    return {"campaign": "seedra_224_8model_v1", "models": rows}
 
 
 def main(argv: list[str] | None = None) -> int:

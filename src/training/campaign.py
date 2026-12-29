@@ -38,12 +38,14 @@ from seedra.data.augment import (
     apply_rgb_transforms,
     build_behavioral_swap_bank,
     build_donor_bank,
+    build_tiled_bg_only_image,
     compute_joint_class_weights,
     deterministic_letterbox_rgb,
     dilate_binary_mask,
     make_rgb_loader,
     project_aligned_planes,
     read_native_view_and_fg,
+    scale_dilation_px,
 )
 from seedra.data.native import NEUTRAL
 from seedra.data.offline import record_dir
@@ -62,8 +64,7 @@ from seedra.data.split70 import (
 )
 from seedra.evaluation.metrics import calibration, classification, summarize
 from seedra.models.classifier import probabilities
-from seedra.models.pins import PINS
-from seedra.models.registry import ENCODERS
+from seedra.models.pins import ALL_ENCODERS, PINS
 from seedra.models.revised_seedra import (
     MODEL_SPECS,
     REGION_DERIVATION_NOTE,
@@ -90,7 +91,11 @@ from seedra.schema import (
 from seedra.training import runs
 from seedra.training.dashboard import TrainingDashboard
 from seedra.training.engine import initialize
-from seedra.training.plots import save_confusion_matrix, save_training_curve
+from seedra.training.plots import (
+    save_confusion_matrix,
+    save_reliability_diagram,
+    save_training_curve,
+)
 
 DEFAULT_EPOCHS = 30
 DEFAULT_PATIENCE = 8
@@ -98,13 +103,13 @@ DEFAULT_BATCH = 4
 DEFAULT_ACCUM = 8
 DEFAULT_EFFECTIVE_BATCH = 32
 DEFAULT_SEED = 42
-DEFAULT_SIZE = 512
+DEFAULT_SIZE = 224
 DEFAULT_WORKERS = 8
 SEEDRA_TARGET_CORRECT = 682  # ceil(0.90 * 757) = 682 -> 682/757 = 90.09%
 SPARSE_CELL_THRESHOLD = 10
 VAL_METRICS_SCHEMA = 3
 
-VIEW_CAM_BASE: dict[str, float] = {"original": 0.10, "cropped": 0.05, "segmented": 0.0}
+VIEW_CAM_BASE: dict[str, float] = {"original": 0.05, "cropped": 0.025, "segmented": 0.0}
 
 HISTORICAL_CONTEXT: dict[str, object] = {
     "note": (
@@ -156,7 +161,7 @@ EPOCH_CSV_FIELDS: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class TrainingPolicy:
-    """Shared recipe switches (permanent defaults ON, individually toggleable OFF via CLI)."""
+    """Authoritative shared 224x224 recipe switches (permanent defaults ON, toggleable OFF via CLI)."""
 
     augment: AugmentPolicy = field(default_factory=AugmentPolicy)
     class_weights: bool = True
@@ -186,6 +191,23 @@ class TrainingPolicy:
             "batch_override": self.batch_override,
             "accum_override": self.accum_override,
         }
+
+
+def make_cosine_lr_scheduler(
+    optimizer: torch.optim.Optimizer, cfg: Config, steps_per_epoch: int
+) -> tuple[torch.optim.lr_scheduler.LambdaLR, int, int]:
+    """Create the exact 30-epoch (cfg.training.epochs) warmup + cosine LambdaLR scheduler."""
+    total_steps = int(steps_per_epoch) * int(cfg.training.epochs)
+    warm = round(total_steps * float(cfg.training.warmup))
+
+    def _lr_factor(step: int) -> float:
+        if warm and step < warm:
+            return (step + 1) / warm
+        if cfg.training.schedule == "cosine":
+            return 0.5 * (1.0 + math.cos(math.pi * (step - warm) / max(1, total_steps - warm)))
+        return 1.0
+
+    return torch.optim.lr_scheduler.LambdaLR(optimizer, _lr_factor), total_steps, warm
 
 
 def code_digest(root: Path) -> str:
@@ -238,7 +260,7 @@ def check_encoder_weights(
 ) -> dict[str, object]:
     """Inspect whether pinned pretrained weights for one encoder exist locally and match PINS."""
     root = Path(root).resolve()
-    spec = ENCODERS[encoder_key]
+    spec = ALL_ENCODERS[encoder_key]
     pin = PINS[encoder_key]
     wdir = confined(root, f"outputs/pretrained/{spec.weights}")
     wpath = wdir / "model.safetensors"
@@ -302,11 +324,15 @@ def check_encoder_weights(
 
 
 def inspect_all_encoder_weights(
-    root: Path, *, verify_hash: bool = True
+    root: Path,
+    *,
+    specs: list[ModelSpec] | tuple[ModelSpec, ...] | None = None,
+    verify_hash: bool = True,
 ) -> dict[str, dict[str, object]]:
-    """Inspect all 7 distinct encoders used by the 8-model campaign."""
+    """Inspect distinct encoders used by the selected specs (default: 8-model 512px suite)."""
+    target_specs = specs if specs is not None else MODEL_SPECS
     seen: list[str] = []
-    for spec in MODEL_SPECS:
+    for spec in target_specs:
         if spec.encoder_key not in seen:
             seen.append(spec.encoder_key)
     return {k: check_encoder_weights(root, k, verify_hash=verify_hash) for k in seen}
@@ -338,10 +364,10 @@ def _model_identity(
     index_fp: str,
 ) -> dict[str, object]:
     """Canonical compatibility identity covering split, policy, encoder pin, and code digest."""
-    enc = ENCODERS[model_spec.encoder_key]
+    enc = ALL_ENCODERS[model_spec.encoder_key]
     return {
-        "schema": 2,
-        "campaign": "seedra_matched_baselines_8model_v1",
+        "schema": 3,
+        "campaign": "seedra_224_8model_v1",
         "model": model_spec.to_dict(),
         "config": cfg.model_dump(),
         "training_policy": policy.to_dict(),
@@ -363,7 +389,7 @@ def _model_identity(
         "native_cache": index_fp,
         "weights_sha256": cfg.model.weights_sha256,
         "weights_revision": cfg.model.weights_revision,
-        "validation_view": "original_full_rgb_deterministic",
+        "validation_view": "cropped_rgb_with_original_fallback",
     }
 
 
@@ -409,6 +435,7 @@ def _probe_model_batch_policy(
             epochs=1,
             patience=1,
             size=policy.size,
+            view="cropped",
             seed=policy.seed,
             workers=0,
             device="cuda",
@@ -427,7 +454,14 @@ def _probe_model_batch_policy(
             items = []
             for r in train_rows[:bsz]:
                 it = apply_rgb_transforms(
-                    root, cfg, r, index, policy=policy.augment, epoch=1, force_branch="intact"
+                    root,
+                    cfg,
+                    r,
+                    index,
+                    policy=policy.augment,
+                    epoch=1,
+                    force_branch="intact",
+                    force_view="cropped",
                 )
                 it["joint"] = joint_id([r[a] for a in ATTRS], ATTRS)
                 it["attributes"] = {a: VOCAB[a].index(r[a]) for a in ATTRS}
@@ -618,7 +652,7 @@ def preflight(
             if rec["reason"]:
                 dev_mask_failures[part] += 1
 
-    all_weights = inspect_all_encoder_weights(root, verify_hash=verify_weight_hashes)
+    all_weights = inspect_all_encoder_weights(root, specs=specs, verify_hash=verify_weight_hashes)
     selected_encoders = list(dict.fromkeys(s.encoder_key for s in specs))
     missing_selected = [k for k in selected_encoders if not all_weights[k]["available"]]
     missing_all = [k for k, info in all_weights.items() if not info["available"]]
@@ -761,7 +795,11 @@ def _run_epoch(
     cam_bg_mass_sum = 0.0
 
     view_counts: Counter[str] = Counter()
+    requested_view_counts: Counter[str] = Counter()
     branch_counts: Counter[str] = Counter()
+    protected_by_actual_view: Counter[str] = Counter()
+    protected_by_requested_view: Counter[str] = Counter()
+    eligible_by_actual_view: Counter[str] = Counter()
     gate_sampled_counts = np.zeros(len(TRANSFORM_ORDER), dtype=np.int64)
     gate_effective_counts = np.zeros(len(TRANSFORM_ORDER), dtype=np.int64)
     eligible_no_tx = 0
@@ -923,12 +961,28 @@ def _run_epoch(
             total_mask_sum += float(mask_term_sum.detach().item())
             total_cam_sum += float(cam_term_sum.detach().item())
 
+            if "view_fallback" in batch:
+                view_fallback_count += int(batch["view_fallback"].sum().item())
+
             if training:
-                for vw, intact in zip(
-                    batch["actual_view"], batch["protected_intact"].tolist(), strict=True
+                req_views = batch.get("requested_view", batch["actual_view"])
+                for rvw, vw, intact in zip(
+                    req_views,
+                    batch["actual_view"],
+                    batch["protected_intact"].tolist(),
+                    strict=True,
                 ):
-                    view_counts[str(vw)] += 1
-                    branch_counts["protected_intact" if intact else f"eligible_{vw}"] += 1
+                    rvw_s = str(rvw)
+                    vw_s = str(vw)
+                    requested_view_counts[rvw_s] += 1
+                    view_counts[vw_s] += 1
+                    if intact:
+                        protected_by_actual_view[vw_s] += 1
+                        protected_by_requested_view[rvw_s] += 1
+                        branch_counts[f"protected_{vw_s}"] += 1
+                    else:
+                        eligible_by_actual_view[vw_s] += 1
+                        branch_counts[f"eligible_{vw_s}"] += 1
                 if "gate_sampled" in batch:
                     gate_sampled_counts += batch["gate_sampled"].sum(dim=0).numpy()
                     gate_effective_counts += batch["gate_effective"].sum(dim=0).numpy()
@@ -936,8 +990,6 @@ def _run_epoch(
                     eligible_no_tx += int(batch["no_transform_applied"].sum().item())
                 if "clip_frac" in batch:
                     clip_vals.extend(float(v) for v in batch["clip_frac"].tolist())
-                if "view_fallback" in batch:
-                    view_fallback_count += int(batch["view_fallback"].sum().item())
 
             probs_out = probabilities(out, cfg.model.attributes)
             y_joint_t = batch["joint"].to(device=device, dtype=torch.long)
@@ -1032,10 +1084,23 @@ def _run_epoch(
     }
     if training:
         stats["sampler_audit"] = {
+            "policy": "crop_first_view_then_independent_protection",
             "branch_counts": dict(sorted(branch_counts.items())),
+            "requested_view_counts": dict(sorted(requested_view_counts.items())),
             "actual_view_counts": dict(sorted(view_counts.items())),
+            "protected_by_actual_view": {
+                k: int(protected_by_actual_view[k]) for k in ("original", "cropped", "segmented")
+            },
+            "protected_by_requested_view": {
+                k: int(protected_by_requested_view[k]) for k in ("original", "cropped", "segmented")
+            },
+            "eligible_by_actual_view": {
+                k: int(eligible_by_actual_view[k]) for k in ("original", "cropped", "segmented")
+            },
             "eligible_branch_total": int(elig_branch_n),
             "eligible_no_transform_count": int(eligible_no_tx),
+            "effectively_transformed_count": int(elig_branch_n - eligible_no_tx),
+            "view_fallback_count": int(view_fallback_count),
             "mean_clip_frac": float(np.mean(clip_vals)) if clip_vals else 0.0,
             "max_clip_frac": float(np.max(clip_vals)) if clip_vals else 0.0,
             "gates_sampled": {
@@ -1115,6 +1180,7 @@ def train_model(
             epochs=pol.epochs,
             patience=pol.patience,
             size=pol.size,
+            view="cropped",
             seed=pol.seed,
             workers=pol.workers,
             pretrained=allow_weights,
@@ -1240,17 +1306,8 @@ def train_model(
         batches_per_epoch = math.ceil(len(train_rows) / cfg.training.batch)
         if max_batches is not None:
             batches_per_epoch = min(batches_per_epoch, max_batches)
-        total_steps = math.ceil(batches_per_epoch / cfg.training.accumulation) * cfg.training.epochs
-        warm = round(total_steps * cfg.training.warmup)
-
-        def _lr_factor(step: int) -> float:
-            if warm and step < warm:
-                return (step + 1) / warm
-            if cfg.training.schedule == "cosine":
-                return 0.5 * (1.0 + math.cos(math.pi * (step - warm) / max(1, total_steps - warm)))
-            return 1.0
-
-        sched = torch.optim.lr_scheduler.LambdaLR(opt, _lr_factor)
+        steps_per_epoch = math.ceil(batches_per_epoch / cfg.training.accumulation)
+        sched, _, _ = make_cosine_lr_scheduler(opt, cfg, steps_per_epoch)
         joint_w = (
             compute_joint_class_weights(train_rows, cfg.model.attributes)
             if pol.class_weights
@@ -1707,6 +1764,49 @@ def compute_quality_errors(
     }
 
 
+def compute_bad_usta_recall(
+    y: np.ndarray | list[int],
+    p: np.ndarray | list[int],
+    attrs: list[str] | tuple[str, ...] = ATTRS,
+) -> dict[str, object]:
+    """Compute Bad Usta recall from canonical schema.VOCAB (joint classes c3 & c7)."""
+    y_arr = np.asarray(y, dtype=int)
+    p_arr = np.asarray(p, dtype=int)
+    attrs_list = list(attrs)
+    c_shift = len(attrs_list) - 1 - attrs_list.index("crop_type")
+    q_shift = len(attrs_list) - 1 - attrs_list.index("quality")
+    usta_idx = VOCAB["crop_type"].index("usta")
+    bad_idx = VOCAB["quality"].index("bad")
+
+    y_is_bad_usta = (((y_arr >> c_shift) & 1) == usta_idx) & (((y_arr >> q_shift) & 1) == bad_idx)
+    p_is_bad_usta = (((p_arr >> c_shift) & 1) == usta_idx) & (((p_arr >> q_shift) & 1) == bad_idx)
+    support = int(np.sum(y_is_bad_usta))
+    joint_correct = int(np.sum(y_is_bad_usta & (p_arr == y_arr)))
+    category_correct = int(np.sum(y_is_bad_usta & p_is_bad_usta))
+
+    per_class: dict[str, dict[str, object]] = {}
+    for lic in VOCAB["license_status"]:
+        cid = joint_id([lic, "usta", "bad"], attrs_list)
+        m_c = y_arr == cid
+        sup_c = int(np.sum(m_c))
+        cor_c = int(np.sum(m_c & (p_arr == cid)))
+        per_class[f"c{cid}_{lic}_usta_bad"] = {
+            "class_id": cid,
+            "support": sup_c,
+            "correct": cor_c,
+            "recall": float(cor_c / sup_c) if sup_c else None,
+        }
+
+    return {
+        "support": support,
+        "joint_correct": joint_correct,
+        "joint_recall": float(joint_correct / support) if support else None,
+        "category_correct": category_correct,
+        "category_recall": float(category_correct / support) if support else None,
+        "per_class": per_class,
+    }
+
+
 def _summarize_val_records(
     records: list[dict[str, object]],
     cfg: Config,
@@ -1767,6 +1867,8 @@ def _summarize_val_records(
         }
 
     quality_errors = compute_quality_errors(y, p, cfg.model.attributes)
+    bad_usta = compute_bad_usta_recall(y, p, cfg.model.attributes)
+    fallback_count = sum(1 for r in records if r.get("fallback"))
     return {
         "schema": VAL_METRICS_SCHEMA,
         "vocabulary": vocabulary(cfg.model.attributes),
@@ -1781,16 +1883,19 @@ def _summarize_val_records(
         "best_sha256": best_sha,
         "samples": len(records),
         "correct": correct_count,
+        "fallback_count": fallback_count,
         "target_90pct_threshold": SEEDRA_TARGET_CORRECT,
         "meets_90pct_target": bool(correct_count >= SEEDRA_TARGET_CORRECT),
         "seconds": round(float(elapsed), 3),
         "peak_eval_cuda_bytes": peak_bytes,
-        "validation_view": "original_full_rgb_deterministic",
+        "eval_view": "cropped",
+        "validation_view": "cropped_rgb_with_original_fallback",
         "metrics": metrics,
         "group_interval": boot,
         "wave_metrics": wave_metrics,
         "sparse_cells": sparse_cells,
         "quality_errors": quality_errors,
+        "bad_usta": bad_usta,
         "mask_agreement": mask_agreement,
         "records": records,
     }
@@ -1809,8 +1914,9 @@ def evaluate_model_val(
     split_fp: str | None = None,
     models_base: Path | None = None,
     results_base: Path | None = None,
+    refresh_hf: bool = True,
 ) -> dict[str, object]:
-    """Evaluate one model's best checkpoint on full-frame RGB development validation (n=757)."""
+    """Evaluate one model's best checkpoint on deterministic cropped RGB validation (n=757)."""
     root = Path(root).resolve()
     hf_dir, ckpt_dir, res_dir = _model_dirs(
         root, model_spec, models_base=models_base, results_base=results_base
@@ -1823,6 +1929,7 @@ def evaluate_model_val(
 
     eval_path = res_dir / "val_metrics.json"
     cm_path = res_dir / "confusion_matrix.png"
+    rel_path = res_dir / "reliability_diagram.png"
     best_pt = ckpt_dir / "best.pt"
     best_sha = file_hash(best_pt)
 
@@ -1843,11 +1950,17 @@ def evaluate_model_val(
             if (
                 cached.get("schema") == VAL_METRICS_SCHEMA
                 and cached.get("vocabulary") == expected_vocab
+                and "bad_usta" in cached
             ):
+                if not rel_path.is_file() and cached.get("records"):
+                    save_reliability_diagram(
+                        [r["truth"] for r in cached["records"]],
+                        [r["probability"] for r in cached["records"]],
+                        rel_path,
+                        title=f"{model_spec.display_name} ({model_spec.key}) — Reliability",
+                        ece=float(cached["metrics"]["joint"]["calibration"]["ece"]),
+                    )
                 return cached
-            # Stale cache from an older schema (e.g. reversed quality direction or old plot labels):
-            # preserve originals as backups and regenerate corrected summaries from saved records
-            # without refitting or re-running inference where possible.
             old_schema = cached.get("schema", "legacy")
             bak_json = res_dir / f"val_metrics.schema{old_schema}.bak.json"
             if not bak_json.exists():
@@ -1891,6 +2004,13 @@ def evaluate_model_val(
                         f"Dev Val (n={len(doc['records'])}, Acc={doc['metrics']['joint']['accuracy'] * 100:.1f}%)"
                     ),
                     attrs=cfg.model.attributes,
+                )
+                save_reliability_diagram(
+                    [r["truth"] for r in doc["records"]],
+                    [r["probability"] for r in doc["records"]],
+                    rel_path,
+                    title=f"{model_spec.display_name} ({model_spec.key}) — Reliability",
+                    ece=float(doc["metrics"]["joint"]["calibration"]["ece"]),
                 )
                 return doc
 
@@ -2007,34 +2127,45 @@ def evaluate_model_val(
         title=f"{model_spec.display_name} ({model_spec.key}) — Dev Val (n={len(records)}, Acc={metrics['joint']['accuracy'] * 100:.1f}%)",
         attrs=cfg.model.attributes,
     )
+    save_reliability_diagram(
+        [r["truth"] for r in records],
+        [r["probability"] for r in records],
+        rel_path,
+        title=f"{model_spec.display_name} ({model_spec.key}) — Reliability",
+        ece=float(metrics["joint"]["calibration"]["ece"]),
+    )
 
-    # Refresh HF model card & config.json with verified dev validation summary.
-    meta_doc = (
-        json.loads((res_dir / "metadata.json").read_text())
-        if (res_dir / "metadata.json").is_file()
-        else {}
-    )
-    pol_dict = meta_doc.get("identity", {}).get("training_policy", {})
-    save_hf_model(
-        model,
-        model_spec,
-        cfg,
-        hf_dir,
-        best_epoch=int(ck["epoch"]),
-        split_version=SPLIT_VERSION,
-        split_fingerprint=split_fp,
-        augment_policy=pol_dict,
-        val_summary={
-            "samples": len(records),
-            "correct": correct_count,
-            "accuracy": round(float(metrics["joint"]["accuracy"]), 6),
-            "macro_f1_all": round(float(metrics["joint"]["macro_f1_all"]), 6),
-            "balanced_accuracy": round(float(metrics["joint"]["balanced_accuracy"]), 6),
-            "nll": round(float(metrics["joint"]["calibration"]["nll"]), 6),
-            "brier": round(float(metrics["joint"]["calibration"]["brier"]), 6),
-            "ece": round(float(metrics["joint"]["calibration"]["ece"]), 6),
-        },
-    )
+    # Refresh HF model card & config.json with verified dev validation summary only when authorized
+    # (never overwrite training/export artifacts during --evaluate-only).
+    if refresh_hf:
+        meta_doc = (
+            json.loads((res_dir / "metadata.json").read_text())
+            if (res_dir / "metadata.json").is_file()
+            else {}
+        )
+        pol_dict = meta_doc.get("identity", {}).get("training_policy", {})
+        save_hf_model(
+            model,
+            model_spec,
+            cfg,
+            hf_dir,
+            best_epoch=int(ck["epoch"]),
+            split_version=SPLIT_VERSION,
+            split_fingerprint=split_fp,
+            augment_policy=pol_dict,
+            val_summary={
+                "samples": len(records),
+                "correct": correct_count,
+                "accuracy": round(float(metrics["joint"]["accuracy"]), 6),
+                "macro_f1_all": round(float(metrics["joint"]["macro_f1_all"]), 6),
+                "balanced_accuracy": round(float(metrics["joint"]["balanced_accuracy"]), 6),
+                "bad_usta_joint_recall": doc["bad_usta"]["joint_recall"],
+                "bad_usta_category_recall": doc["bad_usta"]["category_recall"],
+                "nll": round(float(metrics["joint"]["calibration"]["nll"]), 6),
+                "brier": round(float(metrics["joint"]["calibration"]["brier"]), 6),
+                "ece": round(float(metrics["joint"]["calibration"]["ece"]), 6),
+            },
+        )
 
     del model, loader
     if cfg.training.device == "cuda" and torch.cuda.is_available():
@@ -2074,11 +2205,19 @@ def run_bg_swap_diagnostic(
     row_by_id = {str(r["sample_id"]): r for r in rows}
     val_rows = [row_by_id[s] for s in val_ids]
 
-    cfg0 = build_model_config(root, model_specs[0], pretrained=False)
-    # Build/reload strictly training-only donor bank keyed to the NEW 70/15/15 split fingerprint!
-    donor_dir = confined(root, f"outputs/matched_baselines/donor_banks/{split_fp[:16]}")
+    _, _, first_res_dir = _model_dirs(
+        root, model_specs[0], models_base=models_base, results_base=results_base
+    )
+    first_meta = first_res_dir / "metadata.json"
+    if first_meta.is_file():
+        cfg0 = Config.model_validate(json.loads(first_meta.read_text())["identity"]["config"])
+    else:
+        cfg0 = build_model_config(root, model_specs[0], pretrained=False)
+    # Build/reload strictly training-only donor bank keyed to split fingerprint AND target resolution!
+    size_tag = f"{split_fp[:16]}_{cfg0.data.size}" if cfg0.data.size != 512 else split_fp[:16]
+    donor_dir = confined(root, f"outputs/matched_baselines/donor_banks/{size_tag}")
     if results_base is not None:
-        donor_dir = r_root / f"_diagnostics/donor_banks/{split_fp[:16]}"
+        donor_dir = r_root / f"_diagnostics/donor_banks/{size_tag}"
     donor_bank = build_donor_bank(
         root,
         cfg0,
@@ -2089,7 +2228,7 @@ def run_bg_swap_diagnostic(
         forbidden_ids=forbidden,
         max_side=cfg0.data.size,
     )
-    swap_path = donor_dir.parent / f"behavioral_swaps_{split_fp[:16]}.json"
+    swap_path = donor_dir.parent / f"behavioral_swaps_{size_tag}.json"
     swap_bank = build_behavioral_swap_bank(
         swap_path, split_fp, val_ids, groups, donor_bank, n_swaps=3, seed=42
     )
@@ -2109,13 +2248,15 @@ def run_bg_swap_diagnostic(
             if (
                 cached.get("best_sha256") == best_sha
                 and cached.get("split_fingerprint") == split_fp
+                and cached.get("schema", 0) >= 3
             ):
                 results_by_key[model_spec.key] = cached
                 continue
 
         meta_p = res_dir / "metadata.json"
         cfg = Config.model_validate(json.loads(meta_p.read_text())["identity"]["config"])
-        enc_spec = ENCODERS[model_spec.encoder_key]
+        dil = scale_dilation_px(cfg.data.size, 4)
+        enc_spec = ALL_ENCODERS[model_spec.encoder_key]
 
         initialize(cfg)
         ck = torch.load(best_pt, map_location="cpu", weights_only=True)
@@ -2128,13 +2269,16 @@ def run_bg_swap_diagnostic(
         dev = cfg.training.device
         use_math = model_spec.needs_math_sdpa_for_cam
 
-        eligible = excluded = clean_ok = neu_ok = bgo_ok = 0
-        neu_flips = bgo_flips = 0
+        eligible = excluded = clean_ok = neu_ok = bgo_ok = tiled_ok = 0
+        neu_flips = bgo_flips = tiled_flips = 0
+        view_fb_count = 0
+        tiled_own_count = tiled_donor_count = 0
         swap_flips: list[float] = []
         swap_accs: list[float] = []
         swap_js: list[float] = []
         neu_js: list[float] = []
         bgo_js: list[float] = []
+        tiled_js: list[float] = []
         cam_signed: dict[str, list[float]] = {a: [] for a in ATTRS}
         cam_pos: dict[str, list[float]] = {a: [] for a in ATTRS}
         cam_bg_area: list[float] = []
@@ -2143,14 +2287,23 @@ def run_bg_swap_diagnostic(
             t = torch.from_numpy(np.array(arr_u8, copy=True)).permute(2, 0, 1).float() / 255.0
             return normalize(t, enc.mean, enc.std).unsqueeze(0).to(target_dev)
 
+        rec_root = record_dir(root, cfg.data.cache_version)
         for row in val_rows:
             sid = str(row["sample_id"])
             gid = str(groups[sid])
             y_true = joint_id([row[a] for a in ATTRS], ATTRS)
             attr_t = {a: torch.tensor([VOCAB[a].index(row[a])], device=dev) for a in ATTRS}
 
+            rec_meta = json.loads((rec_root / f"{sid}.json").read_text())
+            has_valid_loc = bool(rec_meta["color_valid"][0]) and not bool(rec_meta["reason"])
+            if has_valid_loc:
+                native_key = "cropped"
+            else:
+                native_key = "uncropped"
+                view_fb_count += 1
+
             img, fg_u8, rec = read_native_view_and_fg(
-                root, cfg.data.cache_version, row, index, "uncropped"
+                root, cfg.data.cache_version, row, index, native_key
             )
             rgb_u8, content_np = deterministic_letterbox_rgb(
                 img, cfg.data.size, enc_spec.interpolation
@@ -2179,7 +2332,7 @@ def run_bg_swap_diagnostic(
                     torch.tensor([True], device=dev),
                     ATTRS,
                     cam_layout=aux_c.get("cam_layout"),
-                    dilation_px=4,
+                    dilation_px=dil,
                     create_graph=False,
                     use_math_sdpa=use_math,
                 )
@@ -2208,11 +2361,28 @@ def run_bg_swap_diagnostic(
 
             eligible += 1
             fg_bin = support_np > 0.0
-            prot = dilate_binary_mask(fg_bin, 4)
+            prot = dilate_binary_mask(fg_bin, dil)
             neu_u8 = np.full_like(rgb_u8, NEUTRAL)
             neu_u8[fg_bin] = rgb_u8[fg_bin]
+            # Old neutral-silhouette diagnostic: seed-shaped occlusion (grey cutout encodes silhouette & scale).
             bgo_u8 = rgb_u8.copy()
             bgo_u8[prot] = NEUTRAL
+
+            first_sw = swaps_by_sid[sid][0]
+            first_donor_entry = next(
+                e for e in donor_bank["entries"] if e["sample_id"] == first_sw["donor_id"]
+            )
+            tiled_u8, tiled_meta = build_tiled_bg_only_image(
+                rgb_u8,
+                content_np,
+                support_np,
+                dilation_px=dil,
+                fallback_donor_tile=donor_bank["tiles"][first_donor_entry["key"]],
+            )
+            if tiled_meta["source"] == "own_seed_free_tile":
+                tiled_own_count += 1
+            else:
+                tiled_donor_count += 1
 
             swap_views = []
             for sw in swaps_by_sid[sid][:n_swaps]:
@@ -2224,12 +2394,12 @@ def run_bg_swap_diagnostic(
                     gid,
                     donor_bank,
                     rng=None,
-                    dilation_px=4,
+                    dilation_px=dil,
                     fixed_swap=sw,
                 )
                 swap_views.append(sw_u8)
 
-            all_views = [neu_u8, bgo_u8, *swap_views]
+            all_views = [neu_u8, bgo_u8, tiled_u8, *swap_views]
             x_v = torch.cat([_to_x(v) for v in all_views], dim=0)
             c_v = c_t.expand(len(all_views), -1, -1, -1)
             with torch.inference_mode():
@@ -2249,9 +2419,13 @@ def run_bg_swap_diagnostic(
             bgo_flips += int(pv[1] != p_clean)
             bgo_js.append(_js_divergence_np(prob_clean, jv[1]))
 
+            tiled_ok += int(pv[2] == y_true)
+            tiled_flips += int(pv[2] != p_clean)
+            tiled_js.append(_js_divergence_np(prob_clean, jv[2]))
+
             fl_s, ac_s, js_s = [], [], []
             for k_sw in range(len(swap_views)):
-                p_sw, j_sw = int(pv[2 + k_sw]), jv[2 + k_sw]
+                p_sw, j_sw = int(pv[3 + k_sw]), jv[3 + k_sw]
                 fl_s.append(float(p_sw != p_clean))
                 ac_s.append(float(p_sw == y_true))
                 js_s.append(_js_divergence_np(prob_clean, j_sw))
@@ -2265,12 +2439,16 @@ def run_bg_swap_diagnostic(
 
         mean_area = float(np.mean(cam_bg_area)) if cam_bg_area else 0.0
         entry = {
-            "schema": 2,
+            "schema": 3,
             "key": model_spec.key,
             "display_name": model_spec.display_name,
             "encoder_key": model_spec.encoder_key,
             "split_fingerprint": split_fp,
             "best_sha256": best_sha,
+            "image_size": int(cfg.data.size),
+            "eval_view": "cropped",
+            "dilation_px": dil,
+            "view_fallback_count": view_fb_count,
             "total": len(val_rows),
             "eligible": eligible,
             "excluded_invalid_mask": excluded,
@@ -2282,12 +2460,25 @@ def run_bg_swap_diagnostic(
                 "neutral_fill_accuracy": neu_ok / max(1, eligible),
                 "neutral_fill_flip_rate": neu_flips / max(1, eligible),
                 "neutral_fill_mean_js": float(np.mean(neu_js)) if neu_js else 0.0,
+                "seed_shaped_occlusion_accuracy": bgo_ok / max(1, eligible),
+                "seed_shaped_occlusion_flip_rate": bgo_flips / max(1, eligible),
+                "seed_shaped_occlusion_mean_js": float(np.mean(bgo_js)) if bgo_js else 0.0,
                 "bg_only_accuracy": bgo_ok / max(1, eligible),
                 "bg_only_flip_rate": bgo_flips / max(1, eligible),
                 "bg_only_mean_js": float(np.mean(bgo_js)) if bgo_js else 0.0,
+                "seed_shaped_occlusion_note": (
+                    "Legacy bg_only paints neutral-128 over the dilated seed mask, creating a "
+                    "seed-shaped occlusion silhouette that encodes shape and scale."
+                ),
+                "tiled_bg_only_accuracy": tiled_ok / max(1, eligible),
+                "tiled_bg_only_flip_rate": tiled_flips / max(1, eligible),
+                "tiled_bg_only_mean_js": float(np.mean(tiled_js)) if tiled_js else 0.0,
+                "tiled_bg_own_tile_count": tiled_own_count,
+                "tiled_bg_donor_fallback_count": tiled_donor_count,
             },
             "cam_attribution": {
                 "cam_layer": model_spec.cam_layer_note,
+                "dilation_px": dil,
                 "bg_area_frac": mean_area,
                 "mean_signed_bg_mass_frac": float(
                     np.mean([np.mean(cam_signed[a]) for a in ATTRS if cam_signed[a]])
@@ -2369,7 +2560,7 @@ def run_photometric_diagnostic(
 
         meta_p = res_dir / "metadata.json"
         cfg = Config.model_validate(json.loads(meta_p.read_text())["identity"]["config"])
-        enc_spec = ENCODERS[model_spec.encoder_key]
+        enc_spec = ALL_ENCODERS[model_spec.encoder_key]
 
         initialize(cfg)
         ck = torch.load(best_pt, map_location="cpu", weights_only=True)
@@ -2387,15 +2578,26 @@ def run_photometric_diagnostic(
         cond_js: dict[str, list[float]] = {c: [] for c in cond_names}
         cond_nll: dict[str, list[float]] = {c: [] for c in cond_names}
         cond_clip: dict[str, list[float]] = {c: [] for c in cond_names}
+        view_fb_count = 0
 
         def _to_x(arr_u8: np.ndarray, *, target_dev: str = dev, enc=enc_spec) -> torch.Tensor:
             t = torch.from_numpy(np.array(arr_u8, copy=True)).permute(2, 0, 1).float() / 255.0
             return normalize(t, enc.mean, enc.std).unsqueeze(0).to(target_dev)
 
+        rec_root = record_dir(root, cfg.data.cache_version)
         for row in val_rows:
+            sid = str(row["sample_id"])
             y_true = joint_id([row[a] for a in ATTRS], ATTRS)
+            rec_meta = json.loads((rec_root / f"{sid}.json").read_text())
+            has_valid_loc = bool(rec_meta["color_valid"][0]) and not bool(rec_meta["reason"])
+            if has_valid_loc:
+                native_key = "cropped"
+            else:
+                native_key = "uncropped"
+                view_fb_count += 1
+
             img, fg_u8, rec = read_native_view_and_fg(
-                root, cfg.data.cache_version, row, index, "uncropped"
+                root, cfg.data.cache_version, row, index, native_key
             )
             rgb_u8, content_np = deterministic_letterbox_rgb(
                 img, cfg.data.size, enc_spec.interpolation
@@ -2462,11 +2664,14 @@ def run_photometric_diagnostic(
                 non_id_flips.append(flp)
 
         entry = {
-            "schema": 2,
+            "schema": 3,
             "key": model_spec.key,
             "display_name": model_spec.display_name,
             "split_fingerprint": split_fp,
             "best_sha256": best_sha,
+            "image_size": int(cfg.data.size),
+            "eval_view": "cropped",
+            "view_fallback_count": view_fb_count,
             "samples": len(val_rows),
             "mean_perturbed_accuracy": float(np.mean(non_id_accs)) if non_id_accs else 0.0,
             "mean_perturbed_flip_rate": float(np.mean(non_id_flips)) if non_id_flips else 0.0,
@@ -2588,16 +2793,37 @@ def build_report_and_zip(
     root = Path(root).resolve()
     r_root = Path(results_base).resolve() if results_base is not None else confined(root, "results")
     r_root.mkdir(parents=True, exist_ok=True)
-    out_zip = zip_path or confined(root, "no-upload/seedra-matched-baselines-review.zip")
+    out_zip = zip_path or confined(root, "no-upload/seedra-224-review.zip")
     out_zip.parent.mkdir(parents=True, exist_ok=True)
 
     ordered_keys = [m.key for m in MODEL_SPECS if m.key in evals_by_key]
 
-    # Paired bootstrap contrasts: SEEDRA minus each of the 7 matched baselines.
+    # Collect contemporaneous per-run provenance from each model's own metadata.json.
+    per_model_provenance: dict[str, dict[str, object]] = {}
+    for key in ordered_keys:
+        mp = r_root / key / "metadata.json"
+        if mp.is_file():
+            md = json.loads(mp.read_text())
+            ident = md.get("identity", {})
+            per_model_provenance[key] = {
+                "run_id": md.get("id"),
+                "created": md.get("created"),
+                "size": ident.get("config", {}).get("data", {}).get("size"),
+                "validation_view": ident.get(
+                    "validation_view", "cropped_rgb_with_original_fallback"
+                ),
+                "view_cam_base": ident.get("view_cam_base"),
+                "epochs": ident.get("config", {}).get("training", {}).get("epochs"),
+                "patience": ident.get("config", {}).get("training", {}).get("patience"),
+            }
+
+    # Paired bootstrap contrasts: SEEDRA minus matched ConvNeXt-Tiny (primary) + 6 exploratory baselines.
+    primary_right = "seedra"
+    primary_left = "convnext_tiny"
     contrasts: dict[str, dict[str, object]] = {}
     per_class_diff_primary: list[dict[str, object]] = []
-    if "seedra" in evals_by_key:
-        er = evals_by_key["seedra"]
+    if primary_right in evals_by_key:
+        er = evals_by_key[primary_right]
         rr = sorted(er["records"], key=lambda x: x["sample_id"])
         sids_r = [x["sample_id"] for x in rr]
         y_arr = np.array([x["truth"] for x in rr], dtype=int)
@@ -2609,8 +2835,8 @@ def build_report_and_zip(
         br_r = np.sum((oh - probr) ** 2, axis=1)
         g_list = [str(groups.get(s, s)) for s in sids_r]
 
-        for mspec in MODEL_SPECS[1:]:
-            if mspec.key not in evals_by_key:
+        for mspec in MODEL_SPECS:
+            if mspec.key == primary_right or mspec.key not in evals_by_key:
                 continue
             el = evals_by_key[mspec.key]
             rl = sorted(el["records"], key=lambda x: x["sample_id"])
@@ -2634,7 +2860,7 @@ def build_report_and_zip(
             outcome = (
                 "tie" if abs(acc_d) < 1e-12 else ("seedra_win" if acc_d > 0 else "baseline_win")
             )
-            tier = "primary" if mspec.key == "convnext_dino" else "exploratory"
+            tier = "primary" if mspec.key == primary_left else "exploratory"
             per_cls_split = []
             for c in range(8):
                 mc = y_arr == c
@@ -2651,17 +2877,27 @@ def build_report_and_zip(
                         "delta_recall": (sr_ok - bl_ok) / max(1, sup),
                     }
                 )
-            if mspec.key == "convnext_dino":
+            if mspec.key == primary_left:
                 per_class_diff_primary = per_cls_split
 
-            contrasts[f"seedra_minus_{mspec.key}"] = {
+            bu_r = er.get("bad_usta", {}).get("joint_recall")
+            bu_l = el.get("bad_usta", {}).get("joint_recall")
+            bu_delta = float(bu_r - bu_l) if (bu_r is not None and bu_l is not None) else None
+            qerr_delta = int(
+                er["quality_errors"]["total_quality_errors"]
+                - el["quality_errors"]["total_quality_errors"]
+            )
+
+            contrasts[f"{primary_right}_minus_{mspec.key}"] = {
                 "tier": tier,
-                "right": "seedra",
+                "right": primary_right,
                 "left": mspec.key,
                 "left_display_name": mspec.display_name,
-                "same_backbone": mspec.key == "convnext_dino",
+                "same_backbone": mspec.key == primary_left,
                 "outcome": outcome,
                 "correct_delta": int(er["correct"] - el["correct"]),
+                "quality_error_delta": qerr_delta,
+                "bad_usta_joint_recall_delta": bu_delta,
                 "per_class_split": per_cls_split,
                 **boot,
             }
@@ -2720,6 +2956,18 @@ def build_report_and_zip(
                 "crop_acc": round(float(att["crop_type"]["from_joint"]["accuracy"]), 6),
                 "quality_acc": round(float(att["quality"]["from_joint"]["accuracy"]), 6),
                 "quality_errors": ev["quality_errors"]["total_quality_errors"],
+                "bad_usta_joint_recall": (
+                    round(float(ev["bad_usta"]["joint_recall"]), 6)
+                    if ev.get("bad_usta", {}).get("joint_recall") is not None
+                    else ""
+                ),
+                "bad_usta_category_recall": (
+                    round(float(ev["bad_usta"]["category_recall"]), 6)
+                    if ev.get("bad_usta", {}).get("category_recall") is not None
+                    else ""
+                ),
+                "eval_view": ev.get("eval_view", "original"),
+                "val_fallbacks": ev.get("fallback_count", 0),
                 "nll": round(float(cal["nll"]), 6),
                 "brier": round(float(cal["brier"]), 6),
                 "ece": round(float(cal["ece"]), 6),
@@ -2762,8 +3010,16 @@ def build_report_and_zip(
     )
 
     summary_json = {
-        "schema": 2,
+        "schema": 3,
+        "campaign": "seedra_224_8model_v1",
         "cohort": "development_validation",
+        "exploratory_only": True,
+        "multiple_comparison_policy": (
+            "Primary architectural contrast is seedra minus convnext_tiny (same backbone, unadjusted 95% "
+            "group-bootstrap CI). The six cross-backbone baseline contrasts are exploratory; any inferential "
+            "claim across them requires Holm-Bonferroni family-wise adjustment across m=6 exploratory pairs "
+            "(nominal alpha/m = 0.05/6 = 0.00833 for the smallest p-value)."
+        ),
         "generated_utc": _utc(),
         "split_version": SPLIT_VERSION,
         "split_fingerprint": preflight_info["split_fingerprint"],
@@ -2771,6 +3027,7 @@ def build_report_and_zip(
         "holdout_sha256": HOLDOUT_SHA256,
         "native_index_sha256": NATIVE_INDEX_SHA256,
         "training_policy": policy.to_dict(),
+        "per_model_provenance": per_model_provenance,
         "models_completed": len(ordered_keys),
         "unique_models": ordered_keys,
         "seedra_target": {"ratio": 0.90, "min_correct": SEEDRA_TARGET_CORRECT, "total": TARGET_VAL},
@@ -2782,32 +3039,43 @@ def build_report_and_zip(
     }
     runs.put_json(r_root / "summary.json", summary_json)
 
-    # Render comprehensive REPORT.md covering EVERY requirement in SEEDRA-matched-baselines.md.
+    # Render comprehensive REPORT.md.
+    first_prov = per_model_provenance.get(ordered_keys[0], {}) if ordered_keys else {}
+    rec_size = first_prov.get("size") or policy.size
+    rec_cam = first_prov.get("view_cam_base") or VIEW_CAM_BASE
+    rec_epochs = first_prov.get("epochs") or policy.epochs
+    rec_patience = first_prov.get("patience") or policy.patience
     lines: list[str] = [
-        "# SEEDRA + Seven Matched Baselines — Development Validation Report",
+        "# SEEDRA 224×224 Eight-Model Campaign — Development Validation Report",
         "",
-        "> **Cohort Label:** **DEVELOPMENT VALIDATION ONLY** (`classification_v3_70_15_15`, `n=757`, mixed-wave full-frame RGB, single seed `42`).",
-        "> This validation set includes previously seen development images (505 parent val + 252 whole-group additions from parent train). The prior seven-model evaluation used this 758-image test holdout (`91f2252f…`, 7 closed events in `outputs/confirmatory/access.jsonl`); this new campaign preserves test membership unchanged, performs no new test inference, and leaves historical records and the access ledger intact. Single-seed intervals reflect 1,000-draw whole-similarity-group resampling on development validation, not seed variance or independent confirmatory generalization.",
+        "> **Cohort Label:** **DEVELOPMENT VALIDATION ONLY** (`classification_v3_70_15_15`, `n=757`, deterministic cached cropped RGB with local background and full-frame localization fallback kept in denominator, single seed `42`).",
+        "> This validation set includes previously seen development images (505 parent val + 252 whole-group additions from parent train). The prior seven-model evaluation used this 758-image test holdout (`91f2252f…`, 7 closed events in `outputs/confirmatory/access.jsonl`); this campaign preserves test membership unchanged, performs no new test inference, and leaves historical records and the access ledger intact. Single-seed intervals reflect 1,000-draw whole-similarity-group resampling on development validation, not seed variance or independent confirmatory generalization.",
+        "> **Scope & Non-Comparability:** Classifiers accept pre-cropped RGB with localization as an upstream dependency for full photographs. **Do not infer an architecture gain by comparing this 224×224 campaign to historical 512×512 runs.**",
         "",
         f"- **Generated (UTC):** `{_utc()}`",
         f"- **Code digest:** `{code_digest(root)}`",
         f"- **Split:** `{SPLIT_VERSION}` (`{preflight_info['split_fingerprint']}`), parent `classification_v2` (`{PARENT_FINGERPRINT}`), `native_union_v1` (`{NATIVE_INDEX_SHA256}`)",
-        f"- **Recipe:** `512×512`, `BF16`, AdamW (backbone `5e-5`, head `5e-4`, wd `0.03`), effective batch `{policy.effective_batch}`, max `{policy.epochs}` epochs, patience `{policy.patience}`, seed `{policy.seed}`, CAM base `{VIEW_CAM_BASE['original']}` orig / `{VIEW_CAM_BASE['cropped']}` crop / `{VIEW_CAM_BASE['segmented']}` seg (cosine decay to `0` at epoch `{policy.epochs}`)",
+        f"- **Recorded Recipe (from per-run metadata):** `{rec_size}×{rec_size}`, `BF16`, AdamW (backbone `5e-5`, head `5e-4`, wd `0.03`), effective batch `{policy.effective_batch}`, max `{rec_epochs}` epochs, patience `{rec_patience}`, seed `{policy.seed}`, CAM base `{rec_cam['original']}` orig / `{rec_cam['cropped']}` crop / `{rec_cam['segmented']}` seg (cosine decay to `0` at epoch `{rec_epochs}`, dilation `2 px` at `224×224`)",
         f"- **SEEDRA Predeclared Target:** `>= 90.0%` joint validation accuracy (`>= {SEEDRA_TARGET_CORRECT}/{TARGET_VAL}` correct at the selected checkpoint)",
         f"- **Region derivation note (SEEDRA):** {REGION_DERIVATION_NOTE}",
         "",
-        "## 1. Development Validation Table (Full Original RGB, n=757)",
-        "| # | Model | Key | Best Ep | Done | Correct/757 | Acc (95% CI) | Macro-F1 (95% CI) | Bal. Acc | Lic/Crop/Qual | Qual Err | NLL | Brier | ECE | Mask IoU | Batch (BN) | Time (s) | VRAM |",
-        "|---:|---|---|---:|---:|---:|---|---|---:|---|---:|---:|---:|---:|---:|---|---:|---:|",
+        "## 1. Development Validation Table (Deterministic Cropped RGB, n=757)",
+        "| # | Model | Key | Best Ep | Done | Correct/757 | Acc (95% CI) | Macro-F1 (95% CI) | Bal. Acc | Lic/Crop/Qual | Qual Err | Bad Usta Rec (Jnt/Cat) | NLL | Brier | ECE | Mask IoU | Batch (BN) | Time (s) | VRAM |",
+        "|---:|---|---|---:|---:|---:|---|---|---:|---|---:|---|---:|---:|---:|---:|---|---:|---:|",
     ]
     for r in summary_rows:
         miou_s = f"{r['mask_iou']:.4f}" if r["mask_iou"] != "" else "—"
         vram_s = f"{r['peak_vram_gib']:.2f}G" if r["peak_vram_gib"] is not None else "n/a"
         bn_s = f"{r['batch']}×{r['accumulation']} (BN={r['bn_layers']})"
+        bu_s = (
+            f"{r['bad_usta_joint_recall']:.4f}/{r['bad_usta_category_recall']:.4f}"
+            if r["bad_usta_joint_recall"] != ""
+            else "—"
+        )
         flag = (
             " ✓"
-            if (r["key"] == "seedra" and r["meets_90pct"])
-            else (" ✗" if r["key"] == "seedra" else "")
+            if (r["key"] == primary_right and r["meets_90pct"])
+            else (" ✗" if r["key"] == primary_right else "")
         )
         lines.append(
             f"| {r['order']} | {r['display_name']} | `{r['key']}` | {r['best_epoch']} | {r['epochs_completed']} | "
@@ -2815,7 +3083,7 @@ def build_report_and_zip(
             f"{r['accuracy']:.4f} [{r['acc_ci_low']:.4f}, {r['acc_ci_high']:.4f}] | "
             f"{r['macro_f1_all']:.4f} [{r['f1_ci_low']:.4f}, {r['f1_ci_high']:.4f}] | "
             f"{r['balanced_accuracy']:.4f} | {r['license_acc']:.3f}/{r['crop_acc']:.3f}/{r['quality_acc']:.3f} | "
-            f"{r['quality_errors']} | {r['nll']:.4f} | {r['brier']:.4f} | {r['ece']:.4f} | "
+            f"{r['quality_errors']} | {bu_s} | {r['nll']:.4f} | {r['brier']:.4f} | {r['ece']:.4f} | "
             f"{miou_s} | {bn_s} | {r['train_seconds']} | {vram_s} |"
         )
 
@@ -2823,16 +3091,22 @@ def build_report_and_zip(
         [
             "",
             "## 2. Paired Comparisons (SEEDRA minus Baseline, 1,000 Group-Bootstrap Draws)",
-            "- **Primary architectural comparison:** `seedra` vs `convnext_dino` (identical backbone; joint validation accuracy delta primary, macro-F1 at same checkpoint).",
-            "- **Exploratory system comparisons:** `seedra` vs the 6 other backbones (different pretraining, dropout, normalization, mask supervision, and CAM layers; avoid general superiority claims from single-seed results).",
+            f"- **Primary architectural comparison:** `{primary_right}` vs `{primary_left}` (identical `convnext_tiny` backbone; unadjusted 95% group-bootstrap CI).",
+            "- **Exploratory cross-backbone comparisons:** `seedra` vs the 6 remaining baselines (`m=6`); any inferential claim across exploratory pairs requires Holm–Bonferroni family-wise adjustment (`α/6 = 0.00833` for the smallest p-value). Single-seed dev intervals do not establish external generalization.",
             "",
-            "| Tier | Comparison | Outcome | Δ Correct | Acc Δ (95% CI) | Macro-F1 Δ (95% CI) | NLL Δ (95% CI) | Brier Δ (95% CI) |",
-            "|---|---|---|---:|---|---|---|---|",
+            "| Tier | Comparison | Outcome | Δ Correct | Δ Qual Err | Δ Bad Usta Rec | Acc Δ (95% CI) | Macro-F1 Δ (95% CI) | NLL Δ (95% CI) | Brier Δ (95% CI) |",
+            "|---|---|---|---:|---:|---:|---|---|---|---|",
         ]
     )
     for ck, cv in contrasts.items():
+        bu_d_s = (
+            f"{cv['bad_usta_joint_recall_delta']:+.4f}"
+            if cv.get("bad_usta_joint_recall_delta") is not None
+            else "—"
+        )
         lines.append(
             f"| **{cv['tier']}** | `{ck}` | `{cv['outcome']}` | {cv['correct_delta']:+d} | "
+            f"{cv['quality_error_delta']:+d} | {bu_d_s} | "
             f"{cv['accuracy_delta']:+.4f} [{cv['accuracy_ci95'][0]:+.4f}, {cv['accuracy_ci95'][1]:+.4f}] | "
             f"{cv['macro_f1_delta']:+.4f} [{cv['macro_f1_ci95'][0]:+.4f}, {cv['macro_f1_ci95'][1]:+.4f}] | "
             f"{cv['nll_delta']:+.4f} [{cv['nll_ci95'][0]:+.4f}, {cv['nll_ci95'][1]:+.4f}] | "
@@ -2843,8 +3117,8 @@ def build_report_and_zip(
         lines.extend(
             [
                 "",
-                "### Primary Contrast (`seedra` − `convnext_dino`) Split Across the 8 Joint Classes",
-                "| Joint Class | Support | SEEDRA Correct | ConvNeXt-DINO Correct | Δ Correct | Δ Recall |",
+                f"### Primary Contrast (`{primary_right}` − `{primary_left}`) Split Across the 8 Joint Classes",
+                f"| Joint Class | Support | `{primary_right}` Correct | `{primary_left}` Correct | Δ Correct | Δ Recall |",
                 "|---:|---:|---:|---:|---:|---:|",
             ]
         )
@@ -2876,7 +3150,7 @@ def build_report_and_zip(
         ]
     )
     for ms in MODEL_SPECS:
-        enc = ENCODERS[ms.encoder_key]
+        enc = ALL_ENCODERS[ms.encoder_key]
         lines.append(
             f"| `{ms.key}` | `{ms.encoder_key}` | {ms.pretraining} | "
             f"`{list(enc.mean)}` / `{list(enc.std)}`, `{enc.interpolation}` | "
@@ -2916,10 +3190,10 @@ def build_report_and_zip(
             [
                 "",
                 "## 6. Separate Paired Background-Swap & Grad-CAM Diagnostic (Training-Only Donors)",
-                "- *Kept strictly separate from clean validation and checkpoint selection. Reports both flip rates AND absolute perturbed accuracy; Grad-CAM background mass is reported separately without post-hoc equalization.*",
+                "- *Kept strictly separate from clean validation and checkpoint selection. Reports both flip rates AND absolute perturbed accuracy; Grad-CAM background mass is reported separately without post-hoc equalization. Legacy `bg_only` is labeled **Seed-Shaped Occl.** because neutral-128 foreground masking encodes silhouette shape/scale; **Tiled BG-Only** is the shape-independent seed-free tile control.*",
                 "",
-                "| Key | Elig/Excl | Clean Acc | 3-Swap Acc | 3-Swap Flip | Swap JS | Neutral Acc (Flip) | BG-Only Acc (Flip) | Signed CAM BG | Pos CAM BG |",
-                "|---|---:|---:|---:|---:|---:|---|---|---:|---:|",
+                "| Key | Elig/Excl | Dil | Clean Acc | 3-Swap Acc | 3-Swap Flip | Swap JS | Neutral Acc (Flip) | Seed-Shaped Occl. Acc (Flip) | Tiled BG-Only Acc (Flip) | Signed CAM BG | Pos CAM BG |",
+                "|---|---:|---:|---:|---:|---:|---:|---|---|---|---:|---:|",
             ]
         )
         for key in ordered_keys:
@@ -2928,12 +3202,17 @@ def build_report_and_zip(
                 continue
             b = entry["behavioral"]
             c = entry["cam_attribution"]
+            t_acc = b.get("tiled_bg_only_accuracy")
+            t_flp = b.get("tiled_bg_only_flip_rate")
+            tiled_s = f"{t_acc:.4f} ({t_flp:.4f})" if t_acc is not None else "—"
             lines.append(
                 f"| `{key}` | {entry['eligible']}/{entry['excluded_invalid_mask']} | "
+                f"{entry.get('dilation_px', 4)}px | "
                 f"{b['clean_accuracy']:.4f} | {b['swap_mean_accuracy']:.4f} | "
                 f"{b['swap_mean_flip_rate']:.4f} | {b['swap_mean_js']:.4f} | "
                 f"{b['neutral_fill_accuracy']:.4f} ({b['neutral_fill_flip_rate']:.4f}) | "
                 f"{b['bg_only_accuracy']:.4f} ({b['bg_only_flip_rate']:.4f}) | "
+                f"{tiled_s} | "
                 f"{c['mean_signed_bg_mass_frac']:.4f} | {c['mean_pos_bg_mass_frac']:.4f} |"
             )
 
@@ -3049,7 +3328,7 @@ def build_report_and_zip(
         cfg_y = r_root / k / "config.yaml"
         if cfg_y.is_file():
             entries[f"per_model/{k}/config.yaml"] = _scrub(cfg_y.read_text(), root).encode("utf-8")
-        for png in ("training_curve.png", "confusion_matrix.png"):
+        for png in ("training_curve.png", "confusion_matrix.png", "reliability_diagram.png"):
             pp = r_root / k / png
             if pp.is_file():
                 entries[f"per_model/{k}/{png}"] = pp.read_bytes()
@@ -3075,7 +3354,7 @@ def build_report_and_zip(
         manifest_lines.append(f"{d}  {name}")
     entries["MANIFEST.sha256"] = ("\n".join(manifest_lines) + "\n").encode("utf-8")
     entries["manifest.json"] = canonical(
-        {"schema": 2, "campaign": "seedra_matched_baselines_8model_v1", "files": manifest_map}
+        {"schema": 3, "campaign": "seedra_224_8model_v1", "files": manifest_map}
     ).encode("utf-8")
 
     with (
@@ -3147,8 +3426,13 @@ def run_smoke(
         **{str(r["sample_id"]): "val" for r in smoke_val},
     }
 
+    gpu_total_gib = (
+        round(torch.cuda.get_device_properties(0).total_memory / 2**30, 2)
+        if torch.cuda.is_available()
+        else None
+    )
     per_model: dict[str, object] = {}
-    with tempfile.TemporaryDirectory(prefix="seedra_8model_smoke_") as tmp_s:
+    with tempfile.TemporaryDirectory(prefix="seedra_224_smoke_") as tmp_s:
         tmp_dir = Path(tmp_s)
         m_base = tmp_dir / "models"
         r_base = tmp_dir / "results"
@@ -3167,6 +3451,7 @@ def run_smoke(
                 epochs=1,
                 patience=1,
                 size=policy.size,
+                view="cropped",
                 seed=policy.seed,
                 workers=0,
                 device="cuda",
@@ -3180,10 +3465,19 @@ def run_smoke(
                 .to("cuda")
                 .train()
             )
+            total_params = sum(p.numel() for p in cam_m.parameters())
+            trainable_params = sum(p.numel() for p in cam_m.parameters() if p.requires_grad)
             items = []
             for r in smoke_train[:2]:
                 it = apply_rgb_transforms(
-                    root, rcfg, r, index, policy=policy.augment, epoch=1, force_branch="intact"
+                    root,
+                    rcfg,
+                    r,
+                    index,
+                    policy=policy.augment,
+                    epoch=1,
+                    force_branch="intact",
+                    force_view="cropped",
                 )
                 it["attributes"] = {a: VOCAB[a].index(r[a]) for a in ATTRS}
                 items.append(it)
@@ -3250,21 +3544,30 @@ def run_smoke(
             # Reload from HF directory (model.safetensors + config.json) & verify RGB inference!
             pred = load_rgb_predictor(m_base / spec.key, device="cuda")
             sample_img, _, _ = read_native_view_and_fg(
-                root, "native_union_v1", smoke_val[0], index, "uncropped"
+                root, "native_union_v1", smoke_val[0], index, "cropped"
             )
             p_out = pred(sample_img)
             assert abs(sum(p_out["joint_probabilities"]) - 1.0) < 1e-5
             del pred
             torch.cuda.empty_cache()
 
+            peak_vram = bp["peak_probe_vram_gib"]
             per_model[spec.key] = {
                 "order": spec.order,
                 "encoder_key": spec.encoder_key,
+                "total_params": total_params,
+                "trainable_params": trainable_params,
                 "weights_tested": "pinned_pretrained" if w_avail else "untrained_architecture_only",
                 "safe_batch_policy": f"{bp['batch']}x{bp['accumulation']}={bp['effective_batch']}",
-                "probe_peak_vram_gib": bp["peak_probe_vram_gib"],
+                "probe_peak_vram_gib": peak_vram,
+                "vram_headroom_gib": (
+                    round(gpu_total_gib - peak_vram, 2)
+                    if (gpu_total_gib is not None and peak_vram is not None)
+                    else None
+                ),
                 "bn_layers": bp["bn_layer_count"],
                 "cam_grid": tel_c["grid_hw"],
+                "dilation_px": tel_c["dilation_px"],
                 "cam_only_nz_params": nz_params,
                 "cam_only_all_finite": all_fin,
                 "hf_bundle_ok": (m_base / spec.key / "model.safetensors").is_file()
@@ -3277,6 +3580,8 @@ def run_smoke(
     return {
         "status": "ok",
         "smoke_isolated": True,
+        "gpu": pf["gpu"],
+        "gpu_total_vram_gib": gpu_total_gib,
         "split_version": SPLIT_VERSION,
         "split_fingerprint": split_fp,
         "missing_pretrained_fetch_commands": pf["missing_fetch_commands"],
@@ -3317,7 +3622,7 @@ def _preview_queue(
             policy.accum_override or bp.get("accumulation", max(1, policy.effective_batch // b))
         )
         w_info = pf["encoder_weights"][spec.encoder_key]
-        enc = ENCODERS[spec.encoder_key]
+        enc = ALL_ENCODERS[spec.encoder_key]
         plan_rows.append(
             {
                 "order": spec.order,
@@ -3328,6 +3633,11 @@ def _preview_queue(
                 "head_type": spec.head_type,
                 "mask_loss": bool(spec.mask_loss and policy.mask_loss),
                 "cosine_cam": bool(policy.cosine_cam),
+                "view_cam_base": (
+                    dict(VIEW_CAM_BASE)
+                    if policy.cosine_cam
+                    else {"original": 0.0, "cropped": 0.0, "segmented": 0.0}
+                ),
                 "class_weights": bool(policy.class_weights),
                 "normalization": {
                     "mean": list(enc.mean),
@@ -3339,8 +3649,13 @@ def _preview_queue(
                 "weights_available": w_info["available"],
                 "fetch_command": None if w_info["available"] else w_info["fetch_command"],
                 "batch": f"{b}x{a}={b * a}",
+                "size": policy.size,
+                "eval_view": "cropped",
                 "epochs": policy.epochs,
                 "patience": policy.patience,
+                "lr_schedule": "cosine",
+                "lr_horizon_epochs": policy.epochs,
+                "cam_horizon_epochs": policy.epochs,
                 "status": st,
                 "hf_model_dir": str(hf_dir.relative_to(root))
                 if hf_dir.is_relative_to(root)
@@ -3350,18 +3665,38 @@ def _preview_queue(
                 else str(res_dir),
             }
         )
+    r_rel = (
+        str(Path(results_base).resolve().relative_to(root))
+        if (results_base is not None and Path(results_base).resolve().is_relative_to(root))
+        else "results"
+    )
     return {
         "mode": "dry_run",
+        "campaign": "seedra_224_8model_v1",
         "writes": False,
         "split_version": SPLIT_VERSION,
         "split_fingerprint": pf["split_fingerprint"],
         "split_counts": pf["split_counts"],
         "training_policy": policy.to_dict(),
+        "view_cam_base": dict(VIEW_CAM_BASE),
+        "dilation_px": scale_dilation_px(policy.size, 4),
+        "schedule": {
+            "epochs": policy.epochs,
+            "patience": policy.patience,
+            "lr_schedule": "cosine",
+            "lr_warmup_frac": 0.075,
+            "lr_backbone": 5e-5,
+            "lr_head": 5e-4,
+            "lr_horizon_epochs": policy.epochs,
+            "cam_schedule": "cosine",
+            "cam_horizon_epochs": policy.epochs,
+            "view_cam_base": dict(VIEW_CAM_BASE),
+        },
         "models": plan_rows,
         "missing_fetch_commands": pf["missing_fetch_commands"],
-        "expected_report": "results/REPORT.md",
-        "expected_summary_csv": "results/summary.csv",
-        "expected_review_zip": "no-upload/seedra-matched-baselines-review.zip",
+        "expected_report": f"{r_rel}/REPORT.md",
+        "expected_summary_csv": f"{r_rel}/summary.csv",
+        "expected_review_zip": "no-upload/seedra-224-review.zip",
     }
 
 
@@ -3380,7 +3715,6 @@ def run_queue(
 ) -> dict[str, object]:
     """Top-level entry point called by src/train.py."""
     root = Path(root).resolve()
-    pol = policy if policy is not None else TrainingPolicy()
 
     if smoke and dry_run:
         raise ValueError("cannot combine --smoke and --dry-run")
@@ -3398,6 +3732,8 @@ def run_queue(
                 seen.add(spec.key)
                 selected.append(spec)
 
+    pol = policy if policy is not None else TrainingPolicy()
+
     if dry_run:
         return _preview_queue(
             root, selected, pol, models_base=models_base, results_base=results_base
@@ -3413,8 +3749,8 @@ def run_queue(
         pf = preflight(
             root,
             selected_specs=selected,
-            require_gpu=True,
-            verify_weight_hashes=True,
+            require_gpu=not evaluate_only,
+            verify_weight_hashes=not evaluate_only,
             auto_publish_split=False,
         )
         if not pf["ok"]:
@@ -3427,34 +3763,35 @@ def run_queue(
         )
         test_ids = {s for s, p in mapping.items() if p == "test"}
 
-        # Persist split_audit.json and study_settings.json cleanly under results/.
-        runs.put_json(
-            r_root / "split_audit.json",
-            {
-                "version": SPLIT_VERSION,
-                "fingerprint": split_fp,
-                "parent_version": PARENT_VERSION,
-                "parent_fingerprint": PARENT_FINGERPRINT,
-                "holdout_sha256": HOLDOUT_SHA256,
-                "native_index_sha256": NATIVE_INDEX_SHA256,
-                "audit": audit,
-            },
-        )
-        runs.put_json(
-            r_root / "study_settings.json",
-            {
-                "schema": 2,
-                "campaign": "seedra_matched_baselines_8model_v1",
-                "code_digest": code_digest(root),
-                "split_version": SPLIT_VERSION,
-                "split_fingerprint": split_fp,
-                "training_policy": pol.to_dict(),
-                "view_cam_base": VIEW_CAM_BASE,
-                "transform_spec": TRANSFORM_SPEC,
-                "region_derivation": REGION_DERIVATION_NOTE,
-                "models": [m.to_dict() for m in MODEL_SPECS],
-            },
-        )
+        # NEVER overwrite training settings or batch policy during --evaluate-only!
+        if not evaluate_only:
+            runs.put_json(
+                r_root / "split_audit.json",
+                {
+                    "version": SPLIT_VERSION,
+                    "fingerprint": split_fp,
+                    "parent_version": PARENT_VERSION,
+                    "parent_fingerprint": PARENT_FINGERPRINT,
+                    "holdout_sha256": HOLDOUT_SHA256,
+                    "native_index_sha256": NATIVE_INDEX_SHA256,
+                    "audit": audit,
+                },
+            )
+            runs.put_json(
+                r_root / "study_settings.json",
+                {
+                    "schema": 3,
+                    "campaign": "seedra_224_8model_v1",
+                    "code_digest": code_digest(root),
+                    "split_version": SPLIT_VERSION,
+                    "split_fingerprint": split_fp,
+                    "training_policy": pol.to_dict(),
+                    "view_cam_base": VIEW_CAM_BASE,
+                    "transform_spec": TRANSFORM_SPEC,
+                    "region_derivation": REGION_DERIVATION_NOTE,
+                    "models": [m.to_dict() for m in MODEL_SPECS],
+                },
+            )
 
         # Determine which selected models actually have weights (or are already completed) before probing.
         runnable_specs: list[ModelSpec] = []
@@ -3480,17 +3817,20 @@ def run_queue(
                     f"Missing pinned pretrained weights for selected models. Fetch them first:\n  {cmds}"
                 )
 
-        # Resolve and persist safe batch policy per runnable model before training.
-        bp_map = ensure_batch_policy(
-            root,
-            runnable_specs if not evaluate_only else selected,
-            pol,
-            train_rows,
-            index,
-            results_base=results_base,
-            models_base=models_base,
-            persist=True,
-        )
+        # Resolve safe batch policy (strictly read-only during --evaluate-only!).
+        if evaluate_only:
+            bp_map = load_batch_policy(root, results_base=results_base).get("models", {})
+        else:
+            bp_map = ensure_batch_policy(
+                root,
+                runnable_specs,
+                pol,
+                train_rows,
+                index,
+                results_base=results_base,
+                models_base=models_base,
+                persist=True,
+            )
 
         train_results: list[dict[str, object]] = []
         completed_specs: list[ModelSpec] = []
@@ -3526,7 +3866,7 @@ def run_queue(
                 if (ckpt_dir / "best.pt").is_file():
                     completed_specs.append(spec)
 
-        # Evaluate ALL completed models present in results/ (combining into one unified report!).
+        # Evaluate ALL completed models present in results/.
         all_completed: list[ModelSpec] = []
         for spec in MODEL_SPECS:
             _, ckpt_dir, res_dir = _model_dirs(
@@ -3553,6 +3893,7 @@ def run_queue(
                 split_fp=split_fp,
                 models_base=models_base,
                 results_base=results_base,
+                refresh_hf=not evaluate_only,
             )
 
         bg_diag = (
@@ -3641,16 +3982,19 @@ __all__ = [
     "HISTORICAL_CONTEXT",
     "SEEDRA_TARGET_CORRECT",
     "VAL_METRICS_SCHEMA",
+    "VIEW_CAM_BASE",
     "TrainingPolicy",
     "build_report_and_zip",
     "check_encoder_weights",
     "code_digest",
+    "compute_bad_usta_recall",
     "compute_quality_errors",
     "cosine_cam_decay",
     "ensure_batch_policy",
     "evaluate_model_val",
     "inspect_all_encoder_weights",
     "load_batch_policy",
+    "make_cosine_lr_scheduler",
     "preflight",
     "run_bg_swap_diagnostic",
     "run_photometric_diagnostic",

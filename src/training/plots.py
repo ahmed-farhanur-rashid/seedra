@@ -135,9 +135,74 @@ def save_confusion_matrix(
     plt.close(fig)
 
 
+def save_reliability_diagram(
+    targets: list[int] | np.ndarray,
+    probs: list[list[float]] | np.ndarray,
+    out_path: Path,
+    *,
+    title: str,
+    ece: float | None = None,
+    n_bins: int = 10,
+) -> None:
+    """Save a 2-panel reliability diagram (calibration curve + confidence histogram)."""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    y = np.asarray(targets, dtype=np.int64)
+    p = np.asarray(probs, dtype=np.float64)
+    if len(y) == 0:
+        return
+    conf = p.max(axis=1)
+    pred = p.argmax(axis=1)
+    acc = (pred == y).astype(np.float64)
+
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    centers = 0.5 * (edges[:-1] + edges[1:])
+    bin_acc = np.zeros(n_bins, dtype=np.float64)
+    bin_cnt = np.zeros(n_bins, dtype=np.int64)
+    for b in range(n_bins):
+        lo, hi = edges[b], edges[b + 1]
+        mask = (conf >= lo) & (conf <= hi if b == n_bins - 1 else conf < hi)
+        bin_cnt[b] = int(mask.sum())
+        if bin_cnt[b] > 0:
+            bin_acc[b] = float(acc[mask].mean())
+
+    fig, (ax1, ax2) = plt.subplots(
+        2, 1, figsize=(6.2, 6.4), dpi=150, gridspec_kw={"height_ratios": [3, 1]}, sharex=True
+    )
+    ax1.plot(
+        [0, 1], [0, 1], linestyle="--", color="gray", linewidth=1.2, label="Perfect calibration"
+    )
+    nonempty = bin_cnt > 0
+    ax1.bar(
+        centers[nonempty],
+        bin_acc[nonempty],
+        width=1.0 / n_bins * 0.85,
+        color="steelblue",
+        alpha=0.8,
+        edgecolor="navy",
+        label="Observed accuracy",
+    )
+    ax1.set_ylabel("Accuracy")
+    ax1.set_ylim(0.0, 1.05)
+    ax1.grid(True, alpha=0.3)
+    ece_lbl = f" (ECE={ece:.4f})" if ece is not None else ""
+    ax1.set_title(f"{title}{ece_lbl}", fontsize=10, fontweight="bold")
+    ax1.legend(fontsize=8, loc="upper left")
+
+    ax2.bar(centers, bin_cnt, width=1.0 / n_bins * 0.85, color="slategray", alpha=0.75)
+    ax2.set_xlabel("Predicted Max-Class Confidence")
+    ax2.set_ylabel("Count")
+    ax2.grid(True, alpha=0.3)
+
+    fig.tight_layout()
+    fig.savefig(out_path, bbox_inches="tight")
+    plt.close(fig)
+
+
 __all__ = [
     "JOINT_SHORT_LABELS",
     "joint_class_labels",
     "save_confusion_matrix",
+    "save_reliability_diagram",
     "save_training_curve",
 ]
