@@ -1,36 +1,234 @@
 # SEEDRA
 
-SEEDRA studies whether local defects, seed structure and color help a single network predict three recorded attributes from an RGB photograph. The research team collected the primary images. Each prediction combines the recorded source category, crop and visible condition.
+**SEEDRA** (*Seed Evidence-Driven Regional Attention*) is a reproducible RGB-only multi-attribute seed classification framework. From a single colour photograph, one network jointly predicts three binary attributes — `license_status` (`unlicensed` / `licensed`), `crop_type` (`chichinga` / `usta`), and `quality` (`bad` / `good`) — forming 8 joint classes.
 
-**Study status · 22 December 2026**  The dataset audit and preprocessing studies are complete. Both independent preprocessing checks missed a geometric requirement. The team authorized classification research with those limitations. Neural classification results are pending.
+Revised SEEDRA predicts its own foreground support internally via a lightweight multi-scale FPN mask head, derives differentiable interior/boundary bands via soft erosion, extracts FP32 Lab/HSV foreground colour moments directly from RGB, and fuses multi-stage local-deviation, regional, deep, and colour tokens through 4-head cross-attention. At inference time, it accepts an ordinary RGB image with **zero** SAM, cached mask, or external metadata dependency.
 
-| Question | Where to look |
-|---|---|
-| What did the early controls and segmentation candidates score? | [Early experiments](results/early-experiments/) |
-| Why use these views, resolutions and models? What did the pilot show? | [Evidence and design choices](docs/evidence.md) |
-| How do we go from a photograph to eight class probabilities? | [Methods and equations](docs/methodology.md) |
-| Which runs answer which questions? | [Experiments and controls](docs/experiments.md) |
-| How do I reproduce a run or resume an interrupted job? | [Runbook](docs/runbook.md) |
+**Study status · 29 December 2026** — Dataset audit, `native_union_v1` preprocessing cache, deterministic 70/15/15 split (`classification_v3_70_15_15`), and the unified 8-model training/evaluation pipeline (`src/train.py`) are verified and ready for full training. Both earlier independent preprocessing checks (`segmentation_v1` and `proposal_union_v1 / independent_box_v1`) retain their historical FAIL decisions and are documented alongside the study.
 
 ![SEEDRA architecture](docs/figures/03-seedra.svg)
 
-## Data and scope
+| Question | Where to look |
+|---|---|
+| Early controls and segmentation candidate scores | [Archived early experiments](results/archive/early-experiments/) |
+| Evidence and design choices | [docs/evidence.md](docs/evidence.md) |
+| Methods, equations, and editable diagrams | [docs/methodology.md](docs/methodology.md) |
+| Experiment design and controls | [docs/experiments.md](docs/experiments.md) |
+| Historical runbook | [docs/runbook.md](docs/runbook.md) |
 
-Of 5,190 files, 5,050 were eligible after quarantine. The group-aware split assigns 3,787 images to training, 505 to validation and 758 to confirmatory evaluation. The [aggregate counts](docs/classification_v2.json) are public-facing. The primary images, specimen-level records, annotations and checkpoints remain private.
+---
 
-A source prediction concerns the supplied dataset label. Agricultural certification, viability and performance under other capture conditions require separate evidence.
+## Data Split & Scope
 
-## Reproduction
+Of **5,190** inventoried files, **5,050** are eligible after excluding **140** quarantined records (`648` eligible near-duplicate edges are kept strictly inside partitions; `0` cross-partition similarity groups).
 
-Python 3.12 runs the entry points under [scripts](scripts/). Edit [the shared recipe](configs/study.yaml) for one run or the entire study. [The comparison plan](configs/experiments.yaml) defines the scheduled differences, repeats and optional search. [Segmentation](configs/segmentation.yaml) is frozen. [Source](src/) and [tests](tests/) contain the implementation and checks. The full workflow requires the private data and frozen evidence described in the runbook. The synthetic example there can run without the seed photographs.
+| Split Version | Role | Train | Validation | Test (Holdout) | Distinct Groups (Tr / Va / Te) | Fingerprint |
+|---|---|---:|---:|---:|---|---|
+| **`classification_v3_70_15_15`** *(active in `src/train.py`)* | Active 70/15/15 split | **3,535** (70.0%) | **757** (15.0%) | **758** (15.0%) | `3,453 / 733 / 484` | `04c1d75e…` |
+| `classification_v2` *(frozen parent)* | Parent protocol for `native_union_v1` | 3,787 (75.0%) | 505 (10.0%) | 758 (15.0%) | `3,698 / 488 / 484` | `23fb2b5a…` |
 
-Preview the full 39-run schedule or a single proposed fit without writing training artifacts.
+- `classification_v3_70_15_15` preserves all 505 original validation images, moves 252 images (245 whole similarity groups, 6 multi-member; seed `20261215`) from parent training into validation to balance `joint_class × capture_wave`, keeps all 240 annotated training groups in training (264 annotated specimens total in development), and preserves the exact 758-image holdout (`91f2252f…`) untouched.
+- Aggregate counts for the parent split are published in [docs/classification_v2.json](docs/classification_v2.json). Primary images, specimen-level records, annotations, and checkpoints remain private.
+- Source predictions reflect the recorded dataset labels; agricultural certification, viability, and out-of-distribution generalization require separate evidence.
 
-```bash
-python scripts/train.py --all --dry-run
-python scripts/train.py --model A6 --view segmented --dry-run
+---
+
+## Eight-Model Matched-Baselines Suite
+
+All eight models train at `512 × 512`, `BF16`, deterministic CUDA, AdamW (backbone LR `5e-5`, head LR `5e-4`, weight decay `0.03`), effective batch `32` (`4 × 8`), max `50` epochs, early-stopping patience `12`, seed `42`, under identical keyed pre-normalization RGB data draws, inverse-square-root joint-class weighting, and cosine-decayed signed-magnitude Grad-CAM background supervision. Only `seedra` adds the learned FPN foreground head and `0.1` auxiliary mask loss.
+
+| Order | `--model` Key | Model | Registry Encoder | Head | Normalization (`mean` / `std`) |
+|---:|---|---|---|---|---|
+| 1 | `seedra` | Full revised SEEDRA | `convnext_dino` | FPN mask head + soft erosion + FP32 `P` + 4-head cross-attn | ImageNet (`bicubic`) |
+| 2 | `convnext_dino` | DINOv3 ConvNeXt-Base *(primary matched baseline)* | `convnext_dino` | 3 binary linear heads | ImageNet (`bicubic`) |
+| 3 | `convnext_v2` | ConvNeXt V2-Base | `convnext_v2` | 3 binary linear heads | ImageNet (`bicubic`) |
+| 4 | `dinov3_vit_base` | DINOv3 ViT-Base/16 | `dinov3_vit_base` | 3 binary linear heads | ImageNet (`bicubic`) |
+| 5 | `maxvit_base` | MaxViT-Base | `maxvit_base` | 3 binary linear heads | `0.5 / 0.5` (`bicubic`) |
+| 6 | `resnet50` | ResNet-50 | `resnet50` | 3 binary linear heads | ImageNet (`bicubic`) |
+| 7 | `tf_efficientnetv2_s` | EfficientNetV2-S | `tf_efficientnetv2_s` | 3 binary linear heads | `0.5 / 0.5` (`bicubic`) |
+| 8 | `swinv2_tiny` | Swin Transformer V2-Tiny | `swinv2_tiny` | 3 binary linear heads | ImageNet (`bicubic`) |
+
+---
+
+## Repository Layout
+
+```text
+seedra/
+├── configs/                  # Canonical study recipe, experiments plan, frozen production locks
+├── docs/                     # Methodology, evidence, runbook, editable SVG figures
+├── src/
+│   ├── train.py              # Unified CLI entry point for all 8 models
+│   ├── data/
+│   │   ├── split70.py        # Deterministic 70/15/15 split derivation & verified native_union_v1 binding
+│   │   └── augment.py        # Permanent toggleable augmentations, mixed-view sampler, donor bank & diagnostics
+│   ├── models/
+│   │   ├── revised_seedra.py # SEEDRA + 7 matched baselines, multi-architecture CAM, HF export & RGB predictor
+│   │   ├── registry.py       # Pinned timm encoder registry (frozen)
+│   │   └── pins.py           # Exact Hugging Face revisions & SHA-256 digests
+│   ├── training/
+│   │   ├── campaign.py       # 8-model queue runner, batch policy prober, evaluation, REPORT.md & review ZIP
+│   │   ├── dashboard.py      # Graphical Rich Live training dashboard
+│   │   └── plots.py          # Training curve & confusion matrix plots
+│   ├── crop/                 # Localization & crop validation
+│   ├── segmentation/         # SAM candidate generation & scoring
+│   └── evaluation/           # Metrics, calibration, paired group bootstrap
+├── scripts/                  # Core reusable data, weight-fetch, preprocessing & analysis utilities
+├── models/<model_key>/       # HuggingFace-ready model.safetensors, config.json, README.md + checkpoints/
+├── results/<model_key>/      # Per-model config.yaml, epoch_log.csv, val_metrics.json, predictions, diagnostics, PNGs
+│                             # Top-level results/{summary.csv, summary.json, split_audit.json, batch_policy.json, REPORT.md}
+├── outputs/                  # Gitignored local runtime caches, pinned pretrained weights & sealed audit ledgers
+└── tests/                    # Full automated test suite
 ```
 
-For a settings-only check without private data, use `python scripts/train.py --show-config`.
+---
 
-The [seven diagrams](docs/methodology.md#figures) have editable SVGs and one Python generator. Check the upstream weight terms before fetching a model.
+## Reproducibility
+
+### 1. Environment Setup
+
+Requires **Python 3.12** and an NVIDIA CUDA GPU supporting BF16 (verified on RTX 5070 Ti, 16 GiB).
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -e ".[dev]"
+
+# Optional extras (only needed if re-running SAM segmentation, RAW decoding, or Optuna tuning):
+# pip install -e ".[dev,segmentation,raw,search]"
+```
+
+### 2. Fetch Pinned Pretrained Encoders
+
+All encoders are pinned by exact Hugging Face revision and SHA-256 digest in [src/models/pins.py](src/models/pins.py) and downloaded offline into `outputs/pretrained/`. Training runs strictly with `HF_HUB_OFFLINE=1`. Check upstream weight licenses before fetching.
+
+```bash
+# Required for SEEDRA (#1) and primary matched baseline (#2):
+python scripts/fetch_encoder.py --model convnext_dino
+
+# Required for the six additional matched baselines (#3–#8):
+python scripts/fetch_encoder.py --model convnext_v2
+python scripts/fetch_encoder.py --model dinov3_vit_base
+python scripts/fetch_encoder.py --model maxvit_base
+python scripts/fetch_encoder.py --model resnet50
+python scripts/fetch_encoder.py --model tf_efficientnetv2_s
+python scripts/fetch_encoder.py --model swinv2_tiny
+
+# Dry-run any pin without downloading:
+python scripts/fetch_encoder.py --model convnext_dino --dry-run
+```
+
+### 3. Dataset Audit, 70/15/15 Split & Native Cache Verification
+
+```bash
+# Audit private dataset inventory & verify parent manifest/split:
+python scripts/audit_dataset.py audit --verify-existing
+python scripts/audit_dataset.py migration --dry-run
+
+# Build or verify the frozen native_union_v1 PNG & mask cache:
+python scripts/preprocess.py freeze --dry-run
+python scripts/preprocess.py build --dry-run
+python scripts/verify_dataset.py --device cuda
+
+# Derive / verify the 70/15/15 split (classification_v3_70_15_15) bound to native_union_v1:
+python -c "from pathlib import Path; from seedra.data.split70 import publish_split70, format_split_audit_report; print(format_split_audit_report(publish_split70(Path('.'))))"
+```
+
+*(Historical development-only preprocessing benchmark commands, preserved for auditability:)*
+
+```bash
+python scripts/segmentation.py status
+python scripts/crop_validation.py score --dry-run
+```
+
+### 4. Preflight, Dry-Run & Isolated GPU Smoke Test
+
+Before launching full training, check model status, preview the resolved plan (zero writes), or run the isolated scratch GPU smoke test across all 8 models (writes only to a temporary directory):
+
+```bash
+python src/train.py --status
+python src/train.py --dry-run
+python src/train.py --model seedra --dry-run
+python src/train.py --smoke
+```
+
+### 5. Training & Resuming Models
+
+Every command can also be invoked as `python -m seedra.train ...`. Repeating a command automatically skips completed compatible fits and resumes interrupted fits from the first uncommitted epoch while refusing silent restarts if the split, policy, or code identity changed.
+
+```bash
+# Train Full Revised SEEDRA alone (does not require fetching models #3–#8):
+python src/train.py --model seedra
+
+# Train all 8 models in canonical order (SEEDRA first):
+python src/train.py
+
+# Train any specific subset in order (e.g. primary comparison pair):
+python src/train.py --model seedra convnext_dino
+
+# Explicitly require resuming an interrupted fit:
+python src/train.py --model seedra --resume
+
+# Re-run validation, BG-swap + photometric diagnostics, plots, REPORT.md, and review ZIP only:
+python src/train.py --evaluate-only
+```
+
+#### Permanent Train-Time Augmentation & Loss Toggles
+
+All train-time augmentations and loss terms are **ON by default** (50% protected intact RGB; 50% eligible branch with 25% original / 25% crop / 50% segmented views and keyed fixed-order transforms) and can be disabled individually via CLI flags:
+
+```bash
+python src/train.py --model seedra \
+  --no-mixed-views \
+  --no-rotation \
+  --no-brightness \
+  --no-contrast \
+  --no-soft-shadow \
+  --no-colour-jitter \
+  --no-fg-color-norm \
+  --no-grayscale \
+  --no-class-weights \
+  --no-cam \
+  --no-mask-loss
+```
+
+Additional runtime overrides: `--epochs 50`, `--patience 12`, `--batch-size 4`, `--accum 8`, `--workers 8`, `--seed 42`, `--size 512`, `--models-dir PATH`, `--results-dir PATH`.
+
+### 6. Standalone RGB Inference (HuggingFace Bundle)
+
+Trained models export directly to `models/<model_key>/` (`model.safetensors`, `config.json`, `README.md`) and run on any colour photograph without SAM, masks, or dataset access:
+
+```python
+from pathlib import Path
+from PIL import Image
+from seedra.models.revised_seedra import load_rgb_predictor
+
+predictor = load_rgb_predictor(Path("models/seedra"), device="cuda")
+out = predictor(Image.open("example_seed.jpg"))
+print(out["prediction"], out["derived_attributes"], out["binary_probabilities"])
+```
+
+### 7. Additional Analysis, Profiling & Verification Utilities
+
+```bash
+# Profile synthetic tensors / bounded training check:
+python scripts/profile.py --training --dry-run
+
+# Inspect legacy runs, errors, calibration, or classical baselines:
+python scripts/analyze_results.py --help
+python scripts/evaluate.py --help
+python scripts/tune.py --dry-run
+
+# Format, lint, and run the automated test suite:
+ruff check src/ scripts/ tests/
+pytest -q tests/test_matched_baselines.py tests/test_final_protocol.py tests/test_config.py tests/test_seedra.py tests/test_progress.py tests/test_scripts.py tests/test_engine.py tests/test_metrics.py
+```
+
+---
+
+## Outputs & Review Artifacts
+
+- **`models/<model_key>/`** — Upload-ready Hugging Face bundle (`model.safetensors`, `config.json`, `README.md`) with resumable training state isolated under `models/<model_key>/checkpoints/{best.pt, last.pt}`.
+- **`results/<model_key>/`** — `config.yaml`, `epoch_log.csv` (including validation NLL), `history.json`, `val_metrics.json`, `val_predictions.csv`, `bg_swap_diagnostic.json`, `photometric_diagnostic.json`, `training_curve.png`, `confusion_matrix.png`, and atomic run state files.
+- **`results/`** — Combined `summary.csv`, `summary.json`, `split_audit.json`, `batch_policy.json`, `study_settings.json`, and `REPORT.md`.
+- **`no-upload/seedra-matched-baselines-review.zip`** — Sanitized, SHA-256-manifested review archive excluding raw images, test IDs, model weights, and local home paths.
