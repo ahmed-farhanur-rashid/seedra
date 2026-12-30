@@ -785,6 +785,146 @@ def coupled_multiseed_group_bootstrap(
     }
 
 
+def coupled_interaction_group_bootstrap(
+    y: np.ndarray,
+    groups: list[str],
+    a_high_by_seed: dict[int, dict[str, np.ndarray]],
+    a_low_by_seed: dict[int, dict[str, np.ndarray]],
+    b_high_by_seed: dict[int, dict[str, np.ndarray]],
+    b_low_by_seed: dict[int, dict[str, np.ndarray]],
+    *,
+    reps: int = VERIFICATION_BOOTSTRAP_REPS,
+    bootstrap_seed: int = VERIFICATION_BOOTSTRAP_SEED,
+) -> dict[str, object]:
+    """Coupled whole-group bootstrap for difference-in-differences (A_high - A_low) - (B_high - B_low).
+
+    Uses identical class-stratified whole-group draws across all four arm-condition sets and all
+    training seeds within each replicate, averaging paired seed interactions inside each draw.
+    """
+    common_seeds = sorted(
+        set(a_high_by_seed) & set(a_low_by_seed) & set(b_high_by_seed) & set(b_low_by_seed)
+    )
+    if not common_seeds:
+        raise ValueError("no overlapping seeds across all four cohorts for interaction bootstrap")
+
+    gid_to_idx: dict[str, int] = {}
+    group_ids: list[str] = []
+    group_classes: list[set[int]] = []
+    for i, g in enumerate(groups):
+        if g not in gid_to_idx:
+            gid_to_idx[g] = len(group_ids)
+            group_ids.append(g)
+            group_classes.append(set())
+        group_classes[gid_to_idx[g]].add(int(y[i]))
+
+    n_groups = len(group_ids)
+    n_seeds = len(common_seeds)
+    class_to_groups: dict[int, list[int]] = {}
+    for gi, cs in enumerate(group_classes):
+        if len(cs) != 1:
+            raise ValueError(f"group {group_ids[gi]} is not class-pure: {sorted(cs)}")
+        class_to_groups.setdefault(next(iter(cs)), []).append(gi)
+
+    present_classes = sorted(class_to_groups)
+    class_group_arrays = [np.asarray(class_to_groups[c], dtype=np.int64) for c in present_classes]
+
+    # Arm axis: 0=a_low, 1=a_high, 2=b_low, 3=b_high
+    series = (a_low_by_seed, a_high_by_seed, b_low_by_seed, b_high_by_seed)
+    tables = np.zeros((n_groups, n_seeds, 4, 8, 8), dtype=np.int64)
+    nll_g = np.zeros((n_groups, n_seeds, 4), dtype=np.float64)
+    br_g = np.zeros((n_groups, n_seeds, 4), dtype=np.float64)
+    g_idx_arr = np.asarray([gid_to_idx[g] for g in groups], dtype=np.int64)
+    g_sizes = np.bincount(g_idx_arr, minlength=n_groups).astype(np.int64)
+
+    for s_i, sd in enumerate(common_seeds):
+        for a_i, src in enumerate(series):
+            pr = src[sd]["preds"]
+            nl = src[sd]["nll"]
+            br = src[sd]["brier"]
+            for i in range(len(y)):
+                gi = int(g_idx_arr[i])
+                yi = int(y[i])
+                tables[gi, s_i, a_i, yi, int(pr[i])] += 1
+                nll_g[gi, s_i, a_i] += float(nl[i])
+                br_g[gi, s_i, a_i] += float(br[i])
+
+    obs_acc, obs_f1 = _cm_scores(tables.sum(axis=0), present_classes)
+    tot_n = max(1, int(g_sizes.sum()))
+    obs_nll = nll_g.sum(axis=0) / tot_n
+    obs_br = br_g.sum(axis=0) / tot_n
+
+    per_seed: dict[str, dict[str, float]] = {}
+    f1_sd_vals, acc_sd_vals, nll_sd_vals, br_sd_vals = [], [], [], []
+    for s_i, sd in enumerate(common_seeds):
+        if1 = float((obs_f1[s_i, 1] - obs_f1[s_i, 0]) - (obs_f1[s_i, 3] - obs_f1[s_i, 2]))
+        iacc = float((obs_acc[s_i, 1] - obs_acc[s_i, 0]) - (obs_acc[s_i, 3] - obs_acc[s_i, 2]))
+        inll = float((obs_nll[s_i, 1] - obs_nll[s_i, 0]) - (obs_nll[s_i, 3] - obs_nll[s_i, 2]))
+        ibr = float((obs_br[s_i, 1] - obs_br[s_i, 0]) - (obs_br[s_i, 3] - obs_br[s_i, 2]))
+        f1_sd_vals.append(if1)
+        acc_sd_vals.append(iacc)
+        nll_sd_vals.append(inll)
+        br_sd_vals.append(ibr)
+        per_seed[str(sd)] = {
+            "macro_f1_interaction": if1,
+            "accuracy_interaction": iacc,
+            "nll_interaction": inll,
+            "brier_interaction": ibr,
+        }
+
+    rng = np.random.default_rng(bootstrap_seed)
+    f1_draws = np.empty(reps, dtype=np.float64)
+    acc_draws = np.empty(reps, dtype=np.float64)
+    nll_draws = np.empty(reps, dtype=np.float64)
+    br_draws = np.empty(reps, dtype=np.float64)
+
+    chunk = 500
+    for start in range(0, reps, chunk):
+        end = min(reps, start + chunk)
+        k = end - start
+        sel = np.concatenate(
+            [arr[rng.integers(0, len(arr), size=(k, len(arr)))] for arr in class_group_arrays],
+            axis=1,
+        )
+        cm_d = tables[sel].sum(axis=1)
+        a_d, f_d = _cm_scores(cm_d, present_classes)
+        f1_draws[start:end] = ((f_d[:, :, 1] - f_d[:, :, 0]) - (f_d[:, :, 3] - f_d[:, :, 2])).mean(
+            axis=1
+        )
+        acc_draws[start:end] = ((a_d[:, :, 1] - a_d[:, :, 0]) - (a_d[:, :, 3] - a_d[:, :, 2])).mean(
+            axis=1
+        )
+        tot_n_d = np.maximum(g_sizes[sel].sum(axis=1), 1)[:, None, None]
+        nll_d = nll_g[sel].sum(axis=1) / tot_n_d
+        br_d = br_g[sel].sum(axis=1) / tot_n_d
+        nll_draws[start:end] = (
+            (nll_d[:, :, 1] - nll_d[:, :, 0]) - (nll_d[:, :, 3] - nll_d[:, :, 2])
+        ).mean(axis=1)
+        br_draws[start:end] = (
+            (br_d[:, :, 1] - br_d[:, :, 0]) - (br_d[:, :, 3] - br_d[:, :, 2])
+        ).mean(axis=1)
+
+    return {
+        "method": "coupled_multiseed_interaction_whole_group_bootstrap",
+        "replicates": int(reps),
+        "bootstrap_seed": int(bootstrap_seed),
+        "seeds_included": common_seeds,
+        "resampling_groups": n_groups,
+        "macro_f1_delta_mean": float(np.mean(f1_sd_vals)),
+        "macro_f1_delta_seed_sd": _sample_sd(f1_sd_vals),
+        "macro_f1_ci95": np.quantile(f1_draws, [0.025, 0.975]).tolist(),
+        "accuracy_delta_mean": float(np.mean(acc_sd_vals)),
+        "accuracy_delta_seed_sd": _sample_sd(acc_sd_vals),
+        "accuracy_ci95": np.quantile(acc_draws, [0.025, 0.975]).tolist(),
+        "nll_delta_mean": float(np.mean(nll_sd_vals)),
+        "nll_delta_seed_sd": _sample_sd(nll_sd_vals),
+        "nll_ci95": np.quantile(nll_draws, [0.025, 0.975]).tolist(),
+        "brier_delta_mean": float(np.mean(br_sd_vals)),
+        "brier_delta_seed_sd": _sample_sd(br_sd_vals),
+        "brier_ci95": np.quantile(br_draws, [0.025, 0.975]).tolist(),
+        "per_seed_interactions": per_seed,
+    }
+
+
 def compute_equal_group_weighted_metrics(
     y: np.ndarray,
     preds: np.ndarray,
@@ -2441,6 +2581,7 @@ __all__ = [
     "build_verification_report_and_zip",
     "compute_equal_group_weighted_metrics",
     "compute_group_breakdown_and_logo",
+    "coupled_interaction_group_bootstrap",
     "coupled_multiseed_group_bootstrap",
     "estimate_verification_runtime",
     "run_verification_dry_run",

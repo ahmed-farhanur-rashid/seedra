@@ -1144,6 +1144,11 @@ def _run_epoch(
             if (device == "cuda" and torch.cuda.is_available())
             else None
         ),
+        "peak_cuda_reserved_bytes": (
+            torch.cuda.max_memory_reserved()
+            if (device == "cuda" and torch.cuda.is_available())
+            else None
+        ),
         "fallback_count": len(fallbacks),
         "view_fallback_count": view_fallback_count,
         "mask_metrics": {
@@ -2311,6 +2316,7 @@ def evaluate_model_val(
     records: list[dict[str, object]] = []
     mask_iou_vals: list[float] = []
     mask_cov_vals: list[float] = []
+    mask_ent_vals: list[float] = []
     photo_gates_rows: list[list[float]] = []
     photo_valid_rows: list[bool] = []
     if cfg.training.device == "cuda" and torch.cuda.is_available():
@@ -2355,6 +2361,9 @@ def evaluate_model_val(
                     union = float((pb | tb).sum().item())
                     mask_iou_vals.append(inter / max(1.0, union))
                     mask_cov_vals.append(float(pb.sum().item()) / cm_sum)
+                    p_cm = mp[i_s][cm].clamp(1e-6, 1.0 - 1e-6)
+                    ent_cm = -(p_cm * p_cm.log() + (1.0 - p_cm) * (1.0 - p_cm).log()).mean()
+                    mask_ent_vals.append(float(ent_cm.item()))
 
             for i in range(len(x)):
                 records.append(
@@ -2391,6 +2400,7 @@ def evaluate_model_val(
         "eligible": len(mask_iou_vals),
         "mean_iou": float(np.mean(mask_iou_vals)) if mask_iou_vals else None,
         "mean_coverage": float(np.mean(mask_cov_vals)) if mask_cov_vals else None,
+        "mean_entropy": float(np.mean(mask_ent_vals)) if mask_ent_vals else None,
         "note": "Agreement against cached automatic SAM masks measures pseudo-label reproduction only.",
     }
     doc = _summarize_val_records(

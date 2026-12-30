@@ -55,6 +55,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "  python src/train.py --verify-224 --dry-run            Preview verification matrix & estimates\n"
         "  python src/train.py --hue-224                         Launch/resume 6-fit foreground hue follow-up\n"
         "  python src/train.py --hue-224 --dry-run               Preview 6-fit hue follow-up & estimates\n"
+        "  python src/train.py --resolution-study                Launch/resume 6-fit 384x384 resolution study\n"
+        "  python src/train.py --resolution-study --dry-run      Preview 384x384 study & estimates\n"
     )
     parser = argparse.ArgumentParser(
         prog="src/train.py",
@@ -141,6 +143,15 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     run.add_argument(
+        "--resolution-study",
+        action="store_true",
+        help=(
+            "Opt-in 6-fit 384x384 matched resolution study (reuses 6 unchanged original 224 px "
+            "seedra & convnext_tiny references; runs 6 isolated 384x384 fits with original "
+            "augmentation in models/resolution_384/ and results/resolution_384/)"
+        ),
+    )
+    run.add_argument(
         "--dry-run", action="store_true", help="Preview plan & weights without writing"
     )
     run.add_argument(
@@ -190,8 +201,8 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--size",
         type=int,
-        default=DEFAULT_SIZE,
-        help=f"Input resolution (default {DEFAULT_SIZE})",
+        default=None,
+        help=f"Input resolution (default {DEFAULT_SIZE}, or 384 with --resolution-study)",
     )
     run.add_argument("--root", type=Path, default=_DEFAULT_ROOT, help="Project root directory")
     run.add_argument(
@@ -203,9 +214,9 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _policy_from_args(args: argparse.Namespace):
+def _policy_from_args(args: argparse.Namespace, *, default_size: int | None = None):
     from seedra.data.augment import AugmentPolicy
-    from seedra.training.campaign import TrainingPolicy
+    from seedra.training.campaign import DEFAULT_SIZE, TrainingPolicy
 
     aug = AugmentPolicy(
         mixed_views=not args.no_mixed_views,
@@ -217,6 +228,11 @@ def _policy_from_args(args: argparse.Namespace):
         partial_fg_color_norm=not args.no_fg_color_norm,
         grayscale=not args.no_grayscale,
     )
+    eff_size = (
+        int(args.size)
+        if args.size is not None
+        else (int(default_size) if default_size is not None else DEFAULT_SIZE)
+    )
     return TrainingPolicy(
         augment=aug,
         class_weights=not args.no_class_weights,
@@ -224,7 +240,7 @@ def _policy_from_args(args: argparse.Namespace):
         mask_loss=not args.no_mask_loss,
         epochs=int(args.epochs),
         patience=int(args.patience),
-        size=int(args.size),
+        size=eff_size,
         seed=int(args.seed),
         workers=int(args.workers),
         batch_override=args.batch_size,
@@ -282,9 +298,58 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     root = args.root.resolve()
 
-    if args.verify_224 and args.hue_224:
-        print("error: cannot combine --verify-224 and --hue-224", file=sys.stderr)
+    opt_in_modes = sum(bool(x) for x in (args.verify_224, args.hue_224, args.resolution_study))
+    if opt_in_modes > 1:
+        print(
+            "error: cannot combine --verify-224, --hue-224, and --resolution-study",
+            file=sys.stderr,
+        )
         return 2
+
+    if args.resolution_study:
+        if args.model != ["all"]:
+            print(
+                "error: --resolution-study executes the locked 6-fit 384x384 study queue; "
+                "do not combine with --model",
+                file=sys.stderr,
+            )
+            return 2
+        from seedra.training.hue_followup import (
+            RESOLUTION_384_SPEC,
+            paired_study_status,
+            run_paired_study_queue,
+        )
+
+        policy = _policy_from_args(args, default_size=RESOLUTION_384_SPEC.size)
+        try:
+            if args.status:
+                result = paired_study_status(
+                    root,
+                    RESOLUTION_384_SPEC,
+                    policy=policy,
+                    models_base=args.models_dir,
+                    results_base=args.results_dir,
+                )
+            else:
+                result = run_paired_study_queue(
+                    root,
+                    RESOLUTION_384_SPEC,
+                    policy=policy,
+                    dry_run=args.dry_run,
+                    smoke=args.smoke,
+                    resume_only=args.resume,
+                    evaluate_only=args.evaluate_only,
+                    models_base=args.models_dir,
+                    results_base=args.results_dir,
+                )
+        except KeyboardInterrupt:
+            print("Resolution study interrupted cleanly at epoch boundary.", file=sys.stderr)
+            return 130
+        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2))
+        return 0
 
     if args.hue_224:
         if args.model != ["all"]:

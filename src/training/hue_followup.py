@@ -1,15 +1,10 @@
-"""Opt-in 6-fit 224 px foreground Lab hue follow-up queue (SEEDRA vs ConvNeXt-Tiny, seeds 42/43/44).
+"""Unified opt-in 6-fit paired 3-seed study runner (224 px hue follow-up & 384 px resolution study).
 
-Changes ONLY the hue component of the existing colour_jitter gate (from +-5 deg whole-image HSV
-to +-60.92 deg training-derived in-gamut foreground-only CIE Lab chroma rotation at fixed L*).
-Reuses all 6 completed reference runs strictly read-only:
+Reuses the existing campaign training, evaluation, diagnostic, bootstrap, and export pipeline
+with zero duplicated trainer code. Both studies reuse the exact 6 unchanged original 224x224
+reference runs (`seedra` and `convnext_tiny` at seeds 42, 43, 44) read-only:
   - Campaign 2 seed 42 (`results/seedra`, `results/convnext_tiny`)
   - Verification seeds 43 & 44 (`results/verification_224/seed_<S>/<arm>`)
-Saves all 6 new fits, reports, and validation-only review ZIP in isolated destinations:
-  - `models/hue_followup_224/seed_<S>/<arm>`
-  - `results/hue_followup_224/seed_<S>/<arm>`
-  - `results/hue_followup_224/REPORT.md`, `summary.{json,csv}`
-  - `no-upload/seedra-224-hue-followup-review.zip`
 """
 
 from __future__ import annotations
@@ -20,6 +15,7 @@ import io
 import json
 import math
 import tempfile
+import time
 import zipfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -28,13 +24,16 @@ from pathlib import Path
 import numpy as np
 import torch
 from filelock import FileLock, Timeout
+from torch.nn import functional as F
 
 from seedra.data.augment import (
     TRANSFORM_SPEC,
     AugmentPolicy,
     apply_rgb_transforms,
+    compute_joint_class_weights,
     make_rgb_loader,
     read_native_view_and_fg,
+    scale_dilation_px,
 )
 from seedra.data.offline import record_dir
 from seedra.data.split_burst import (
@@ -44,6 +43,7 @@ from seedra.data.split_burst import (
     PARENT_VERSION,
     SPLIT_FINGERPRINT,
     SPLIT_VERSION,
+    TARGET_TRAIN,
     TARGET_VAL,
     load_split_burst,
 )
@@ -55,6 +55,7 @@ from seedra.models.revised_seedra import (
     get_model_spec,
     gradcam_bg_penalty_per_sample,
     load_rgb_predictor,
+    mask_supervision_loss,
     optimizer_for_rgb_model,
 )
 from seedra.schema import ATTRS, canonical, confined, file_hash, fingerprint, joint_id
@@ -75,6 +76,7 @@ from seedra.training.campaign import (
     TrainingPolicy,
     _git_provenance,
     _model_identity,
+    _run_epoch,
     _scrub,
     code_digest,
     evaluate_model_val,
@@ -85,6 +87,7 @@ from seedra.training.campaign import (
     verify_review_zip,
 )
 from seedra.training.engine import initialize
+from seedra.training.plots import save_resolution_comparison_figures
 from seedra.training.verification import (
     EXPECTED_CAMPAIGN2_CAMPAIGN,
     EXPECTED_CAMPAIGN2_CODE_DIGEST,
@@ -95,16 +98,15 @@ from seedra.training.verification import (
     _sample_sd,
     _write_full_precision_probs_csv,
     compute_equal_group_weighted_metrics,
+    coupled_interaction_group_bootstrap,
     coupled_multiseed_group_bootstrap,
 )
 
 HUE_CAMPAIGN_ID = "seedra_224_hue_followup_v1"
+RESOLUTION_384_CAMPAIGN_ID = "seedra_384_resolution_v1"
 EXPECTED_VERIFICATION_CODE_DIGEST = (
     "58b68239b29d5e7b5eea2065dcf99bcad09ad41d4a9eba5615b76034255d1198"
 )
-# Locked strictly from training-only foreground Lab medians (3,535 train images, label-independent):
-# high-chroma yellow (C*>20, a*<=20, b*>0, n=3,253, median=91.68 deg) minus
-# high-chroma red (C*>20, a*>20, n=204, median=30.75 deg) -> shortest signed distance = 60.92 deg.
 HUE_FOLLOWUP_DEG = 60.92
 HUE_FOLLOWUP_RULE = (
     "Label-independent training-only shortest signed angular distance between median CIE Lab hue "
@@ -137,6 +139,96 @@ HUE_CONTRASTS: tuple[tuple[str, str, str, str], ...] = (
     ),
 )
 
+RESOLUTION_CONTRASTS: tuple[tuple[str, str, str, str], ...] = (
+    ("seedra_384_minus_seedra_224", "seedra_study", "seedra_ref", "SEEDRA 384 − SEEDRA 224"),
+    (
+        "convnext_tiny_384_minus_convnext_tiny_224",
+        "convnext_tiny_study",
+        "convnext_tiny_ref",
+        "ConvNeXt-Tiny 384 − ConvNeXt-Tiny 224",
+    ),
+    (
+        "seedra_384_minus_convnext_tiny_384",
+        "seedra_study",
+        "convnext_tiny_study",
+        "SEEDRA 384 − ConvNeXt-Tiny 384",
+    ),
+    (
+        "seedra_224_minus_convnext_tiny_224",
+        "seedra_ref",
+        "convnext_tiny_ref",
+        "SEEDRA 224 − ConvNeXt-Tiny 224",
+    ),
+)
+
+
+@dataclass(frozen=True)
+class PairedStudySpec:
+    campaign_id: str
+    cli_flag: str
+    study_suffix: str
+    ref_suffix: str
+    study_label: str
+    ref_label: str
+    size: int
+    fg_hue_lab_deg: float | None
+    default_models_rel: str
+    default_results_rel: str
+    default_zip_rel: str
+    lock_name: str
+    settings_name: str
+    report_title: str
+    include_interaction: bool
+    contrasts: tuple[tuple[str, str, str, str], ...]
+
+    def augment_policy(self) -> AugmentPolicy:
+        return AugmentPolicy(fg_hue_lab_deg=self.fg_hue_lab_deg)
+
+    def arm_tag_study(self, arm_key: str) -> str:
+        return f"{arm_key}_{self.study_suffix}"
+
+    def arm_tag_ref(self, arm_key: str) -> str:
+        return f"{arm_key}_{self.ref_suffix}"
+
+
+HUE_STUDY_SPEC = PairedStudySpec(
+    campaign_id=HUE_CAMPAIGN_ID,
+    cli_flag="--hue-224",
+    study_suffix="hue",
+    ref_suffix="ref",
+    study_label="+ Hue (224)",
+    ref_label="Ref (224)",
+    size=DEFAULT_SIZE,
+    fg_hue_lab_deg=HUE_FOLLOWUP_DEG,
+    default_models_rel="models/hue_followup_224",
+    default_results_rel="results/hue_followup_224",
+    default_zip_rel="no-upload/seedra-224-hue-followup-review.zip",
+    lock_name=".hue_followup.lock",
+    settings_name="hue_followup_settings.json",
+    report_title="SEEDRA — 224×224 Foreground Lab Hue Follow-Up Report (Development Validation)",
+    include_interaction=False,
+    contrasts=HUE_CONTRASTS,
+)
+
+RESOLUTION_384_SPEC = PairedStudySpec(
+    campaign_id=RESOLUTION_384_CAMPAIGN_ID,
+    cli_flag="--resolution-study",
+    study_suffix="study",
+    ref_suffix="ref",
+    study_label="384×384",
+    ref_label="224×224 Ref",
+    size=384,
+    fg_hue_lab_deg=None,
+    default_models_rel="models/resolution_384",
+    default_results_rel="results/resolution_384",
+    default_zip_rel="no-upload/seedra-384-resolution-review.zip",
+    lock_name=".resolution_384.lock",
+    settings_name="resolution_study_settings.json",
+    report_title="SEEDRA — 384×384 Resolution Campaign Report (Development Validation)",
+    include_interaction=True,
+    contrasts=RESOLUTION_CONTRASTS,
+)
+
 
 @dataclass(frozen=True)
 class HueFollowupSlot:
@@ -144,8 +236,8 @@ class HueFollowupSlot:
     arm_key: str
     seed: int
 
-    def label(self) -> str:
-        return f"{self.arm_key}_hue@s{self.seed}"
+    def label(self, suffix: str = "hue") -> str:
+        return f"{self.arm_key}_{suffix}@s{self.seed}"
 
     def to_dict(self) -> dict[str, object]:
         return {"slot_order": self.slot_order, "arm_key": self.arm_key, "seed": self.seed}
@@ -160,13 +252,33 @@ HUE_FIT_SLOTS: tuple[HueFollowupSlot, ...] = (
     HueFollowupSlot(6, "convnext_tiny", 44),
 )
 
+_PROTECTED_ROOT_MODELS = (
+    "models",
+    "models/verification_224",
+    "models/hue_followup_224",
+    "models/resolution_384",
+)
+_PROTECTED_ROOT_RESULTS = (
+    "results",
+    "results/verification_224",
+    "results/hue_followup_224",
+    "results/resolution_384",
+)
+_PROTECTED_ZIPS = (
+    "no-upload/seedra-224-review.zip",
+    "no-upload/seedra-224-verification-review.zip",
+    "no-upload/seedra-224-hue-followup-review.zip",
+    "no-upload/seedra-384-resolution-review.zip",
+)
+
 
 def _utc() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _hue_roots(
+def _study_roots(
     root: Path,
+    study: PairedStudySpec,
     *,
     models_base: Path | None = None,
     results_base: Path | None = None,
@@ -176,39 +288,50 @@ def _hue_roots(
     m_root = (
         Path(models_base).resolve()
         if models_base is not None
-        else confined(root, "models/hue_followup_224")
+        else confined(root, study.default_models_rel)
     )
     r_root = (
         Path(results_base).resolve()
         if results_base is not None
-        else confined(root, "results/hue_followup_224")
+        else confined(root, study.default_results_rel)
     )
     z_path = (
-        Path(zip_path).resolve()
-        if zip_path is not None
-        else confined(root, "no-upload/seedra-224-hue-followup-review.zip")
+        Path(zip_path).resolve() if zip_path is not None else confined(root, study.default_zip_rel)
     )
-    forbidden_m = {confined(root, "models"), confined(root, "models/verification_224")}
-    forbidden_r = {confined(root, "results"), confined(root, "results/verification_224")}
-    forbidden_z = {
-        confined(root, "no-upload/seedra-224-review.zip"),
-        confined(root, "no-upload/seedra-224-verification-review.zip"),
+    forbidden_m = {
+        confined(root, rel) for rel in _PROTECTED_ROOT_MODELS if rel != study.default_models_rel
     }
+    forbidden_r = {
+        confined(root, rel) for rel in _PROTECTED_ROOT_RESULTS if rel != study.default_results_rel
+    }
+    forbidden_z = {confined(root, rel) for rel in _PROTECTED_ZIPS if rel != study.default_zip_rel}
     if m_root in forbidden_m or r_root in forbidden_r:
         raise ValueError(
-            "hue follow-up queue must write to isolated hue_followup_224 directories, "
-            "not Campaign 2 or verification_224 paths"
+            f"{study.campaign_id} must write to isolated {study.default_results_rel} / "
+            f"{study.default_models_rel} directories, not another campaign's paths"
         )
     if z_path in forbidden_z:
-        raise ValueError(f"hue follow-up refuses to overwrite protected review ZIP: {z_path.name}")
+        raise ValueError(f"{study.campaign_id} refuses to overwrite protected ZIP: {z_path.name}")
     return m_root, r_root, z_path
 
 
-def validate_hue_policy(policy: TrainingPolicy) -> None:
-    """Enforce exact Campaign 2 locked recipe with only the hue component switched to +-60.92 deg."""
+def _hue_roots(
+    root: Path,
+    *,
+    models_base: Path | None = None,
+    results_base: Path | None = None,
+    zip_path: Path | None = None,
+) -> tuple[Path, Path, Path]:
+    return _study_roots(
+        root, HUE_STUDY_SPEC, models_base=models_base, results_base=results_base, zip_path=zip_path
+    )
+
+
+def validate_paired_study_policy(policy: TrainingPolicy, study: PairedStudySpec) -> None:
+    """Enforce exact frozen Campaign 2 recipe with only the study's single experimental variable."""
     errs: list[str] = []
-    if policy.size != DEFAULT_SIZE:
-        errs.append(f"size must be {DEFAULT_SIZE}, got {policy.size}")
+    if policy.size != study.size:
+        errs.append(f"size must be {study.size}, got {policy.size}")
     if policy.epochs != DEFAULT_EPOCHS:
         errs.append(f"epochs must be {DEFAULT_EPOCHS}, got {policy.epochs}")
     if policy.patience != DEFAULT_PATIENCE:
@@ -227,24 +350,30 @@ def validate_hue_policy(policy: TrainingPolicy) -> None:
         errs.append(f"accum_override must be None or {DEFAULT_ACCUM}")
     if policy.seed != DEFAULT_SEED:
         errs.append(
-            f"--hue-224 manages seeds {VERIFICATION_SEEDS} automatically; do not pass --seed"
+            f"{study.cli_flag} manages seeds {VERIFICATION_SEEDS} automatically; do not pass --seed"
         )
     if not (policy.class_weights and policy.cosine_cam and policy.mask_loss):
-        errs.append("hue follow-up requires class_weights, cosine_cam, and mask_loss enabled")
+        errs.append(f"{study.cli_flag} requires class_weights, cosine_cam, and mask_loss enabled")
     default_aug = AugmentPolicy().to_dict()
     if policy.augment.to_dict() != default_aug:
-        errs.append("hue follow-up keeps all existing sampling/augmentation gates unchanged")
+        errs.append(f"{study.cli_flag} keeps all existing sampling/augmentation gates unchanged")
     if errs:
-        raise ValueError("locked hue-224 recipe violation: " + "; ".join(errs))
+        raise ValueError(
+            f"locked {study.cli_flag.lstrip('-')} recipe violation: " + "; ".join(errs)
+        )
+
+
+def validate_hue_policy(policy: TrainingPolicy) -> None:
+    validate_paired_study_policy(policy, HUE_STUDY_SPEC)
 
 
 def hue_augment_policy() -> AugmentPolicy:
-    return AugmentPolicy(fg_hue_lab_deg=HUE_FOLLOWUP_DEG)
+    return HUE_STUDY_SPEC.augment_policy()
 
 
-def _slot_policy(base_policy: TrainingPolicy, seed: int) -> TrainingPolicy:
+def _slot_policy(base_policy: TrainingPolicy, study: PairedStudySpec, seed: int) -> TrainingPolicy:
     return TrainingPolicy(
-        augment=hue_augment_policy(),
+        augment=study.augment_policy(),
         class_weights=True,
         cosine_cam=True,
         mask_loss=True,
@@ -253,7 +382,7 @@ def _slot_policy(base_policy: TrainingPolicy, seed: int) -> TrainingPolicy:
         cam_epochs=DEFAULT_CAM_EPOCHS,
         backbone_lr=DEFAULT_BACKBONE_LR,
         head_lr=DEFAULT_HEAD_LR,
-        size=DEFAULT_SIZE,
+        size=study.size,
         seed=int(seed),
         workers=int(base_policy.workers),
         effective_batch=DEFAULT_EFFECTIVE_BATCH,
@@ -263,7 +392,7 @@ def _slot_policy(base_policy: TrainingPolicy, seed: int) -> TrainingPolicy:
 
 
 def _reference_paths(root: Path, arm_key: str, seed: int) -> tuple[Path, Path, str, str]:
-    """Return (results_dir, hf_dir, expected_campaign, expected_code_digest) for one reference run."""
+    """Return original 224x224 reference paths (Campaign 2 s42 + Verification s43/44; NEVER hue)."""
     root = Path(root).resolve()
     if seed == 42:
         return (
@@ -288,7 +417,7 @@ def verify_reference_slot(
     expected_val_ids: set[str] | None = None,
     verify_ckpt_hash: bool = True,
 ) -> dict[str, object]:
-    """Strictly read-only integrity verification of one unchanged reference run (s42/43/44)."""
+    """Strictly read-only integrity check of one original unchanged 224x224 reference run."""
     root = Path(root).resolve()
     res_dir, hf_dir, exp_camp, exp_digest = _reference_paths(root, arm_key, seed)
     best_pt = hf_dir / "checkpoints/best.pt"
@@ -314,6 +443,7 @@ def verify_reference_slot(
     ident = meta.get("identity", {})
     tr_d = ident.get("config", {}).get("training", {})
     dt_d = ident.get("config", {}).get("data", {})
+    aug_d = ident.get("training_policy", {}).get("augment", {})
     pin = PINS["convnext_tiny"]
 
     if state.get("status") != "completed":
@@ -330,6 +460,8 @@ def verify_reference_slot(
         errors.append("encoder weight pin mismatch")
     if dt_d.get("size") != DEFAULT_SIZE or tr_d.get("seed") != seed:
         errors.append(f"size/seed mismatch: size={dt_d.get('size')} seed={tr_d.get('seed')}")
+    if aug_d.get("fg_hue_lab_deg") is not None:
+        errors.append("reference run unexpectedly used experimental fg_hue_lab_deg")
 
     best_sha = arts.get("best")
     if verify_ckpt_hash and file_hash(best_pt) != best_sha:
@@ -349,6 +481,7 @@ def verify_reference_slot(
         "ok": not errors,
         "arm_key": arm_key,
         "seed": seed,
+        "size": DEFAULT_SIZE,
         "mode": "reuse_reference",
         "run_id": meta.get("id"),
         "campaign": ident.get("campaign"),
@@ -367,21 +500,22 @@ def verify_reference_slot(
     }
 
 
-def _check_hue_slot_status(
+def _check_study_slot_status(
     root: Path,
     slot: HueFollowupSlot,
+    study: PairedStudySpec,
     base_policy: TrainingPolicy,
     *,
-    h_models_root: Path,
-    h_results_root: Path,
+    s_models_root: Path,
+    s_results_root: Path,
     manifest_sha: str,
     split_fp: str,
     index_fp: str,
 ) -> dict[str, object]:
     spec = get_model_spec(slot.arm_key)
-    pol = _slot_policy(base_policy, slot.seed)
-    m_base = h_models_root / f"seed_{slot.seed}"
-    r_base = h_results_root / f"seed_{slot.seed}"
+    pol = _slot_policy(base_policy, study, slot.seed)
+    m_base = s_models_root / f"seed_{slot.seed}"
+    r_base = s_results_root / f"seed_{slot.seed}"
     hf_dir = m_base / spec.key
     ckpt_dir = hf_dir / "checkpoints"
     res_dir = r_base / spec.key
@@ -407,7 +541,7 @@ def _check_hue_slot_status(
         pretrained=True,
     )
     expected_ident = _model_identity(
-        root, cfg, spec, pol, manifest_sha, split_fp, index_fp, campaign_id=HUE_CAMPAIGN_ID
+        root, cfg, spec, pol, manifest_sha, split_fp, index_fp, campaign_id=study.campaign_id
     )
 
     guard_error: str | None = None
@@ -419,14 +553,17 @@ def _check_hue_slot_status(
         saved_meta = json.loads(meta_p.read_text())
         saved_ident = saved_meta.get("identity", {})
         saved_seed = saved_ident.get("config", {}).get("training", {}).get("seed")
+        saved_size = saved_ident.get("config", {}).get("data", {}).get("size")
         if saved_seed != slot.seed:
             guard_error = f"mismatched seed in {res_dir}: found {saved_seed}, expected {slot.seed}"
-        elif saved_ident.get("campaign") != HUE_CAMPAIGN_ID:
+        elif saved_size != study.size:
+            guard_error = (
+                f"mismatched resolution in {res_dir}: found {saved_size}px, expected {study.size}px"
+            )
+        elif saved_ident.get("campaign") != study.campaign_id:
             guard_error = f"stale campaign in {res_dir}: found {saved_ident.get('campaign')!r}"
         elif saved_ident != expected_ident:
-            guard_error = (
-                f"incompatible identity in {res_dir} (code, split, hue policy, or pin changed)"
-            )
+            guard_error = f"incompatible identity in {res_dir} (code, split, policy, resolution, or pin changed)"
         else:
             st = json.loads(state_p.read_text()) if state_p.is_file() else {"status": "created"}
             status = str(st.get("status", "created"))
@@ -437,9 +574,7 @@ def _check_hue_slot_status(
             if status == "completed":
                 arts = json.loads(arts_p.read_text()) if arts_p.is_file() else {}
                 if not best_pt.is_file() or file_hash(best_pt) != arts.get("best"):
-                    guard_error = (
-                        f"completed slot {slot.label()} best.pt missing or digest mismatch"
-                    )
+                    guard_error = f"completed slot {slot.label(study.study_suffix)} best.pt missing or digest mismatch"
     else:
         orphans = [
             p.name
@@ -450,12 +585,14 @@ def _check_hue_slot_status(
         ]
         if orphans:
             guard_error = (
-                f"stale orphan files in uninitialized slot {slot.label()}: {sorted(orphans)}"
+                f"stale orphan files in uninitialized slot {slot.label(study.study_suffix)}: "
+                f"{sorted(orphans)}"
             )
 
     return {
         **slot.to_dict(),
-        "label": slot.label(),
+        "size": study.size,
+        "label": slot.label(study.study_suffix),
         "status": status,
         "resumable": bool(last_pt.is_file() and status != "completed" and guard_error is None),
         "best_epoch": best_epoch,
@@ -471,8 +608,13 @@ def _check_hue_slot_status(
     }
 
 
-def estimate_hue_followup_runtime(root: Path) -> dict[str, object]:
-    """Estimate wall-clock runtime for the 6 new 224 px fits from measured 3-seed reference logs."""
+def estimate_paired_study_runtime(
+    root: Path,
+    study: PairedStudySpec,
+    *,
+    measured_sec_per_epoch: dict[str, float] | None = None,
+) -> dict[str, object]:
+    """Estimate wall-clock runtime for the 6 fits from measured reference logs or 384 throughput."""
     root = Path(root).resolve()
 
     def _arm_stats(arm: str, fallback_spe: float, fallback_ep: float) -> dict[str, float]:
@@ -500,22 +642,38 @@ def estimate_hue_followup_runtime(root: Path) -> dict[str, object]:
             "max_epochs_observed": 40.0,
         }
 
-    s_st = _arm_stats("seedra", 72.5, 23.3)
-    b_st = _arm_stats("convnext_tiny", 55.0, 29.0)
-    # In-gamut Lab hue runs inside 8 DataLoader workers on ~25% of draws (~1.5 ms/img -> negligible overhead).
-    eval_diag_per_fit = 150.0
-    low_s = 3 * (16 * s_st["mean_sec_per_epoch"] + 15 * b_st["mean_sec_per_epoch"]) + 6 * 120.0
+    s_ref = _arm_stats("seedra", 72.96, 23.3)
+    b_ref = _arm_stats("convnext_tiny", 54.93, 29.0)
+    # Empirically measured end-to-end 384/224 epoch scaling on RTX 5070 Ti (workers=8, BF16,
+    # native-PNG decode + CPU aug): ~1.10-1.13x (81.5-82.2 s/ep SEEDRA, 59.7-60.9 s/ep ConvNeXt).
+    area_scale = (study.size / 224.0) ** 2
+    default_scale = 1.0 if study.size == 224 else min(area_scale, 1.12)
+    s_spe = (
+        float(measured_sec_per_epoch["seedra"])
+        if measured_sec_per_epoch and "seedra" in measured_sec_per_epoch
+        else round(s_ref["mean_sec_per_epoch"] * default_scale, 2)
+    )
+    b_spe = (
+        float(measured_sec_per_epoch["convnext_tiny"])
+        if measured_sec_per_epoch and "convnext_tiny" in measured_sec_per_epoch
+        else round(b_ref["mean_sec_per_epoch"] * default_scale, 2)
+    )
+    eval_diag_per_fit = 150.0 if study.size == 224 else 300.0
+
+    low_s = 3 * (16 * s_spe + 15 * b_spe) + 6 * (0.8 * eval_diag_per_fit)
     mid_s = (
-        3
-        * (
-            s_st["mean_epochs_observed"] * s_st["mean_sec_per_epoch"]
-            + b_st["mean_epochs_observed"] * b_st["mean_sec_per_epoch"]
-        )
+        3 * (s_ref["mean_epochs_observed"] * s_spe + b_ref["mean_epochs_observed"] * b_spe)
         + 6 * eval_diag_per_fit
     )
-    high_s = 3 * (42 * s_st["mean_sec_per_epoch"] + 45 * b_st["mean_sec_per_epoch"]) + 6 * 210.0
+    high_s = 3 * (42 * s_spe + 45 * b_spe) + 6 * (1.3 * eval_diag_per_fit)
     return {
-        "measured_reference_3seed": {"seedra": s_st, "convnext_tiny": b_st},
+        "basis": (
+            "measured_end_to_end_smoke_throughput"
+            if measured_sec_per_epoch
+            else "measured_224_reference_logs_scaled"
+        ),
+        "projected_sec_per_epoch": {"seedra": round(s_spe, 2), "convnext_tiny": round(b_spe, 2)},
+        "measured_reference_3seed": {"seedra": s_ref, "convnext_tiny": b_ref},
         "new_fits_count": len(HUE_FIT_SLOTS),
         "estimated_total_hours_central": round(mid_s / 3600.0, 2),
         "estimated_total_hours_range": [round(low_s / 3600.0, 2), round(high_s / 3600.0, 2)],
@@ -524,8 +682,21 @@ def estimate_hue_followup_runtime(root: Path) -> dict[str, object]:
     }
 
 
-def _check_active_writers(root: Path) -> None:
-    for rel in ("results/.training.lock", "results/verification_224/.verification.lock"):
+def estimate_hue_followup_runtime(root: Path) -> dict[str, object]:
+    return estimate_paired_study_runtime(root, HUE_STUDY_SPEC)
+
+
+def _check_active_writers(root: Path, study: PairedStudySpec) -> None:
+    locks = [
+        "results/.training.lock",
+        "results/verification_224/.verification.lock",
+        "results/hue_followup_224/.hue_followup.lock",
+        "results/resolution_384/.resolution_384.lock",
+    ]
+    own_rel = f"{study.default_results_rel}/{study.lock_name}"
+    for rel in locks:
+        if rel == own_rel:
+            continue
         lp = confined(root, rel)
         if lp.exists():
             fl = FileLock(str(lp), timeout=0)
@@ -538,35 +709,73 @@ def _check_active_writers(root: Path) -> None:
                 ) from exc
 
 
-def _red_usta_slice_metrics(
-    records: list[dict[str, object]],
-    val_red_sids: set[str],
-    val_bg13_nonred_sids: set[str],
-) -> dict[str, object]:
-    def _calc(sids: set[str]) -> dict[str, object]:
-        sub = [r for r in records if str(r["sample_id"]) in sids]
-        if not sub:
-            return {"n": 0}
-        y = np.asarray([int(r["truth"]) for r in sub], dtype=int)
-        p = np.asarray([int(r["prediction"]) for r in sub], dtype=int)
-        p_bad = np.asarray([float(r["heads"]["quality"][1]) for r in sub], dtype=np.float64)
-        return {
-            "n": len(sub),
-            "correct": int(np.sum(y == p)),
-            "accuracy": round(float(np.mean(y == p)), 6),
-            "quality_acc": round(float(np.mean((y & 1) == (p & 1))), 6),
-            "license_acc": round(float(np.mean(((y >> 2) & 1) == ((p >> 2) & 1))), 6),
-            "mean_p_bad": round(float(p_bad.mean()), 6),
-        }
-
+def _failure_strata_masks(
+    root: Path,
+    sids_ref: list[str],
+    y_arr: np.ndarray,
+    groups: dict[str, str],
+    dev_waves: dict[str, str],
+) -> dict[str, np.ndarray]:
+    """Identify the six pre-specified secondary diagnostic strata from native foreground metadata."""
+    rdir = record_dir(root, "native_union_v1")
+    a_gt_20 = np.zeros(len(sids_ref), dtype=bool)
+    for i, sid in enumerate(sids_ref):
+        rec = json.loads((rdir / f"{sid}.json").read_text())
+        if bool(rec["color_valid"][0]) and not bool(rec["reason"]):
+            a_gt_20[i] = (float(rec["color_abs"][1]) * 128.0) > 20.0
+    g_arr = np.asarray([groups[s] for s in sids_ref])
+    w_arr = np.asarray([dev_waves.get(s, "unknown") for s in sids_ref])
     return {
-        "bg13_c2_red_a_gt_20": _calc(val_red_sids),
-        "bg13_c2_nonred_a_le_20": _calc(val_bg13_nonred_sids),
+        "c2_red_a_gt_20": (y_arr == 2) & a_gt_20,
+        "c2_nonred_a_le_20": (y_arr == 2) & (~a_gt_20),
+        "c5_early_wave": (y_arr == 5) & (w_arr == "early"),
+        "bg13_c2_n093": g_arr == "bg13_c2_n093",
+        "bg16_c1_n051": g_arr == "bg16_c1_n051",
+        "bg11_c4_n104": g_arr == "bg11_c4_n104",
     }
 
 
-def build_hue_followup_report_and_zip(
+def _extract_run_compute(res_dir: Path, arm_key: str) -> dict[str, object]:
+    hp = res_dir / "history.json"
+    out: dict[str, object] = {
+        "epochs_completed": None,
+        "train_seconds": None,
+        "peak_alloc_vram_gib": None,
+        "peak_reserved_vram_gib": None,
+        "mean_train_samples_per_sec": None,
+        "total_params": 28_923_603 if arm_key == "seedra" else 27_824_742,
+        "trainable_params": 28_923_603 if arm_key == "seedra" else 27_824_742,
+    }
+    if not hp.is_file():
+        return out
+    hist = json.loads(hp.read_text())
+    if not hist:
+        return out
+    out["epochs_completed"] = len(hist)
+    out["train_seconds"] = round(sum(float(h.get("seconds", 0.0)) for h in hist), 1)
+    allocs = [h["train"].get("peak_cuda_bytes") for h in hist if h["train"].get("peak_cuda_bytes")]
+    resvs = [
+        h["train"].get("peak_cuda_reserved_bytes")
+        for h in hist
+        if h["train"].get("peak_cuda_reserved_bytes")
+    ]
+    sps = [
+        float(h["train"]["samples_per_second"])
+        for h in hist
+        if h["train"].get("samples_per_second") is not None
+    ]
+    if allocs:
+        out["peak_alloc_vram_gib"] = round(max(allocs) / 2**30, 3)
+    if resvs:
+        out["peak_reserved_vram_gib"] = round(max(resvs) / 2**30, 3)
+    if sps:
+        out["mean_train_samples_per_sec"] = round(float(np.mean(sps)), 2)
+    return out
+
+
+def build_paired_study_report_and_zip(
     root: Path,
+    study: PairedStudySpec,
     *,
     evals_by_tag: dict[tuple[str, int], dict[str, object]],
     prov_by_tag: dict[tuple[str, int], dict[str, object]],
@@ -574,17 +783,22 @@ def build_hue_followup_report_and_zip(
     groups: dict[str, str],
     dev_waves: dict[str, str],
     test_ids: set[str],
-    h_results_root: Path,
+    s_results_root: Path,
     out_zip: Path,
 ) -> dict[str, object]:
-    """Generate results/hue_followup_224/REPORT.md, summary.{json,csv}, and validation-only ZIP."""
+    """Generate consolidated REPORT.md, summary.{json,csv}, grayscale figures, and review ZIP."""
     root = Path(root).resolve()
-    h_results_root.mkdir(parents=True, exist_ok=True)
+    s_results_root.mkdir(parents=True, exist_ok=True)
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     if not evals_by_tag:
         return {}
 
-    arm_tags = ("seedra_ref", "convnext_tiny_ref", "seedra_hue", "convnext_tiny_hue")
+    arm_tags = (
+        study.arm_tag_ref("seedra"),
+        study.arm_tag_ref("convnext_tiny"),
+        study.arm_tag_study("seedra"),
+        study.arm_tag_study("convnext_tiny"),
+    )
     ordered_keys = [(a, s) for a in arm_tags for s in VERIFICATION_SEEDS if (a, s) in evals_by_tag]
     ref_recs = sorted(evals_by_tag[ordered_keys[0]]["records"], key=lambda x: str(x["sample_id"]))
     sids_ref = [str(x["sample_id"]) for x in ref_recs]
@@ -592,66 +806,142 @@ def build_hue_followup_report_and_zip(
     g_list = [str(groups[s]) for s in sids_ref]
     oh = np.eye(8, dtype=np.float64)[y_arr]
     idx_ar = np.arange(len(y_arr))
-
-    # Identify bg13_c2_n093 red (a*>20) vs non-red from native_union_v1 metadata (read-only)
-    rdir = record_dir(root, "native_union_v1")
-    val_red_sids: set[str] = set()
-    val_bg13_nonred_sids: set[str] = set()
-    for sid in sids_ref:
-        if groups[sid] != "bg13_c2_n093":
-            continue
-        rec = json.loads((rdir / f"{sid}.json").read_text())
-        a_star = float(rec["color_abs"][1]) * 128.0 if rec["color_valid"][0] else 0.0
-        if a_star > 20.0:
-            val_red_sids.add(sid)
-        else:
-            val_bg13_nonred_sids.add(sid)
+    n_defective = max(1, int(np.sum((y_arr & 1) == 1)))
+    n_good = max(1, int(np.sum((y_arr & 1) == 0)))
+    strata_masks = _failure_strata_masks(root, sids_ref, y_arr, groups, dev_waves)
 
     arrays_by_arm: dict[str, dict[int, dict[str, np.ndarray]]] = {a: {} for a in arm_tags}
     eq_by_arm: dict[str, dict[int, dict[str, object]]] = {a: {} for a in arm_tags}
+    strata_by_arm_seed: dict[str, dict[str, list[dict[str, float]]]] = {
+        sk: {a: [] for a in arm_tags} for sk in strata_masks
+    }
+    per_run_details: dict[str, dict[str, object]] = {}
     run_rows: list[dict[str, object]] = []
 
     for arm_tag, sd in ordered_keys:
         ev = evals_by_tag[(arm_tag, sd)]
+        prov = prov_by_tag.get((arm_tag, sd), {})
+        res_dir_abs = Path(prov["results_dir_abs"]) if prov.get("results_dir_abs") else None
+        arm_base = "seedra" if arm_tag.startswith("seedra") else "convnext_tiny"
+        comp = _extract_run_compute(res_dir_abs, arm_base) if res_dir_abs else {}
+
         recs = sorted(ev["records"], key=lambda x: str(x["sample_id"]))
         if [str(x["sample_id"]) for x in recs] != sids_ref:
             raise ValueError(f"sample_id mismatch in {arm_tag}@s{sd}")
         p_arr = np.asarray([int(x["prediction"]) for x in recs], dtype=int)
         prob_arr = np.asarray([x["probability"] for x in recs], dtype=np.float64)
+        p_bad_arr = np.asarray([float(x["heads"]["quality"][1]) for x in recs], dtype=np.float64)
         nll_vec = -np.log(np.clip(prob_arr[idx_ar, y_arr], 1e-15, 1.0))
         br_vec = np.sum((oh - prob_arr) ** 2, axis=1)
         arrays_by_arm[arm_tag][sd] = {"preds": p_arr, "nll": nll_vec, "brier": br_vec}
         eq_m = compute_equal_group_weighted_metrics(y_arr, p_arr, g_list)
         eq_by_arm[arm_tag][sd] = eq_m
-        red_m = _red_usta_slice_metrics(recs, val_red_sids, val_bg13_nonred_sids)
+
+        # Secondary failure strata metrics (never excluded from primary 757)
+        for sk, smask in strata_masks.items():
+            n_s = int(smask.sum())
+            if n_s == 0:
+                continue
+            ys, ps = y_arr[smask], p_arr[smask]
+            cor_s = int(np.sum(ys == ps))
+            crp_e = int(np.sum(((ys >> 1) & 1) != ((ps >> 1) & 1)))
+            strata_by_arm_seed[sk][arm_tag].append(
+                {
+                    "seed": float(sd),
+                    "n": float(n_s),
+                    "correct": float(cor_s),
+                    "accuracy": float(cor_s / n_s),
+                    "crop_errors": float(crp_e),
+                    "mean_p_bad": float(p_bad_arr[smask].mean()),
+                }
+            )
+
+        bg_doc = (
+            json.loads((res_dir_abs / "bg_swap_diagnostic.json").read_text())
+            if res_dir_abs and (res_dir_abs / "bg_swap_diagnostic.json").is_file()
+            else None
+        )
+        ph_doc = (
+            json.loads((res_dir_abs / "photometric_diagnostic.json").read_text())
+            if res_dir_abs and (res_dir_abs / "photometric_diagnostic.json").is_file()
+            else None
+        )
 
         j = ev["metrics"]["joint"]
         cal = j["calibration"]
         att = ev["metrics"]["attributes"]
         qe = ev["quality_errors"]
-        prov = prov_by_tag.get((arm_tag, sd), {})
+        fg_n = int(qe["false_good_bad_as_good"])
+        fb_n = int(qe["false_bad_good_as_bad"])
+        ma = ev.get("mask_agreement") or {}
+        sg = ev.get("seedra_gate_summary")
+        red_s = strata_by_arm_seed["c2_red_a_gt_20"][arm_tag][-1]
+        nonred_s = strata_by_arm_seed["c2_nonred_a_le_20"][arm_tag][-1]
+
+        per_run_details[f"{arm_tag}@s{sd}"] = {
+            "per_class": j["per_class"],
+            "confusion": j["confusion"],
+            "mask_agreement": ma,
+            "seedra_gate_summary": sg,
+            "bg_swap_schema": bg_doc.get("schema") if bg_doc else None,
+            "bg_swap_behavioral": bg_doc.get("behavioral") if bg_doc else None,
+            "bg_swap_cam": bg_doc.get("cam_attribution") if bg_doc else None,
+            "photometric_summary": (
+                {
+                    "identity_acc": ph_doc["conditions"]["identity"]["accuracy"],
+                    "mean_perturbed_acc": ph_doc["mean_perturbed_accuracy"],
+                    "mean_perturbed_flip": ph_doc["mean_perturbed_flip_rate"],
+                    "grayscale_acc": ph_doc["conditions"]["grayscale"]["accuracy"],
+                    "grayscale_flip": ph_doc["conditions"]["grayscale"]["flip_rate"],
+                    "sat_070_acc": ph_doc["conditions"]["sat_070"]["accuracy"],
+                    "sat_070_flip": ph_doc["conditions"]["sat_070"]["flip_rate"],
+                    "equalized_fg_acc": ph_doc["conditions"]["equalized_fg_means"]["accuracy"],
+                    "ev_p070_acc": ph_doc["conditions"]["ev_p070"]["accuracy"],
+                }
+                if ph_doc
+                else None
+            ),
+        }
+
         run_rows.append(
             {
                 "arm_tag": arm_tag,
                 "seed": sd,
+                "size": int(ev.get("image_size", DEFAULT_SIZE)),
                 "mode": prov.get("mode", "fit"),
                 "best_epoch": int(ev["best_epoch"]),
+                "epochs_completed": comp.get("epochs_completed"),
                 "macro_f1": round(float(j["macro_f1_all"]), 6),
                 "accuracy": round(float(j["accuracy"]), 6),
+                "balanced_accuracy": round(float(j["balanced_accuracy"]), 6),
                 "license_acc": round(float(att["license_status"]["from_joint"]["accuracy"]), 6),
                 "crop_acc": round(float(att["crop_type"]["from_joint"]["accuracy"]), 6),
                 "quality_acc": round(float(att["quality"]["from_joint"]["accuracy"]), 6),
-                "false_good": int(qe["false_good_bad_as_good"]),
-                "false_bad": int(qe["false_bad_good_as_bad"]),
+                "false_good": fg_n,
+                "false_good_rate": round(fg_n / n_defective, 6),
+                "false_bad": fb_n,
+                "false_bad_rate": round(fb_n / n_good, 6),
                 "nll": round(float(cal["nll"]), 6),
                 "brier": round(float(cal["brier"]), 6),
                 "ece": round(float(cal["ece"]), 6),
+                "aurc": round(float(cal["aurc"]), 6),
                 "errors": int(ev["samples"] - ev["correct"]),
                 "equal_group_macro_f1": round(float(eq_m["equal_group_macro_f1"]), 6),
                 "equal_group_accuracy": round(float(eq_m["equal_group_accuracy"]), 6),
-                "bg13_red_correct_of_48": red_m["bg13_c2_red_a_gt_20"].get("correct", 0),
-                "bg13_red_p_bad": red_m["bg13_c2_red_a_gt_20"].get("mean_p_bad"),
-                "bg13_nonred_correct_of_45": red_m["bg13_c2_nonred_a_le_20"].get("correct", 0),
+                "mask_iou": round(float(ma["mean_iou"]), 6)
+                if ma.get("mean_iou") is not None
+                else "",
+                "mask_entropy": round(float(ma["mean_entropy"]), 6)
+                if ma.get("mean_entropy") is not None
+                else "",
+                "bg13_red_correct_of_48": int(red_s["correct"]),
+                "bg13_red_p_bad": round(float(red_s["mean_p_bad"]), 6),
+                "c2_nonred_correct_of_49": int(nonred_s["correct"]),
+                "train_seconds": comp.get("train_seconds"),
+                "peak_alloc_vram_gib": comp.get("peak_alloc_vram_gib"),
+                "peak_reserved_vram_gib": comp.get("peak_reserved_vram_gib"),
+                "mean_train_samples_per_sec": comp.get("mean_train_samples_per_sec"),
+                "total_params": comp.get("total_params"),
             }
         )
 
@@ -662,7 +952,9 @@ def build_hue_followup_report_and_zip(
             continue
 
         def _agg(field: str, _rows: list[dict[str, object]] = rows_a) -> dict[str, float | None]:
-            vals = [float(r[field]) for r in _rows]
+            vals = [float(r[field]) for r in _rows if r.get(field) not in (None, "")]
+            if not vals:
+                return {"mean": None, "sd": None}
             return {
                 "mean": round(float(np.mean(vals)), 6),
                 "sd": round(float(_sample_sd(vals)), 6) if len(vals) >= 2 else None,
@@ -670,23 +962,59 @@ def build_hue_followup_report_and_zip(
 
         arm_agg[arm_tag] = {
             "n_seeds": len(rows_a),
-            "macro_f1": _agg("macro_f1"),
-            "accuracy": _agg("accuracy"),
-            "license_acc": _agg("license_acc"),
-            "crop_acc": _agg("crop_acc"),
-            "quality_acc": _agg("quality_acc"),
-            "false_good": _agg("false_good"),
-            "false_bad": _agg("false_bad"),
-            "nll": _agg("nll"),
-            "brier": _agg("brier"),
-            "ece": _agg("ece"),
-            "equal_group_macro_f1": _agg("equal_group_macro_f1"),
-            "bg13_red_correct_of_48": _agg("bg13_red_correct_of_48"),
+            **{
+                f: _agg(f)
+                for f in (
+                    "macro_f1",
+                    "accuracy",
+                    "balanced_accuracy",
+                    "license_acc",
+                    "crop_acc",
+                    "quality_acc",
+                    "false_good",
+                    "false_good_rate",
+                    "false_bad",
+                    "false_bad_rate",
+                    "nll",
+                    "brier",
+                    "ece",
+                    "aurc",
+                    "errors",
+                    "equal_group_macro_f1",
+                    "equal_group_accuracy",
+                    "bg13_red_correct_of_48",
+                    "c2_nonred_correct_of_49",
+                    "train_seconds",
+                    "peak_alloc_vram_gib",
+                    "peak_reserved_vram_gib",
+                    "mean_train_samples_per_sec",
+                )
+            },
         }
 
-    # 10,000-draw coupled whole-group bootstrap across all 4 paired contrasts
+    # Summarize secondary diagnostic strata across seeds
+    failure_strata_summary: dict[str, dict[str, dict[str, object]]] = {}
+    for sk, by_a in strata_by_arm_seed.items():
+        failure_strata_summary[sk] = {}
+        for arm_tag, slist in by_a.items():
+            if not slist:
+                continue
+            cors = [x["correct"] for x in slist]
+            accs = [x["accuracy"] for x in slist]
+            crps = [x["crop_errors"] for x in slist]
+            failure_strata_summary[sk][arm_tag] = {
+                "n": int(slist[0]["n"]),
+                "correct_mean": round(float(np.mean(cors)), 3),
+                "correct_sd": round(float(_sample_sd(cors)), 3) if len(cors) >= 2 else None,
+                "accuracy_mean": round(float(np.mean(accs)), 6),
+                "accuracy_sd": round(float(_sample_sd(accs)), 6) if len(accs) >= 2 else None,
+                "crop_errors_mean": round(float(np.mean(crps)), 3),
+                "per_seed_correct": {str(int(x["seed"])): int(x["correct"]) for x in slist},
+            }
+
+    # Coupled 10,000-draw paired contrasts + newly corrected / introduced / persistent errors
     contrasts: dict[str, dict[str, object]] = {}
-    for cname, right_a, left_a, label in HUE_CONTRASTS:
+    for cname, right_a, left_a, label in study.contrasts:
         r_sd = arrays_by_arm.get(right_a, {})
         l_sd = arrays_by_arm.get(left_a, {})
         shared = sorted(set(r_sd) & set(l_sd))
@@ -707,22 +1035,78 @@ def build_hue_followup_report_and_zip(
             )
             for s in shared
         ]
+        # Error transition accounting per seed (newly corrected, newly introduced, persistent)
+        transitions: dict[str, dict[str, int]] = {}
+        for s in shared:
+            ok_r = r_sd[s]["preds"] == y_arr
+            ok_l = l_sd[s]["preds"] == y_arr
+            transitions[str(s)] = {
+                "both_correct": int(np.sum(ok_r & ok_l)),
+                "newly_corrected": int(np.sum(ok_r & (~ok_l))),
+                "newly_introduced": int(np.sum((~ok_r) & ok_l)),
+                "persistent_errors": int(np.sum((~ok_r) & (~ok_l))),
+            }
         contrasts[cname] = {
             "label": label,
             "right": right_a,
             "left": left_a,
             "equal_group_macro_f1_delta_mean": float(np.mean(eq_f1_ds)),
             "equal_group_macro_f1_delta_seed_sd": _sample_sd(eq_f1_ds),
+            "error_transitions_per_seed": transitions,
+            "error_transitions_mean": {
+                k: round(float(np.mean([transitions[str(s)][k] for s in shared])), 2)
+                for k in (
+                    "both_correct",
+                    "newly_corrected",
+                    "newly_introduced",
+                    "persistent_errors",
+                )
+            },
             **boot,
         }
 
-    # Per-group breakdown & 32-group LOGO sensitivity across the 4 contrasts
+    # Resolution-by-architecture interaction: (SEEDRA_study - SEEDRA_ref) - (ConvNeXt_study - ConvNeXt_ref)
+    interaction_doc: dict[str, object] | None = None
+    if study.include_interaction:
+        s_hi = arrays_by_arm.get(study.arm_tag_study("seedra"), {})
+        s_lo = arrays_by_arm.get(study.arm_tag_ref("seedra"), {})
+        c_hi = arrays_by_arm.get(study.arm_tag_study("convnext_tiny"), {})
+        c_lo = arrays_by_arm.get(study.arm_tag_ref("convnext_tiny"), {})
+        shared_int = sorted(set(s_hi) & set(s_lo) & set(c_hi) & set(c_lo))
+        if shared_int:
+            interaction_doc = coupled_interaction_group_bootstrap(
+                y_arr,
+                g_list,
+                s_hi,
+                s_lo,
+                c_hi,
+                c_lo,
+                reps=VERIFICATION_BOOTSTRAP_REPS,
+                bootstrap_seed=VERIFICATION_BOOTSTRAP_SEED,
+            )
+            eq_int = [
+                float(
+                    (
+                        eq_by_arm[study.arm_tag_study("seedra")][s]["equal_group_macro_f1"]
+                        - eq_by_arm[study.arm_tag_ref("seedra")][s]["equal_group_macro_f1"]
+                    )
+                    - (
+                        eq_by_arm[study.arm_tag_study("convnext_tiny")][s]["equal_group_macro_f1"]
+                        - eq_by_arm[study.arm_tag_ref("convnext_tiny")][s]["equal_group_macro_f1"]
+                    )
+                )
+                for s in shared_int
+            ]
+            interaction_doc["equal_group_macro_f1_interaction_mean"] = float(np.mean(eq_int))
+            interaction_doc["equal_group_macro_f1_interaction_seed_sd"] = _sample_sd(eq_int)
+
+    # 32-group LOGO sensitivity across the 4 contrasts
     group_indices: dict[str, list[int]] = {}
     for i, g in enumerate(g_list):
         group_indices.setdefault(g, []).append(i)
     ordered_groups = sorted(group_indices, key=lambda g: (-len(group_indices[g]), g))
     logo_by_contrast: dict[str, dict[str, object]] = {}
-    for cname, right_a, left_a, _ in HUE_CONTRASTS:
+    for cname, right_a, left_a, _ in study.contrasts:
         r_sd = arrays_by_arm.get(right_a, {})
         l_sd = arrays_by_arm.get(left_a, {})
         shared = sorted(set(r_sd) & set(l_sd))
@@ -792,28 +1176,46 @@ def build_hue_followup_report_and_zip(
         cw = csv.DictWriter(csv_buf, fieldnames=list(run_rows[0].keys()))
         cw.writeheader()
         cw.writerows(run_rows)
-    with runs.atomic(h_results_root / "summary.csv") as tmp:
+    with runs.atomic(s_results_root / "summary.csv") as tmp:
         tmp.write_text(csv_buf.getvalue(), encoding="utf-8")
 
     summary_doc = {
-        "schema": 1,
-        "campaign": HUE_CAMPAIGN_ID,
+        "schema": 2,
+        "campaign": study.campaign_id,
         "cohort": "development_validation_only",
         "primary_metric": "image_weighted_joint_macro_f1",
-        "hue_policy": {"fg_hue_lab_deg": HUE_FOLLOWUP_DEG, "rule": HUE_FOLLOWUP_RULE},
+        "study_resolution": study.size,
+        "reference_resolution": DEFAULT_SIZE,
+        "cam_dilation_px": {
+            "reference_224": scale_dilation_px(DEFAULT_SIZE, 4),
+            "study": scale_dilation_px(study.size, 4),
+        },
+        "augment_policy": study.augment_policy().to_dict(),
         "generated_utc": _utc(),
         "code_digest": code_digest(root),
         "split_version": SPLIT_VERSION,
         "split_fingerprint": preflight_info["split_fingerprint"],
+        "native_index_sha256": NATIVE_INDEX_SHA256,
         "training_seeds": list(VERIFICATION_SEEDS),
         "bootstrap_seed": VERIFICATION_BOOTSTRAP_SEED,
         "bootstrap_replicates": VERIFICATION_BOOTSTRAP_REPS,
         "runs": run_rows,
         "arm_aggregates": arm_agg,
         "paired_contrasts": contrasts,
+        "interaction": interaction_doc,
         "logo_sensitivity": logo_by_contrast,
+        "failure_strata_summary": failure_strata_summary,
+        "per_run_details": per_run_details,
     }
-    runs.put_json(h_results_root / "summary.json", summary_doc)
+    runs.put_json(s_results_root / "summary.json", summary_doc)
+
+    # Grayscale publication figures for resolution study
+    fig_dir = s_results_root / "figures"
+    fig_files = (
+        save_resolution_comparison_figures(summary_doc, fig_dir)
+        if study.include_interaction
+        else []
+    )
 
     def _fmt(d: dict[str, float | None], dig: int = 4) -> str:
         if d["mean"] is None:
@@ -825,15 +1227,15 @@ def build_hue_followup_report_and_zip(
         )
 
     lines = [
-        "# SEEDRA — 224×224 Foreground Lab Hue Follow-Up Report (Development Validation)",
+        f"# {study.report_title}",
         "",
-        f"> **Campaign:** `{HUE_CAMPAIGN_ID}` (reuses 6 unchanged reference fits read-only; runs 6 isolated `±{HUE_FOLLOWUP_DEG}°` Lab hue fits for SEEDRA and ConvNeXt-Tiny at seeds 42, 43, 44).",
-        f"> **Cohort:** **INTERNAL DEVELOPMENT VALIDATION ONLY** (`{SPLIT_VERSION}`, `n={TARGET_VAL}`, 32 whole groups). Complete 757-image cohort is primary; red Usta slice (`bg13_c2_n093`, `n=48`) is secondary.",
-        f"> **Hue Rule (Training-Only, Label-Independent):** {HUE_FOLLOWUP_RULE}",
+        f"> **Campaign:** `{study.campaign_id}` (reuses the 6 unchanged original 224×224 reference runs read-only; runs 6 isolated `{study.size}×{study.size}` fits for SEEDRA and ConvNeXt-Tiny at seeds 42, 43, 44; `fg_hue_lab_deg={study.fg_hue_lab_deg}`).",
+        f"> **Cohort:** **INTERNAL DEVELOPMENT VALIDATION ONLY** (`{SPLIT_VERSION}`, `n={TARGET_VAL}`, 32 whole groups). Complete 757-image cohort is primary; failure strata are secondary diagnostics. Internal test (`758`) and external collection remain untouched.",
+        f"> **CAM & Spatial Scaling:** `scale_dilation_px({study.size}, 4) = {scale_dilation_px(study.size, 4)} px` (vs `{scale_dilation_px(224, 4)} px` at 224). All 384 runs use schema-4 unified batched `inference_mode` BG-swap evaluation (`0` clean mismatch vs official val); immutable 224 references retain their original schema-3 records.",
         "",
-        "## 1. Three-Seed Summary (Macro-F1 First, Joint Accuracy Second)",
-        "| Arm | Macro-F1 (mean ± SD) | Accuracy (mean ± SD) | Lic / Crop / Qual | FG / FB | NLL | Brier | ECE | Eq-Grp F1 | Red Usta /48 |",
-        "|---|---|---|---|---|---:|---:|---:|---:|---:|",
+        "## 1. Three-Seed Arm Summary (Macro-F1 First, Joint Accuracy Second)",
+        "| Arm | Macro-F1 (mean ± SD) | Accuracy (mean ± SD) | Bal. Acc | Lic / Crop / Qual | FG (rate) / FB (rate) | NLL | Brier | ECE | AURC | Eq-Grp F1 |",
+        "|---|---|---|---|---|---|---:|---:|---:|---:|---:|",
     ]
     for arm_tag in arm_tags:
         ag = arm_agg.get(arm_tag)
@@ -841,21 +1243,23 @@ def build_hue_followup_report_and_zip(
             continue
         lines.append(
             f"| `{arm_tag}` | {_fmt(ag['macro_f1'])} | {_fmt(ag['accuracy'])} | "
+            f"{_fmt(ag['balanced_accuracy'])} | "
             f"{ag['license_acc']['mean']:.3f}/{ag['crop_acc']['mean']:.3f}/{ag['quality_acc']['mean']:.3f} | "
-            f"{ag['false_good']['mean']:.1f}/{ag['false_bad']['mean']:.1f} | "
+            f"{ag['false_good']['mean']:.1f} ({ag['false_good_rate']['mean']:.3f}) / "
+            f"{ag['false_bad']['mean']:.1f} ({ag['false_bad_rate']['mean']:.3f}) | "
             f"{ag['nll']['mean']:.4f} | {ag['brier']['mean']:.4f} | {ag['ece']['mean']:.4f} | "
-            f"{ag['equal_group_macro_f1']['mean']:.4f} | {ag['bg13_red_correct_of_48']['mean']:.2f} |"
+            f"{ag['aurc']['mean']:.4f} | {ag['equal_group_macro_f1']['mean']:.4f} |"
         )
 
     lines.extend(
         [
             "",
-            "## 2. Coupled 10,000-Draw Paired Contrasts (Whole-Group Bootstrap, Macro-F1 First)",
-            "| Contrast | Δ Macro-F1 mean (seed SD) [95% cond. CI] | Δ Acc mean (seed SD) [95% cond. CI] | Δ NLL [95% CI] | Eq-Grp Δ F1 |",
-            "|---|---|---|---|---:|",
+            "## 2. Coupled 10,000-Draw Paired Contrasts & Interaction (Whole-Group Bootstrap)",
+            "| Contrast | Δ Macro-F1 mean (seed SD) [95% cond. CI] | Δ Acc mean (seed SD) [95% cond. CI] | Δ NLL [95% CI] | Eq-Grp Δ F1 | Fixed / Regressed / Persist |",
+            "|---|---|---|---|---:|---|",
         ]
     )
-    for cname, _, _, label in HUE_CONTRASTS:
+    for cname, _, _, label in study.contrasts:
         cv = contrasts.get(cname)
         if not cv:
             continue
@@ -869,12 +1273,35 @@ def build_hue_followup_report_and_zip(
             if cv["accuracy_delta_seed_sd"] is not None
             else "n/a"
         )
+        trm = cv["error_transitions_mean"]
         lines.append(
             f"| **{label}** | "
             f"{cv['macro_f1_delta_mean']:+.4f} (SD {f1s}) [{cv['macro_f1_ci95'][0]:+.4f}, {cv['macro_f1_ci95'][1]:+.4f}] | "
             f"{cv['accuracy_delta_mean']:+.4f} (SD {acs}) [{cv['accuracy_ci95'][0]:+.4f}, {cv['accuracy_ci95'][1]:+.4f}] | "
             f"{cv['nll_delta_mean']:+.4f} [{cv['nll_ci95'][0]:+.4f}, {cv['nll_ci95'][1]:+.4f}] | "
-            f"{cv['equal_group_macro_f1_delta_mean']:+.4f} |"
+            f"{cv['equal_group_macro_f1_delta_mean']:+.4f} | "
+            f"+{trm['newly_corrected']:.1f} / −{trm['newly_introduced']:.1f} / {trm['persistent_errors']:.1f} |"
+        )
+    if interaction_doc:
+        if1s = (
+            f"{interaction_doc['macro_f1_delta_seed_sd']:.4f}"
+            if interaction_doc["macro_f1_delta_seed_sd"] is not None
+            else "n/a"
+        )
+        iacs = (
+            f"{interaction_doc['accuracy_delta_seed_sd']:.4f}"
+            if interaction_doc["accuracy_delta_seed_sd"] is not None
+            else "n/a"
+        )
+        lines.append(
+            f"| **Interaction `(S384−S224) − (C384−C224)`** | "
+            f"{interaction_doc['macro_f1_delta_mean']:+.4f} (SD {if1s}) "
+            f"[{interaction_doc['macro_f1_ci95'][0]:+.4f}, {interaction_doc['macro_f1_ci95'][1]:+.4f}] | "
+            f"{interaction_doc['accuracy_delta_mean']:+.4f} (SD {iacs}) "
+            f"[{interaction_doc['accuracy_ci95'][0]:+.4f}, {interaction_doc['accuracy_ci95'][1]:+.4f}] | "
+            f"{interaction_doc['nll_delta_mean']:+.4f} "
+            f"[{interaction_doc['nll_ci95'][0]:+.4f}, {interaction_doc['nll_ci95'][1]:+.4f}] | "
+            f"{interaction_doc['equal_group_macro_f1_interaction_mean']:+.4f} | — |"
         )
 
     lines.extend(
@@ -885,7 +1312,7 @@ def build_hue_followup_report_and_zip(
             "|---|---|---|---|---|",
         ]
     )
-    for cname, _, _, label in HUE_CONTRASTS:
+    for cname, _, _, label in study.contrasts:
         lg = logo_by_contrast.get(cname)
         if not lg:
             continue
@@ -898,12 +1325,76 @@ def build_hue_followup_report_and_zip(
             f"{lg['accuracy_delta_min']:+.4f} / {lg['accuracy_delta_median']:+.4f} / {lg['accuracy_delta_max']:+.4f} |"
         )
 
+    lines.extend(
+        [
+            "",
+            "## 4. Secondary Diagnostic Failure Strata (3-Seed Mean Correct / n)",
+            "| Stratum | n | " + " | ".join(f"`{a}`" for a in arm_tags if a in arm_agg) + " |",
+            "|---|---:|" + "---:|" * sum(1 for a in arm_tags if a in arm_agg),
+        ]
+    )
+    for sk, slabel in [
+        ("c2_red_a_gt_20", "Red Good Licensed Usta (`a*>20`)"),
+        ("c2_nonred_a_le_20", "Non-Red Good Licensed Usta (`a*<=20`)"),
+        ("c5_early_wave", "Early-Wave Unlicensed Bad Kumra (`c5`)"),
+        ("bg13_c2_n093", "`bg13_c2_n093`"),
+        ("bg16_c1_n051", "`bg16_c1_n051` (with crop err)"),
+        ("bg11_c4_n104", "`bg11_c4_n104`"),
+    ]:
+        by_a = failure_strata_summary.get(sk, {})
+        n_s = next((v["n"] for v in by_a.values()), 0)
+        cols = []
+        for a in arm_tags:
+            if a not in arm_agg:
+                continue
+            v = by_a.get(a)
+            if not v:
+                cols.append("—")
+            elif sk == "bg16_c1_n051":
+                cols.append(f"{v['correct_mean']:.1f}/{n_s} (crpE={v['crop_errors_mean']:.1f})")
+            else:
+                cols.append(f"{v['correct_mean']:.1f}/{n_s} ({v['accuracy_mean'] * 100:.1f}%)")
+        lines.append(f"| {slabel} | {n_s} | " + " | ".join(cols) + " |")
+
+    lines.extend(
+        [
+            "",
+            "## 5. Per-Seed Results, Compute, Gates & Robustness Diagnostics",
+            "| Run | Best/End Ep | Macro-F1 | Acc | NLL | ECE | AURC | Time (s) | Alloc/Res VRAM (GiB) | Img/s | Mask IoU (Ent) | Swap Acc (Flip) | Gray Acc | Sat70 Acc |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---|---|---:|---:|",
+        ]
+    )
+    for r in run_rows:
+        rk = f"{r['arm_tag']}@s{r['seed']}"
+        det = per_run_details[rk]
+        bgb = det.get("bg_swap_behavioral") or {}
+        phs = det.get("photometric_summary") or {}
+        vram_s = (
+            f"{r['peak_alloc_vram_gib']}/{r['peak_reserved_vram_gib'] or '—'}"
+            if r["peak_alloc_vram_gib"] is not None
+            else "—"
+        )
+        mask_s = (
+            f"{r['mask_iou']:.4f} ({r['mask_entropy']:.4f})"
+            if r["mask_iou"] != "" and r["mask_entropy"] != ""
+            else (f"{r['mask_iou']:.4f}" if r["mask_iou"] != "" else "—")
+        )
+        sw_s = f"{bgb['swap_mean_accuracy']:.4f} ({bgb['swap_mean_flip_rate']:.4f})" if bgb else "—"
+        gr_s = f"{phs['grayscale_acc']:.4f}" if phs else "—"
+        sa_s = f"{phs['sat_070_acc']:.4f}" if phs else "—"
+        lines.append(
+            f"| `{rk}` | {r['best_epoch']}/{r['epochs_completed'] or '—'} | {r['macro_f1']:.4f} | "
+            f"{r['accuracy']:.4f} | {r['nll']:.4f} | {r['ece']:.4f} | {r['aurc']:.4f} | "
+            f"{r['train_seconds'] or '—'} | {vram_s} | {r['mean_train_samples_per_sec'] or '—'} | "
+            f"{mask_s} | {sw_s} | {gr_s} | {sa_s} |"
+        )
+
     report_text = _scrub("\n".join(lines) + "\n", root)
-    report_path = h_results_root / "REPORT.md"
+    report_path = s_results_root / "REPORT.md"
     with runs.atomic(report_path) as tmp:
         tmp.write_text(report_text, encoding="utf-8")
 
-    salt = fingerprint(["seedra_hue_followup_224_val_anon", code_digest(root)])[:16]
+    salt = fingerprint([f"{study.campaign_id}_val_anon", code_digest(root)])[:16]
     git_info, git_diff = _git_provenance(root)
     entries: dict[str, bytes] = {
         "REPORT.md": report_text.encode("utf-8"),
@@ -912,6 +1403,12 @@ def build_hue_followup_report_and_zip(
         "provenance/git_status.json": _scrub(canonical(git_info), root).encode("utf-8"),
         "provenance/git_diff.patch": _scrub(git_diff, root).encode("utf-8"),
     }
+    sp = s_results_root / study.settings_name
+    if sp.is_file():
+        entries[study.settings_name] = _scrub(sp.read_text(), root).encode("utf-8")
+    for fn in fig_files:
+        entries[f"figures/{fn}"] = (fig_dir / fn).read_bytes()
+
     for arm_tag, sd in ordered_keys:
         ev = evals_by_tag[(arm_tag, sd)]
         entries[f"probabilities/seed_{sd}/{arm_tag}_val_probs.csv"] = (
@@ -922,6 +1419,7 @@ def build_hue_followup_report_and_zip(
             "metadata.json",
             "config.yaml",
             "epoch_log.csv",
+            "history.json",
             "bg_swap_diagnostic.json",
             "photometric_diagnostic.json",
         ):
@@ -930,12 +1428,17 @@ def build_hue_followup_report_and_zip(
                 entries[f"per_run/seed_{sd}/{arm_tag}/{fn}"] = _scrub(fp.read_text(), root).encode(
                     "utf-8"
                 )
+        for png in ("training_curve.png", "confusion_matrix.png", "reliability_diagram.png"):
+            pp = src_res / png
+            if pp.is_file():
+                entries[f"per_run/seed_{sd}/{arm_tag}/{png}"] = pp.read_bytes()
 
     for rel in (
         "src/train.py",
         "src/data/augment.py",
         "src/models/revised_seedra.py",
         "src/training/campaign.py",
+        "src/training/plots.py",
         "src/training/verification.py",
         "src/training/hue_followup.py",
     ):
@@ -951,7 +1454,7 @@ def build_hue_followup_report_and_zip(
         manifest_lines.append(f"{d}  {name}")
     entries["MANIFEST.sha256"] = ("\n".join(manifest_lines) + "\n").encode("utf-8")
     entries["manifest.json"] = canonical(
-        {"schema": 1, "campaign": HUE_CAMPAIGN_ID, "files": manifest_map}
+        {"schema": 2, "campaign": study.campaign_id, "files": manifest_map}
     ).encode("utf-8")
 
     with (
@@ -963,15 +1466,16 @@ def build_hue_followup_report_and_zip(
 
     zchk = verify_review_zip(out_zip, forbidden_test_ids=test_ids)
     if not zchk["ok"]:
-        raise RuntimeError(f"hue follow-up ZIP sanitization failed: {zchk['errors']}")
+        raise RuntimeError(f"{study.campaign_id} ZIP sanitization failed: {zchk['errors']}")
 
     return {
         "report": str(report_path.relative_to(root))
         if report_path.is_relative_to(root)
         else str(report_path),
-        "summary_csv": str((h_results_root / "summary.csv").relative_to(root))
-        if h_results_root.is_relative_to(root)
-        else str(h_results_root / "summary.csv"),
+        "summary_csv": str((s_results_root / "summary.csv").relative_to(root))
+        if s_results_root.is_relative_to(root)
+        else str(s_results_root / "summary.csv"),
+        "figures": fig_files,
         "review_zip": str(out_zip.relative_to(root))
         if out_zip.is_relative_to(root)
         else str(out_zip),
@@ -981,8 +1485,35 @@ def build_hue_followup_report_and_zip(
     }
 
 
-def hue_followup_status(
+def build_hue_followup_report_and_zip(
     root: Path,
+    *,
+    evals_by_tag: dict[tuple[str, int], dict[str, object]],
+    prov_by_tag: dict[tuple[str, int], dict[str, object]],
+    preflight_info: dict[str, object],
+    groups: dict[str, str],
+    dev_waves: dict[str, str],
+    test_ids: set[str],
+    h_results_root: Path,
+    out_zip: Path,
+) -> dict[str, object]:
+    return build_paired_study_report_and_zip(
+        root,
+        HUE_STUDY_SPEC,
+        evals_by_tag=evals_by_tag,
+        prov_by_tag=prov_by_tag,
+        preflight_info=preflight_info,
+        groups=groups,
+        dev_waves=dev_waves,
+        test_ids=test_ids,
+        s_results_root=h_results_root,
+        out_zip=out_zip,
+    )
+
+
+def paired_study_status(
+    root: Path,
+    study: PairedStudySpec,
     *,
     policy: TrainingPolicy | None = None,
     models_base: Path | None = None,
@@ -990,9 +1521,9 @@ def hue_followup_status(
     zip_path: Path | None = None,
 ) -> dict[str, object]:
     root = Path(root).resolve()
-    pol = policy if policy is not None else TrainingPolicy()
-    h_models_root, h_results_root, out_zip = _hue_roots(
-        root, models_base=models_base, results_base=results_base, zip_path=zip_path
+    pol = policy if policy is not None else TrainingPolicy(size=study.size)
+    s_models_root, s_results_root, out_zip = _study_roots(
+        root, study, models_base=models_base, results_base=results_base, zip_path=zip_path
     )
     _, mapping, _, _, index, manifest_sha, split_fp, _ = load_split_burst(root)
     val_ids = {s for s, p in mapping.items() if p == "val"}
@@ -1004,12 +1535,13 @@ def hue_followup_status(
         for arm in HUE_FOLLOWUP_ARMS
     ]
     fits = [
-        _check_hue_slot_status(
+        _check_study_slot_status(
             root,
             slot,
+            study,
             pol,
-            h_models_root=h_models_root,
-            h_results_root=h_results_root,
+            s_models_root=s_models_root,
+            s_results_root=s_results_root,
             manifest_sha=manifest_sha,
             split_fp=split_fp,
             index_fp=index_fp,
@@ -1017,20 +1549,127 @@ def hue_followup_status(
         for slot in HUE_FIT_SLOTS
     ]
     return {
-        "campaign": HUE_CAMPAIGN_ID,
+        "campaign": study.campaign_id,
+        "resolution": study.size,
         "references_count": len(refs),
         "references_ok": all(r["ok"] for r in refs),
         "references": refs,
         "fit_count": len(fits),
         "fits_completed": sum(1 for f in fits if f["status"] == "completed"),
         "fits": fits,
-        "expected_report": str((h_results_root / "REPORT.md").relative_to(root))
-        if h_results_root.is_relative_to(root)
-        else str(h_results_root / "REPORT.md"),
+        "expected_report": str((s_results_root / "REPORT.md").relative_to(root))
+        if s_results_root.is_relative_to(root)
+        else str(s_results_root / "REPORT.md"),
         "expected_review_zip": str(out_zip.relative_to(root))
         if out_zip.is_relative_to(root)
         else str(out_zip),
     }
+
+
+def hue_followup_status(
+    root: Path,
+    *,
+    policy: TrainingPolicy | None = None,
+    models_base: Path | None = None,
+    results_base: Path | None = None,
+    zip_path: Path | None = None,
+) -> dict[str, object]:
+    return paired_study_status(
+        root,
+        HUE_STUDY_SPEC,
+        policy=policy,
+        models_base=models_base,
+        results_base=results_base,
+        zip_path=zip_path,
+    )
+
+
+def run_paired_study_dry_run(
+    root: Path,
+    study: PairedStudySpec,
+    *,
+    policy: TrainingPolicy | None = None,
+    models_base: Path | None = None,
+    results_base: Path | None = None,
+    zip_path: Path | None = None,
+) -> dict[str, object]:
+    root = Path(root).resolve()
+    pol = policy if policy is not None else TrainingPolicy(size=study.size)
+    validate_paired_study_policy(pol, study)
+    s_models_root, s_results_root, out_zip = _study_roots(
+        root, study, models_base=models_base, results_base=results_base, zip_path=zip_path
+    )
+    specs = [get_model_spec(a) for a in HUE_FOLLOWUP_ARMS]
+    pf = preflight(root, selected_specs=specs, require_gpu=False, verify_weight_hashes=True)
+    st = paired_study_status(
+        root,
+        study,
+        policy=pol,
+        models_base=s_models_root,
+        results_base=s_results_root,
+        zip_path=out_zip,
+    )
+    guard_errors = [
+        *[
+            f"ref {r['arm_key']}@s{r['seed']}: {r['errors']}"
+            for r in st["references"]
+            if not r["ok"]
+        ],
+        *[f"fit {f['label']}: {f['guard_error']}" for f in st["fits"] if not f["guard_ok"]],
+    ]
+    cmd = f"python src/train.py {study.cli_flag}"
+    out: dict[str, object] = {
+        "mode": f"{study.campaign_id}_dry_run"
+        if study is not HUE_STUDY_SPEC
+        else "hue_followup_dry_run",
+        "campaign": study.campaign_id,
+        "writes": False,
+        "ready": bool(pf["ok"] and not guard_errors and not pf["missing_selected_encoders"]),
+        "guard_errors": guard_errors,
+        "launch_command": cmd,
+        "resume_command": cmd,
+        "split_version": SPLIT_VERSION,
+        "split_fingerprint": pf["split_fingerprint"],
+        "split_counts": pf["split_counts"],
+        "native_index_sha256": pf["native_index_sha256"],
+        "code_digest": code_digest(root),
+        "augment_policy": study.augment_policy().to_dict(),
+        "fg_hue_lab_deg": study.fg_hue_lab_deg,
+        "cam_dilation_px": scale_dilation_px(study.size, 4),
+        "recipe": {
+            "size": study.size,
+            "epochs": DEFAULT_EPOCHS,
+            "patience": DEFAULT_PATIENCE,
+            "cam_epochs": DEFAULT_CAM_EPOCHS,
+            "batch": f"{DEFAULT_BATCH}x{DEFAULT_ACCUM}={DEFAULT_EFFECTIVE_BATCH}",
+            "workers": int(pol.workers),
+            "precision": "bf16",
+            "backbone_lr": DEFAULT_BACKBONE_LR,
+            "head_lr": DEFAULT_HEAD_LR,
+            "weight_decay": 0.03,
+            "warmup": 0.075,
+            "view_cam_base": dict(VIEW_CAM_BASE),
+            "mask_loss_seedra": 0.1,
+            "fg_hue_lab_deg": study.fg_hue_lab_deg,
+        },
+        "reused_references_count": len(st["references"]),
+        "reused_references": [
+            {k: v for k, v in r.items() if k != "results_dir_abs"} for r in st["references"]
+        ],
+        "new_fits_count": len(st["fits"]),
+        "new_fits_execution_order": st["fits"],
+        "runtime_estimate": estimate_paired_study_runtime(root, study),
+        "expected_report": st["expected_report"],
+        "expected_review_zip": st["expected_review_zip"],
+    }
+    if study is HUE_STUDY_SPEC:
+        out["hue_policy"] = {
+            "changed_component_only": "colour_jitter.hue_degrees",
+            "fg_hue_lab_deg": HUE_FOLLOWUP_DEG,
+            "rule": HUE_FOLLOWUP_RULE,
+            "augment_policy": study.augment_policy().to_dict(),
+        }
+    return out
 
 
 def run_hue_followup_dry_run(
@@ -1041,76 +1680,26 @@ def run_hue_followup_dry_run(
     results_base: Path | None = None,
     zip_path: Path | None = None,
 ) -> dict[str, object]:
-    root = Path(root).resolve()
-    pol = policy if policy is not None else TrainingPolicy()
-    validate_hue_policy(pol)
-    h_models_root, h_results_root, out_zip = _hue_roots(
-        root, models_base=models_base, results_base=results_base, zip_path=zip_path
+    return run_paired_study_dry_run(
+        root,
+        HUE_STUDY_SPEC,
+        policy=policy,
+        models_base=models_base,
+        results_base=results_base,
+        zip_path=zip_path,
     )
-    specs = [get_model_spec(a) for a in HUE_FOLLOWUP_ARMS]
-    pf = preflight(root, selected_specs=specs, require_gpu=False, verify_weight_hashes=True)
-    st = hue_followup_status(
-        root, policy=pol, models_base=h_models_root, results_base=h_results_root, zip_path=out_zip
-    )
-    guard_errors = [
-        *[
-            f"ref {r['arm_key']}@s{r['seed']}: {r['errors']}"
-            for r in st["references"]
-            if not r["ok"]
-        ],
-        *[f"fit {f['label']}: {f['guard_error']}" for f in st["fits"] if not f["guard_ok"]],
-    ]
-    return {
-        "mode": "hue_followup_dry_run",
-        "campaign": HUE_CAMPAIGN_ID,
-        "writes": False,
-        "ready": bool(pf["ok"] and not guard_errors and not pf["missing_selected_encoders"]),
-        "guard_errors": guard_errors,
-        "launch_command": "python src/train.py --hue-224",
-        "resume_command": "python src/train.py --hue-224",
-        "split_version": SPLIT_VERSION,
-        "split_fingerprint": pf["split_fingerprint"],
-        "split_counts": pf["split_counts"],
-        "native_index_sha256": pf["native_index_sha256"],
-        "code_digest": code_digest(root),
-        "hue_policy": {
-            "changed_component_only": "colour_jitter.hue_degrees",
-            "fg_hue_lab_deg": HUE_FOLLOWUP_DEG,
-            "rule": HUE_FOLLOWUP_RULE,
-            "augment_policy": hue_augment_policy().to_dict(),
-        },
-        "recipe": {
-            "size": DEFAULT_SIZE,
-            "epochs": DEFAULT_EPOCHS,
-            "patience": DEFAULT_PATIENCE,
-            "cam_epochs": DEFAULT_CAM_EPOCHS,
-            "batch": f"{DEFAULT_BATCH}x{DEFAULT_ACCUM}={DEFAULT_EFFECTIVE_BATCH}",
-            "precision": "bf16",
-            "backbone_lr": DEFAULT_BACKBONE_LR,
-            "head_lr": DEFAULT_HEAD_LR,
-            "weight_decay": 0.03,
-            "warmup": 0.075,
-            "view_cam_base": dict(VIEW_CAM_BASE),
-        },
-        "reused_references_count": len(st["references"]),
-        "reused_references": [
-            {k: v for k, v in r.items() if k != "results_dir_abs"} for r in st["references"]
-        ],
-        "new_fits_count": len(st["fits"]),
-        "new_fits_execution_order": st["fits"],
-        "runtime_estimate": estimate_hue_followup_runtime(root),
-        "expected_report": st["expected_report"],
-        "expected_review_zip": st["expected_review_zip"],
-    }
 
 
-def run_hue_followup_smoke(
-    root: Path, *, policy: TrainingPolicy | None = None
+def run_paired_study_smoke(
+    root: Path,
+    study: PairedStudySpec,
+    *,
+    policy: TrainingPolicy | None = None,
 ) -> dict[str, object]:
-    """Isolated GPU scratch smoke verifying 6 references, hue policy parity, padding/mask safety, and recovery."""
+    """Isolated GPU scratch smoke with real pinned weights, full optimizer-step VRAM & throughput."""
     root = Path(root).resolve()
-    pol = policy if policy is not None else TrainingPolicy()
-    validate_hue_policy(pol)
+    pol = policy if policy is not None else TrainingPolicy(size=study.size)
+    validate_paired_study_policy(pol, study)
     specs = [get_model_spec(a) for a in HUE_FOLLOWUP_ARMS]
     pf = preflight(root, selected_specs=specs, require_gpu=True, verify_weight_hashes=True)
     if not pf["ok"] or pf["missing_selected_encoders"]:
@@ -1118,7 +1707,7 @@ def run_hue_followup_smoke(
             f"preflight failed: {pf['errors']} missing={pf['missing_selected_encoders']}"
         )
 
-    rows, mapping, _, _, index, manifest_sha, split_fp, _ = load_split_burst(root)
+    rows, mapping, groups, _, index, manifest_sha, split_fp, _ = load_split_burst(root)
     train_ids = {s for s, p in mapping.items() if p == "train"}
     val_ids = {s for s, p in mapping.items() if p == "val"}
     train_rows = sorted(
@@ -1127,8 +1716,9 @@ def run_hue_followup_smoke(
     val_rows = sorted(
         (r for r in rows if str(r["sample_id"]) in val_ids), key=lambda r: str(r["sample_id"])
     )
+    assert len(train_rows) == TARGET_TRAIN and len(val_rows) == TARGET_VAL
 
-    # 1. Verify all 6 unchanged references read-only!
+    # 1. Verify all 6 unchanged original 224x224 references read-only!
     refs = {
         f"{arm}@s{sd}": verify_reference_slot(
             root, arm, sd, expected_val_ids=val_ids, verify_ckpt_hash=True
@@ -1140,18 +1730,49 @@ def run_hue_followup_smoke(
     if bad_refs:
         raise RuntimeError(f"reference verification failed for: {bad_refs}")
 
-    # 2. Verify identical pre-norm hue augmentation draws between SEEDRA and ConvNeXt-Tiny on same seed,
-    #    distinct draws across seeds 42 vs 43, and exact zero perturbation of neutral padding!
-    h_aug = hue_augment_policy()
+    # 2. Verify same-seed arm parity, cross-seed divergence, cross-resolution parameter parity,
+    #    alignment of RGB/mask/content/padding, and direct native loading!
+    s_aug = study.augment_policy()
     spec_s, spec_b = get_model_spec("seedra"), get_model_spec("convnext_tiny")
     cfg_s42 = build_model_config(
-        root, spec_s, seed=42, workers=0, device="cuda", precision="bf16", pretrained=True
+        root,
+        spec_s,
+        size=study.size,
+        seed=42,
+        workers=0,
+        device="cuda",
+        precision="bf16",
+        pretrained=True,
     )
     cfg_b42 = build_model_config(
-        root, spec_b, seed=42, workers=0, device="cuda", precision="bf16", pretrained=True
+        root,
+        spec_b,
+        size=study.size,
+        seed=42,
+        workers=0,
+        device="cuda",
+        precision="bf16",
+        pretrained=True,
     )
     cfg_s43 = build_model_config(
-        root, spec_s, seed=43, workers=0, device="cuda", precision="bf16", pretrained=True
+        root,
+        spec_s,
+        size=study.size,
+        seed=43,
+        workers=0,
+        device="cuda",
+        precision="bf16",
+        pretrained=True,
+    )
+    cfg_224 = build_model_config(
+        root,
+        spec_s,
+        size=224,
+        seed=42,
+        workers=0,
+        device="cuda",
+        precision="bf16",
+        pretrained=True,
     )
 
     b_s42 = next(
@@ -1161,7 +1782,7 @@ def run_hue_followup_smoke(
                 cfg_s42,
                 train_rows,
                 "train",
-                policy=h_aug,
+                policy=s_aug,
                 epoch_index=0,
                 index=index,
                 allowed_ids=train_ids,
@@ -1175,7 +1796,7 @@ def run_hue_followup_smoke(
                 cfg_b42,
                 train_rows,
                 "train",
-                policy=h_aug,
+                policy=s_aug,
                 epoch_index=0,
                 index=index,
                 allowed_ids=train_ids,
@@ -1189,7 +1810,7 @@ def run_hue_followup_smoke(
                 cfg_s43,
                 train_rows,
                 "train",
-                policy=h_aug,
+                policy=s_aug,
                 epoch_index=0,
                 index=index,
                 allowed_ids=train_ids,
@@ -1199,58 +1820,269 @@ def run_hue_followup_smoke(
     assert b_s42["sample_id"] == b_b42["sample_id"]
     assert float((b_s42["image"] - b_b42["image"]).abs().max().item()) == 0.0
     assert b_s42["sample_id"] != b_s43["sample_id"]
+    assert tuple(b_s42["image"].shape) == (DEFAULT_BATCH, 3, study.size, study.size)
 
-    # Forced colour_jitter check on real training sample: verify padding untouched & fg hue shifted!
-    item_pad = apply_rgb_transforms(
-        root,
-        cfg_s42,
-        train_rows[0],
-        index,
-        policy=h_aug,
-        epoch=1,
-        force_branch="eligible",
-        force_view="cropped",
-        force_gates={
-            "rotation": False,
-            "brightness": False,
-            "contrast": False,
-            "soft_shadow": False,
-            "colour_jitter": True,
-            "partial_fg_color_norm": False,
-            "grayscale": False,
-        },
-        return_rgb_u8=True,
+    # Cross-resolution parameter & view parity check (224 vs study.size)
+    it_study = apply_rgb_transforms(
+        root, cfg_s42, train_rows[0], index, policy=s_aug, epoch=1, return_rgb_u8=True
     )
-    pad_mask = item_pad["content"].numpy()[0] <= 0.0
+    it_224 = apply_rgb_transforms(
+        root, cfg_224, train_rows[0], index, policy=s_aug, epoch=1, return_rgb_u8=True
+    )
+    cross_res_parity = (
+        it_study["requested_view"] == it_224["requested_view"]
+        and it_study["actual_view"] == it_224["actual_view"]
+        and it_study["protected_intact"] == it_224["protected_intact"]
+        and torch.equal(it_study["gate_sampled"], it_224["gate_sampled"])
+    )
+    assert cross_res_parity
+    pad_mask = it_study["content"].numpy()[0] <= 0.0
     if pad_mask.any():
-        assert np.all(item_pad["rgb_u8"][pad_mask] == 128)
+        assert np.all(it_study["rgb_u8"][pad_mask] == 128)
+        assert float(it_study["support"].numpy()[0][pad_mask].max()) == 0.0
 
-    # 3. GPU forward/backward + CAM + optimizer + 2-epoch pause/resume recovery in isolated scratch dir
-    initialize(cfg_s42)
-    m_s = RgbModel(cfg_s42, spec_s, allow_weights=True, restore=False, root=root).to("cuda").train()
-    opt_s = optimizer_for_rgb_model(m_s, cfg_s42)
-    assert len(opt_s.param_groups) >= 2
-    x_g = b_s42["image"].to("cuda")
-    c_g = b_s42["content"].to("cuda")
-    with torch.autocast("cuda", dtype=torch.bfloat16):
-        out_g, aux_g = m_s(x_g, c_g, return_aux=True, use_math_sdpa=True)
-    cam_p, elig, _ = gradcam_bg_penalty_per_sample(
-        out_g,
-        aux_g["feats"],
-        b_s42["attributes"],
-        c_g,
-        b_s42["support"].to("cuda"),
-        b_s42["mask_valid"].to("cuda"),
-        ATTRS,
-        cam_layout=aux_g["cam_layout"],
-        create_graph=True,
-        use_math_sdpa=True,
-    )
-    cam_p.sum().backward()
-    assert int(elig.sum().item()) > 0
-    del m_s, opt_s, x_g, c_g, out_g, aux_g
-    torch.cuda.empty_cache()
+    # 3. Verify exact stage feature shapes, param counts vs 224, all active SEEDRA branch gradients,
+    #    AND real DataLoader(workers=8) end-to-end optimizer-step VRAM + throughput profiling!
+    w_joint = compute_joint_class_weights(train_rows, ATTRS)
+    gpu_total_gib = round(torch.cuda.get_device_properties(0).total_memory / 2**30, 2)
+    profile_by_arm: dict[str, dict[str, object]] = {}
+    stage_shapes: dict[str, list[int]] = {}
+    seedra_branch_grads: dict[str, bool] = {}
 
+    for arm_name, spec_a in (("seedra", spec_s), ("convnext_tiny", spec_b)):
+        cfg_ref224 = build_model_config(
+            root,
+            spec_a,
+            size=224,
+            seed=42,
+            workers=0,
+            device="cpu",
+            precision="fp32",
+            pretrained=False,
+        )
+        m_ref224 = RgbModel(cfg_ref224, spec_a, allow_weights=False, restore=False)
+        params_224 = sum(p.numel() for p in m_ref224.parameters())
+        del m_ref224
+
+        cfg_p = build_model_config(
+            root,
+            spec_a,
+            batch=DEFAULT_BATCH,
+            accumulation=DEFAULT_ACCUM,
+            epochs=DEFAULT_EPOCHS,
+            patience=DEFAULT_PATIENCE,
+            size=study.size,
+            seed=42,
+            workers=int(pol.workers),
+            device="cuda",
+            precision="bf16",
+            lr=DEFAULT_HEAD_LR,
+            backbone_lr=DEFAULT_BACKBONE_LR,
+            pretrained=True,
+        )
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        initialize(cfg_p)
+        model = RgbModel(cfg_p, spec_a, allow_weights=True, restore=False, root=root).to("cuda")
+        opt = optimizer_for_rgb_model(model, cfg_p)
+        total_p = sum(p.numel() for p in model.parameters())
+        trainable_p = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        assert total_p == params_224 and trainable_p == params_224
+
+        # Inspect stage shapes & active branch gradients on SEEDRA
+        if arm_name == "seedra":
+            x_chk = b_s42["image"].to("cuda")
+            c_chk = b_s42["content"].to("cuda")
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                _, stgs = model.encoder.forward_intermediates(x_chk)
+                out_chk, aux_chk = model(x_chk, c_chk, return_aux=True, use_math_sdpa=True)
+            for si, stg in enumerate(stgs, 1):
+                stage_shapes[f"stage_{si}"] = list(stg.shape)
+            stage_shapes["predicted_mask"] = list(aux_chk["mask_logits"].shape)
+            cls_l = sum(
+                F.cross_entropy(out_chk[a].float(), b_s42["attributes"][a].cuda()) for a in ATTRS
+            ) / len(ATTRS)
+            m_l, _ = mask_supervision_loss(
+                aux_chk["mask_logits"], b_s42["support"].cuda(), c_chk, b_s42["mask_valid"].cuda()
+            )
+            cam_p, elig_c, cam_tel = gradcam_bg_penalty_per_sample(
+                out_chk,
+                aux_chk["feats"],
+                b_s42["attributes"],
+                c_chk,
+                b_s42["support"].cuda(),
+                b_s42["mask_valid"].cuda(),
+                ATTRS,
+                cam_layout=aux_chk["cam_layout"],
+                create_graph=True,
+                use_math_sdpa=True,
+            )
+            assert int(elig_c.sum().item()) > 0
+            assert cam_tel["dilation_px"] == scale_dilation_px(study.size, 4)
+            model.zero_grad(set_to_none=True)
+            (cls_l + 0.1 * m_l + 0.025 * cam_p.mean()).backward()
+            ro = model.readout
+            seedra_branch_grads = {
+                "base_heads_nz": all(
+                    ro.base_heads[a].weight.grad is not None
+                    and ro.base_heads[a].weight.grad.abs().max().item() > 0
+                    for a in ATTRS
+                ),
+                "evidence_heads_nz": all(
+                    ro.heads[a][0].weight.grad is not None
+                    and ro.heads[a][0].weight.grad.abs().max().item() > 0
+                    for a in ATTRS
+                ),
+                "residual_gates_nz": all(
+                    ro.residual_gate_logits[a].grad is not None
+                    and ro.residual_gate_logits[a].grad.abs().max().item() > 0
+                    for a in ATTRS
+                ),
+                "photo_gate_nz": ro.photo_gate[0].weight.grad is not None
+                and ro.photo_gate[0].weight.grad.abs().max().item() > 0,
+                "mask_head_nz": all(
+                    p.grad is not None and p.grad.abs().max().item() > 0
+                    for p in ro.mask_head.parameters()
+                ),
+                "all_grads_finite": all(
+                    torch.isfinite(p.grad).all().item()
+                    for p in model.parameters()
+                    if p.grad is not None
+                ),
+            }
+            assert all(seedra_branch_grads.values())
+            model.zero_grad(set_to_none=True)
+            del x_chk, c_chk, stgs, out_chk, aux_chk, cls_l, m_l, cam_p
+            torch.cuda.empty_cache()
+
+        # Real DataLoader(workers=8) steady-state end-to-end throughput & full optimizer-step VRAM!
+        # Keep ONE live worker iterator so worker startup overhead is measured once per epoch
+        # rather than amortized over a tiny batch count.
+        prof_pol = _slot_policy(pol, study, 42)
+        tr_loader = make_rgb_loader(
+            root,
+            cfg_p,
+            train_rows,
+            "train",
+            policy=s_aug,
+            epoch_index=0,
+            index=index,
+            allowed_ids=train_ids,
+        )
+        t_spawn0 = time.monotonic()
+        tr_it = iter(tr_loader)
+        warm_batches = [next(tr_it) for _ in range(8)]  # 1 full 4x8 optimizer step warmup
+        tr_spawn_s = max(0.0, time.monotonic() - t_spawn0)
+        _run_epoch(
+            model,
+            warm_batches,
+            cfg_p,
+            spec_a,
+            prof_pol,
+            epoch=1,
+            schedule_epochs=DEFAULT_CAM_EPOCHS,
+            joint_weights=w_joint,
+            optimizer=opt,
+            progress=None,
+        )
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+
+        class _SlicedIter:
+            def __init__(self, it, n_b: int):
+                self._it = it
+                self._n = n_b
+
+            def __len__(self) -> int:
+                return self._n
+
+            def __iter__(self):
+                for _ in range(self._n):
+                    yield next(self._it)
+
+        t0 = time.monotonic()
+        tr_stats = _run_epoch(
+            model,
+            _SlicedIter(tr_it, 48),  # 6 full 4x8 optimizer steps = 192 real native images
+            cfg_p,
+            spec_a,
+            prof_pol,
+            epoch=1,
+            schedule_epochs=DEFAULT_CAM_EPOCHS,
+            joint_weights=w_joint,
+            optimizer=opt,
+            progress=None,
+        )
+        torch.cuda.synchronize()
+        tr_elapsed = max(1e-6, time.monotonic() - t0)
+        alloc_gib = round((tr_stats["peak_cuda_bytes"] or 0) / 2**30, 3)
+        resv_gib = round((tr_stats["peak_cuda_reserved_bytes"] or 0) / 2**30, 3)
+        del tr_it, tr_loader, warm_batches
+
+        va_loader = make_rgb_loader(
+            root,
+            cfg_p,
+            val_rows,
+            "val",
+            policy=AugmentPolicy(mixed_views=False),
+            epoch_index=0,
+            index=index,
+            allowed_ids=val_ids,
+        )
+        t_vsp0 = time.monotonic()
+        va_it = iter(va_loader)
+        va_warm = [next(va_it) for _ in range(2)]
+        va_spawn_s = max(0.0, time.monotonic() - t_vsp0)
+        _run_epoch(
+            model,
+            va_warm,
+            cfg_p,
+            spec_a,
+            prof_pol,
+            epoch=1,
+            schedule_epochs=DEFAULT_CAM_EPOCHS,
+            joint_weights=None,
+            optimizer=None,
+            progress=None,
+        )
+        torch.cuda.synchronize()
+        t_v0 = time.monotonic()
+        va_stats = _run_epoch(
+            model,
+            _SlicedIter(va_it, 32),  # 128 real native validation images steady-state
+            cfg_p,
+            spec_a,
+            prof_pol,
+            epoch=1,
+            schedule_epochs=DEFAULT_CAM_EPOCHS,
+            joint_weights=None,
+            optimizer=None,
+            progress=None,
+        )
+        torch.cuda.synchronize()
+        va_elapsed = max(1e-6, time.monotonic() - t_v0)
+        del va_it, va_loader, va_warm, model, opt
+        torch.cuda.empty_cache()
+
+        tr_ips = float(tr_stats["samples"]) / tr_elapsed
+        va_ips = float(va_stats["samples"]) / va_elapsed
+        proj_ep_sec = tr_spawn_s + TARGET_TRAIN / tr_ips + va_spawn_s + TARGET_VAL / va_ips + 1.5
+        profile_by_arm[arm_name] = {
+            "total_params": total_p,
+            "trainable_params": trainable_p,
+            "params_match_224": total_p == params_224,
+            "peak_allocated_vram_gib": alloc_gib,
+            "peak_reserved_vram_gib": resv_gib,
+            "vram_headroom_gib": round(gpu_total_gib - resv_gib, 3),
+            "worker_spawn_overhead_sec": round(tr_spawn_s + va_spawn_s, 2),
+            "measured_train_samples": int(tr_stats["samples"]),
+            "measured_train_samples_per_sec": round(tr_ips, 2),
+            "measured_val_samples": int(va_stats["samples"]),
+            "measured_val_samples_per_sec": round(va_ips, 2),
+            "projected_sec_per_epoch": round(proj_ep_sec, 1),
+        }
+
+    # 4. Epoch-boundary recovery, resolution-mismatch rejection, HF RGB reload, and schema-4 BG swap
     def _strat(pool, k):
         by_c = {c: [] for c in range(8)}
         for r in pool:
@@ -1264,12 +2096,14 @@ def run_hue_followup_smoke(
         **{str(r["sample_id"]): "train" for r in sub_tr},
         **{str(r["sample_id"]): "val" for r in sub_va},
     }
-    with tempfile.TemporaryDirectory(prefix="seedra_hue224_smoke_") as tmp_s:
+    res_mismatch_rejected = False
+    with tempfile.TemporaryDirectory(prefix=f"{study.campaign_id}_smoke_") as tmp_s:
         td = Path(tmp_s)
         m_dir, r_dir = td / "models/seed_42", td / "results/seed_42"
         cfg_2ep = build_model_config(
             root,
             spec_s,
+            size=study.size,
             epochs=2,
             patience=12,
             seed=42,
@@ -1278,7 +2112,7 @@ def run_hue_followup_smoke(
             precision="bf16",
             pretrained=True,
         )
-        pol_42 = _slot_policy(pol, 42)
+        pol_42 = _slot_policy(pol, study, 42)
         r1 = train_model(
             root,
             spec_s,
@@ -1296,9 +2130,45 @@ def run_hue_followup_smoke(
             models_base=m_dir,
             results_base=r_dir,
             progress_factory=None,
-            campaign_id=HUE_CAMPAIGN_ID,
+            campaign_id=study.campaign_id,
         )
         assert r1["status"] == "interrupted" and r1["epoch"] == 1
+
+        # Verify mismatched resolution (224 vs 384) cannot accidentally resume!
+        other_size = 224 if study.size != 224 else 384
+        try:
+            train_model(
+                root,
+                spec_s,
+                policy=TrainingPolicy(size=other_size, augment=s_aug, workers=0),
+                cfg=build_model_config(
+                    root,
+                    spec_s,
+                    size=other_size,
+                    epochs=2,
+                    seed=42,
+                    workers=0,
+                    device="cuda",
+                    precision="bf16",
+                    pretrained=True,
+                ),
+                rows=sub_tr + sub_va,
+                mapping=sub_map,
+                manifest_sha=manifest_sha,
+                split_fp=split_fp,
+                index=index,
+                allow_weights=True,
+                max_batches=2,
+                models_base=m_dir,
+                results_base=r_dir,
+                progress_factory=None,
+                require_resume=True,
+                campaign_id=study.campaign_id,
+            )
+        except ValueError:
+            res_mismatch_rejected = True
+        assert res_mismatch_rejected
+
         r2 = train_model(
             root,
             spec_s,
@@ -1316,32 +2186,71 @@ def run_hue_followup_smoke(
             results_base=r_dir,
             progress_factory=None,
             require_resume=True,
-            campaign_id=HUE_CAMPAIGN_ID,
+            campaign_id=study.campaign_id,
         )
         assert r2["status"] == "completed" and r2["epochs_completed"] == 2
+
+        # Standalone HF export RGB inference & schema-4 BG-swap diagnostic at target resolution!
         pred = load_rgb_predictor(m_dir / spec_s.key, device="cuda")
         s_img, _, _ = read_native_view_and_fg(root, "native_union_v1", sub_va[0], index, "cropped")
-        assert abs(sum(pred(s_img)["joint_probabilities"]) - 1.0) < 1e-5
+        p_out = pred(s_img)
+        assert abs(sum(p_out["joint_probabilities"]) - 1.0) < 1e-5
         del pred
+        bg_smoke = run_bg_swap_diagnostic(
+            root,
+            [spec_s],
+            rows=sub_tr + sub_va,
+            mapping=sub_map,
+            groups=groups,
+            index=index,
+            split_fp=split_fp,
+            models_base=m_dir,
+            results_base=r_dir,
+        )
+        assert bg_smoke["models"][spec_s.key]["schema"] == 4
+        assert bg_smoke["models"][spec_s.key]["image_size"] == study.size
+        assert bg_smoke["models"][spec_s.key]["dilation_px"] == scale_dilation_px(study.size, 4)
         torch.cuda.empty_cache()
+
+    measured_spe = {
+        arm: float(profile_by_arm[arm]["projected_sec_per_epoch"]) for arm in HUE_FOLLOWUP_ARMS
+    }
+    rt_est = estimate_paired_study_runtime(root, study, measured_sec_per_epoch=measured_spe)
 
     return {
         "status": "ok",
         "smoke_isolated": True,
         "gpu": pf["gpu"],
-        "campaign": HUE_CAMPAIGN_ID,
-        "fg_hue_lab_deg": HUE_FOLLOWUP_DEG,
+        "gpu_total_vram_gib": gpu_total_gib,
+        "campaign": study.campaign_id,
+        "resolution": study.size,
+        "fg_hue_lab_deg": study.fg_hue_lab_deg,
+        "cam_dilation_px": scale_dilation_px(study.size, 4),
         "references_verified": len(refs),
+        "stage_shapes_at_resolution": stage_shapes,
+        "seedra_all_branch_gradients": seedra_branch_grads,
         "same_seed_arm_input_parity": True,
         "cross_seed_order_distinct": True,
+        "cross_resolution_view_and_gate_parity": cross_res_parity,
         "padding_untouched": True,
+        "resolution_mismatch_resume_rejected": res_mismatch_rejected,
         "epoch_boundary_recovery_ok": True,
         "hf_rgb_reload_ok": True,
+        "bg_swap_schema4_ok": True,
+        "profiling": profile_by_arm,
+        "measured_runtime_estimate": rt_est,
     }
 
 
-def run_hue_followup_queue(
+def run_hue_followup_smoke(
+    root: Path, *, policy: TrainingPolicy | None = None
+) -> dict[str, object]:
+    return run_paired_study_smoke(root, HUE_STUDY_SPEC, policy=policy)
+
+
+def run_paired_study_queue(
     root: Path,
+    study: PairedStudySpec,
     *,
     policy: TrainingPolicy | None = None,
     dry_run: bool = False,
@@ -1352,27 +2261,32 @@ def run_hue_followup_queue(
     results_base: Path | None = None,
     zip_path: Path | None = None,
 ) -> dict[str, object]:
-    """Execute or resume the opt-in 6-fit 224 px foreground Lab hue follow-up queue."""
+    """Execute or resume a 6-fit paired 3-seed study (`--hue-224` or `--resolution-study`)."""
     root = Path(root).resolve()
     if smoke and dry_run:
         raise ValueError("cannot combine --smoke and --dry-run")
-    pol = policy if policy is not None else TrainingPolicy()
-    validate_hue_policy(pol)
+    pol = policy if policy is not None else TrainingPolicy(size=study.size)
+    validate_paired_study_policy(pol, study)
 
     if dry_run:
-        return run_hue_followup_dry_run(
-            root, policy=pol, models_base=models_base, results_base=results_base, zip_path=zip_path
+        return run_paired_study_dry_run(
+            root,
+            study,
+            policy=pol,
+            models_base=models_base,
+            results_base=results_base,
+            zip_path=zip_path,
         )
     if smoke:
-        return run_hue_followup_smoke(root, policy=pol)
+        return run_paired_study_smoke(root, study, policy=pol)
 
-    h_models_root, h_results_root, out_zip = _hue_roots(
-        root, models_base=models_base, results_base=results_base, zip_path=zip_path
+    s_models_root, s_results_root, out_zip = _study_roots(
+        root, study, models_base=models_base, results_base=results_base, zip_path=zip_path
     )
-    h_results_root.mkdir(parents=True, exist_ok=True)
-    _check_active_writers(root)
+    s_results_root.mkdir(parents=True, exist_ok=True)
+    _check_active_writers(root, study)
 
-    with FileLock(str(h_results_root / ".hue_followup.lock"), timeout=0):
+    with FileLock(str(s_results_root / study.lock_name), timeout=0):
         specs = [get_model_spec(a) for a in HUE_FOLLOWUP_ARMS]
         pf = preflight(
             root,
@@ -1390,7 +2304,6 @@ def run_hue_followup_queue(
         test_ids = {s for s, p in mapping.items() if p == "test"}
         index_fp = fingerprint(index)
 
-        # 1. Verify all 6 unchanged reference fits read-only BEFORE starting anything!
         refs_info: dict[tuple[str, int], dict[str, object]] = {}
         for sd in VERIFICATION_SEEDS:
             for arm in HUE_FOLLOWUP_ARMS:
@@ -1401,27 +2314,29 @@ def run_hue_followup_queue(
                     raise RuntimeError(f"reference {arm}@s{sd} integrity failed: {rchk['errors']}")
                 refs_info[(arm, sd)] = rchk
 
-        # 2. Verify all 6 fit slots pass stale/seed/identity guards
         for slot in HUE_FIT_SLOTS:
-            chk = _check_hue_slot_status(
+            chk = _check_study_slot_status(
                 root,
                 slot,
+                study,
                 pol,
-                h_models_root=h_models_root,
-                h_results_root=h_results_root,
+                s_models_root=s_models_root,
+                s_results_root=s_results_root,
                 manifest_sha=manifest_sha,
                 split_fp=split_fp,
                 index_fp=index_fp,
             )
             if not chk["guard_ok"]:
-                raise ValueError(f"hue follow-up guard failed: {chk['guard_error']}")
+                raise ValueError(f"{study.campaign_id} guard failed: {chk['guard_error']}")
 
         if not evaluate_only:
             runs.put_json(
-                h_results_root / "hue_followup_settings.json",
+                s_results_root / study.settings_name,
                 {
-                    "schema": 1,
-                    "campaign": HUE_CAMPAIGN_ID,
+                    "schema": 2,
+                    "campaign": study.campaign_id,
+                    "resolution": study.size,
+                    "cam_dilation_px": scale_dilation_px(study.size, 4),
                     "code_digest": code_digest(root),
                     "split_version": SPLIT_VERSION,
                     "split_fingerprint": split_fp,
@@ -1433,7 +2348,8 @@ def run_hue_followup_queue(
                     },
                     "native_index_sha256": NATIVE_INDEX_SHA256,
                     "holdout_sha256": HOLDOUT_SHA256,
-                    "hue_policy": {"fg_hue_lab_deg": HUE_FOLLOWUP_DEG, "rule": HUE_FOLLOWUP_RULE},
+                    "augment_policy": study.augment_policy().to_dict(),
+                    "fg_hue_lab_deg": study.fg_hue_lab_deg,
                     "training_seeds": list(VERIFICATION_SEEDS),
                     "diagnostic_seed": DIAGNOSTIC_SEED,
                     "bootstrap_seed": VERIFICATION_BOOTSTRAP_SEED,
@@ -1456,9 +2372,9 @@ def run_hue_followup_queue(
         if not evaluate_only:
             for slot in HUE_FIT_SLOTS:
                 spec = get_model_spec(slot.arm_key)
-                spol = _slot_policy(pol, slot.seed)
-                m_base = h_models_root / f"seed_{slot.seed}"
-                r_base = h_results_root / f"seed_{slot.seed}"
+                spol = _slot_policy(pol, study, slot.seed)
+                m_base = s_models_root / f"seed_{slot.seed}"
+                r_base = s_results_root / f"seed_{slot.seed}"
                 r_base.mkdir(parents=True, exist_ok=True)
                 bp_p = r_base / "batch_policy.json"
                 bp_doc = (
@@ -1484,26 +2400,25 @@ def run_hue_followup_queue(
                     models_base=m_base,
                     results_base=r_base,
                     require_resume=resume_only,
-                    campaign_id=HUE_CAMPAIGN_ID,
+                    campaign_id=study.campaign_id,
                 )
-                train_results.append({"slot": slot.label(), **res})
+                train_results.append({"slot": slot.label(study.study_suffix), **res})
 
-        # Evaluate completed new fits + load 6 unchanged reference val_metrics read-only
         evals_by_tag: dict[tuple[str, int], dict[str, object]] = {}
         prov_by_tag: dict[tuple[str, int], dict[str, object]] = {}
         for (arm, sd), rinfo in refs_info.items():
             vm = json.loads((Path(rinfo["results_dir_abs"]) / "val_metrics.json").read_text())
-            evals_by_tag[(f"{arm}_ref", sd)] = vm
-            prov_by_tag[(f"{arm}_ref", sd)] = rinfo
+            evals_by_tag[(study.arm_tag_ref(arm), sd)] = vm
+            prov_by_tag[(study.arm_tag_ref(arm), sd)] = rinfo
 
         shared_donor_root = confined(root, "outputs/matched_baselines/donor_banks")
         if not shared_donor_root.is_dir():
-            shared_donor_root = h_results_root / "_diagnostics/donor_banks"
+            shared_donor_root = s_results_root / "_diagnostics/donor_banks"
 
         for slot in HUE_FIT_SLOTS:
             spec = get_model_spec(slot.arm_key)
-            m_base = h_models_root / f"seed_{slot.seed}"
-            r_base = h_results_root / f"seed_{slot.seed}"
+            m_base = s_models_root / f"seed_{slot.seed}"
+            r_base = s_results_root / f"seed_{slot.seed}"
             res_dir = r_base / spec.key
             st_p = res_dir / "state.json"
             if not (
@@ -1547,31 +2462,58 @@ def run_hue_followup_queue(
                 models_base=m_base,
                 results_base=r_base,
             )
-            evals_by_tag[(f"{slot.arm_key}_hue", slot.seed)] = ev
-            prov_by_tag[(f"{slot.arm_key}_hue", slot.seed)] = {
+            evals_by_tag[(study.arm_tag_study(slot.arm_key), slot.seed)] = ev
+            prov_by_tag[(study.arm_tag_study(slot.arm_key), slot.seed)] = {
                 "mode": "fit",
                 "results_dir_abs": str(res_dir),
             }
 
-        pkg = build_hue_followup_report_and_zip(
+        pkg = build_paired_study_report_and_zip(
             root,
+            study,
             evals_by_tag=evals_by_tag,
             prov_by_tag=prov_by_tag,
             preflight_info=pf,
             groups=groups,
             dev_waves=dev_waves,
             test_ids=test_ids,
-            h_results_root=h_results_root,
+            s_results_root=s_results_root,
             out_zip=out_zip,
         )
         return {
             "status": "completed",
-            "campaign": HUE_CAMPAIGN_ID,
+            "campaign": study.campaign_id,
             "reused_references": len(refs_info),
             "trained": train_results,
             "runs_in_report": len(evals_by_tag),
             **pkg,
         }
+
+
+def run_hue_followup_queue(
+    root: Path,
+    *,
+    policy: TrainingPolicy | None = None,
+    dry_run: bool = False,
+    smoke: bool = False,
+    resume_only: bool = False,
+    evaluate_only: bool = False,
+    models_base: Path | None = None,
+    results_base: Path | None = None,
+    zip_path: Path | None = None,
+) -> dict[str, object]:
+    return run_paired_study_queue(
+        root,
+        HUE_STUDY_SPEC,
+        policy=policy,
+        dry_run=dry_run,
+        smoke=smoke,
+        resume_only=resume_only,
+        evaluate_only=evaluate_only,
+        models_base=models_base,
+        results_base=results_base,
+        zip_path=zip_path,
+    )
 
 
 __all__ = [
@@ -1582,14 +2524,26 @@ __all__ = [
     "HUE_FOLLOWUP_ARMS",
     "HUE_FOLLOWUP_DEG",
     "HUE_FOLLOWUP_RULE",
+    "HUE_STUDY_SPEC",
+    "RESOLUTION_384_CAMPAIGN_ID",
+    "RESOLUTION_384_SPEC",
+    "RESOLUTION_CONTRASTS",
     "HueFollowupSlot",
+    "PairedStudySpec",
     "build_hue_followup_report_and_zip",
+    "build_paired_study_report_and_zip",
     "estimate_hue_followup_runtime",
+    "estimate_paired_study_runtime",
     "hue_augment_policy",
     "hue_followup_status",
+    "paired_study_status",
     "run_hue_followup_dry_run",
     "run_hue_followup_queue",
     "run_hue_followup_smoke",
+    "run_paired_study_dry_run",
+    "run_paired_study_queue",
+    "run_paired_study_smoke",
     "validate_hue_policy",
+    "validate_paired_study_policy",
     "verify_reference_slot",
 ]

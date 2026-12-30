@@ -199,10 +199,181 @@ def save_reliability_diagram(
     plt.close(fig)
 
 
+def save_resolution_comparison_figures(
+    summary_doc: dict[str, object],
+    out_dir: Path,
+) -> list[str]:
+    """Generate grayscale publication-quality comparison figures for paired 224 vs 384 studies."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    saved: list[str] = []
+
+    agg = summary_doc.get("arm_aggregates") or {}
+    runs_list = summary_doc.get("runs") or []
+    contrasts = summary_doc.get("paired_contrasts") or {}
+    interaction = summary_doc.get("interaction")
+    strata = summary_doc.get("failure_strata_summary") or {}
+
+    arm_order = [
+        k
+        for k in ("seedra_ref", "seedra_study", "convnext_tiny_ref", "convnext_tiny_study")
+        if k in agg
+    ]
+    arm_labels = {
+        "seedra_ref": "SEEDRA\n224",
+        "seedra_study": "SEEDRA\n384",
+        "convnext_tiny_ref": "ConvNeXt\n224",
+        "convnext_tiny_study": "ConvNeXt\n384",
+    }
+
+    # 1. Grayscale grouped bar + per-seed markers for Macro-F1 and Accuracy
+    if arm_order:
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9.5, 4.0), dpi=200)
+        xs = np.arange(len(arm_order))
+        hatches = ["", "///", "", "///"]
+        grays = ["#b0b0b0", "#4d4d4d", "#d9d9d9", "#737373"]
+        for ax, metric, ylabel in [
+            (ax1, "macro_f1", "Joint Macro-F1 (%)"),
+            (ax2, "accuracy", "Joint Accuracy (%)"),
+        ]:
+            means = [float(agg[k][metric]["mean"]) * 100.0 for k in arm_order]
+            sds = [float(agg[k][metric]["sd"] or 0.0) * 100.0 for k in arm_order]
+            for i, k in enumerate(arm_order):
+                ax.bar(
+                    xs[i],
+                    means[i],
+                    width=0.58,
+                    color=grays[i % len(grays)],
+                    edgecolor="black",
+                    linewidth=0.9,
+                    hatch=hatches[i % len(hatches)],
+                    yerr=sds[i] if sds[i] > 0 else None,
+                    capsize=3.5,
+                    error_kw={"ecolor": "black", "elinewidth": 1.0},
+                )
+                pts = [float(r[metric]) * 100.0 for r in runs_list if r["arm_tag"] == k]
+                jitter = np.linspace(-0.10, 0.10, len(pts)) if len(pts) > 1 else [0.0]
+                ax.scatter(
+                    [xs[i] + j for j in jitter],
+                    pts,
+                    color="black",
+                    facecolor="white",
+                    s=26,
+                    zorder=5,
+                    linewidth=1.1,
+                )
+            ax.axhline(90.0, color="black", linestyle="--", linewidth=0.9, alpha=0.7)
+            ax.set_xticks(xs)
+            ax.set_xticklabels([arm_labels.get(k, k) for k in arm_order], fontsize=8.5)
+            ax.set_ylabel(ylabel, fontsize=9)
+            ax.set_ylim(75, 98)
+            ax.grid(True, axis="y", linestyle=":", color="gray", alpha=0.5)
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
+        fig.suptitle(
+            "Development Validation: 224 px vs 384 px (3-Seed Mean ± SD)",
+            fontsize=10,
+            fontweight="bold",
+        )
+        fig.tight_layout()
+        p1 = out_dir / "resolution_macro_f1_acc.png"
+        fig.savefig(p1, bbox_inches="tight")
+        plt.close(fig)
+        saved.append(p1.name)
+
+    # 2. Monochrome forest plot of paired contrasts + interaction (95% conditional bootstrap CIs)
+    items: list[tuple[str, dict[str, object]]] = [
+        (str(v.get("label", k)), v) for k, v in contrasts.items()
+    ]
+    if interaction:
+        items.append(("Interaction (S384−S224)−(C384−C224)", interaction))
+    if items:
+        fig, (ax1, ax2) = plt.subplots(
+            1, 2, figsize=(10.5, max(3.2, 0.72 * len(items) + 1.2)), dpi=200, sharey=True
+        )
+        ys = np.arange(len(items))[::-1]
+        for ax, m_key, ci_key, xlabel in [
+            (ax1, "macro_f1_delta_mean", "macro_f1_ci95", "Δ Joint Macro-F1 (95% cond. CI)"),
+            (ax2, "accuracy_delta_mean", "accuracy_ci95", "Δ Joint Accuracy (95% cond. CI)"),
+        ]:
+            ax.axvline(0.0, color="black", linestyle="--", linewidth=0.9)
+            for y_pos, (_, cv) in zip(ys, items, strict=True):
+                est = float(cv[m_key])
+                lo, hi = float(cv[ci_key][0]), float(cv[ci_key][1])
+                ax.plot([lo, hi], [y_pos, y_pos], color="black", linewidth=1.6)
+                ax.scatter([est], [y_pos], color="black", s=36, zorder=5)
+            ax.set_xlabel(xlabel, fontsize=8.5)
+            ax.grid(True, axis="x", linestyle=":", color="gray", alpha=0.5)
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
+        ax1.set_yticks(ys)
+        ax1.set_yticklabels([lbl for lbl, _ in items], fontsize=8)
+        fig.suptitle(
+            "Coupled 10,000-Draw Whole-Group Paired Contrasts & Interaction",
+            fontsize=10,
+            fontweight="bold",
+        )
+        fig.tight_layout()
+        p2 = out_dir / "resolution_paired_deltas_ci.png"
+        fig.savefig(p2, bbox_inches="tight")
+        plt.close(fig)
+        saved.append(p2.name)
+
+    # 3. Monochrome failure-strata comparison
+    stratum_keys = [
+        ("c2_red_a_gt_20", "Red Usta\n(n=48)"),
+        ("c2_nonred_a_le_20", "Non-Red\nUsta (49)"),
+        ("c5_early_wave", "Early c5\n(n=26)"),
+        ("bg13_c2_n093", "bg13\n(n=93)"),
+        ("bg16_c1_n051", "bg16\n(n=51)"),
+        ("bg11_c4_n104", "bg11\n(n=104)"),
+    ]
+    if strata and arm_order:
+        fig, ax = plt.subplots(figsize=(10.0, 4.2), dpi=200)
+        xs = np.arange(len(stratum_keys))
+        w = 0.19
+        grays = ["#cccccc", "#404040", "#e6e6e6", "#808080"]
+        hatches = ["", "///", "", "///"]
+        for i, arm in enumerate(arm_order):
+            vals = [
+                float(strata.get(sk, {}).get(arm, {}).get("accuracy_mean", 0.0)) * 100.0
+                for sk, _ in stratum_keys
+            ]
+            ax.bar(
+                xs + (i - (len(arm_order) - 1) / 2.0) * w,
+                vals,
+                width=w * 0.92,
+                color=grays[i % len(grays)],
+                edgecolor="black",
+                linewidth=0.8,
+                hatch=hatches[i % len(hatches)],
+                label=arm_labels.get(arm, arm).replace("\n", " "),
+            )
+        ax.set_xticks(xs)
+        ax.set_xticklabels([lbl for _, lbl in stratum_keys], fontsize=8.5)
+        ax.set_ylabel("3-Seed Mean Accuracy (%)", fontsize=9)
+        ax.set_ylim(0, 108)
+        ax.grid(True, axis="y", linestyle=":", color="gray", alpha=0.5)
+        ax.legend(fontsize=8, ncol=4, loc="upper center", frameon=False)
+        ax.spines["top"].set_visible(False)
+        ax.spines["right"].set_visible(False)
+        ax.set_title(
+            "Secondary Diagnostic Failure Strata: 224 px vs 384 px", fontsize=10, fontweight="bold"
+        )
+        fig.tight_layout()
+        p3 = out_dir / "resolution_failure_strata.png"
+        fig.savefig(p3, bbox_inches="tight")
+        plt.close(fig)
+        saved.append(p3.name)
+
+    return saved
+
+
 __all__ = [
     "JOINT_SHORT_LABELS",
     "joint_class_labels",
     "save_confusion_matrix",
     "save_reliability_diagram",
+    "save_resolution_comparison_figures",
     "save_training_curve",
 ]
