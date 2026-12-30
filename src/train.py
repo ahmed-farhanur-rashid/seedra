@@ -51,6 +51,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "  python src/train.py --dry-run                         Preview queue, pins & paths\n"
         "  python src/train.py --smoke                           Run isolated GPU smoke test\n"
         "  python src/train.py --status                          Inspect training & weight status\n"
+        "  python src/train.py --verify-224                      Launch/resume 3-seed matched verification\n"
+        "  python src/train.py --verify-224 --dry-run            Preview verification matrix & estimates\n"
     )
     parser = argparse.ArgumentParser(
         prog="src/train.py",
@@ -118,6 +120,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     run = parser.add_argument_group("Execution & hyperparameters")
+    run.add_argument(
+        "--verify-224",
+        action="store_true",
+        help=(
+            "Opt-in 3-seed matched verification queue at 224 px (reuses immutable Campaign 2 "
+            "seed-42 seedra & convnext_tiny; runs 7 isolated fits in models/verification_224/ "
+            "and results/verification_224/)"
+        ),
+    )
     run.add_argument(
         "--dry-run", action="store_true", help="Preview plan & weights without writing"
     )
@@ -259,6 +270,45 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     root = args.root.resolve()
+
+    if args.verify_224:
+        if args.model != ["all"]:
+            print(
+                "error: --verify-224 executes the locked 3-arm verification queue; "
+                "do not combine with --model",
+                file=sys.stderr,
+            )
+            return 2
+        from seedra.training.verification import run_verification_queue, verification_status
+
+        policy = _policy_from_args(args)
+        try:
+            if args.status:
+                result = verification_status(
+                    root,
+                    policy=policy,
+                    models_base=args.models_dir,
+                    results_base=args.results_dir,
+                )
+            else:
+                result = run_verification_queue(
+                    root,
+                    policy=policy,
+                    dry_run=args.dry_run,
+                    smoke=args.smoke,
+                    resume_only=args.resume,
+                    evaluate_only=args.evaluate_only,
+                    models_base=args.models_dir,
+                    results_base=args.results_dir,
+                )
+        except KeyboardInterrupt:
+            print("Verification interrupted cleanly at epoch boundary.", file=sys.stderr)
+            return 130
+        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2))
+        return 0
 
     if args.status:
         print(json.dumps(_print_status(root, args.results_dir), indent=2))

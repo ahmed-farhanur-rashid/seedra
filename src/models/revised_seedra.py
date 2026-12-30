@@ -44,7 +44,7 @@ class ModelSpec:
     key: str
     display_name: str
     encoder_key: str
-    head_type: Literal["revised_seedra", "linear"]
+    head_type: Literal["revised_seedra", "linear", "linear_mask"]
     include_p: bool
     mask_loss: bool
     needs_math_sdpa_for_cam: bool
@@ -189,11 +189,36 @@ MODEL_SPECS: tuple[ModelSpec, ...] = (
 MODELS_BY_KEY: dict[str, ModelSpec] = {m.key: m for m in MODEL_SPECS}
 MODEL_KEYS: tuple[str, ...] = tuple(m.key for m in MODEL_SPECS)
 
+# Opt-in verification control arms kept strictly outside the ordinary 8-model menu/ordering.
+CONTROL_MODEL_SPECS: tuple[ModelSpec, ...] = (
+    ModelSpec(
+        order=9,
+        key="convnext_tiny_mask",
+        display_name="ConvNeXt-Tiny + Aux Mask",
+        encoder_key="convnext_tiny",
+        head_type="linear_mask",
+        include_p=False,
+        mask_loss=True,
+        needs_math_sdpa_for_cam=False,
+        pretraining="Supervised ImageNet-12K -> ImageNet-1K (timm convnext_tiny.in12k_ft_in1k)",
+        dropout_note="Baseline head dropout=0.0; auxiliary FPN mask head (0.1 loss) excluded from classifier logits",
+        cam_layer_note=(
+            "Encoder stage-4 NCHW (7x7x768 at 224px); identical to convnext_tiny baseline; "
+            "auxiliary FPN mask head taps stages 1-3 for training supervision only and never "
+            "enters classification logits"
+        ),
+    ),
+)
+CONTROL_MODELS_BY_KEY: dict[str, ModelSpec] = {m.key: m for m in CONTROL_MODEL_SPECS}
+ALL_MODELS_BY_KEY: dict[str, ModelSpec] = {**MODELS_BY_KEY, **CONTROL_MODELS_BY_KEY}
 
-def get_model_spec(key: str) -> ModelSpec:
-    if key not in MODELS_BY_KEY:
-        raise ValueError(f"unknown model key {key!r}; valid keys: {', '.join(MODEL_KEYS)}")
-    return MODELS_BY_KEY[key]
+
+def get_model_spec(key: str, *, include_controls: bool = False) -> ModelSpec:
+    table = ALL_MODELS_BY_KEY if include_controls else MODELS_BY_KEY
+    if key not in table:
+        valid = ", ".join(table.keys())
+        raise ValueError(f"unknown model key {key!r}; valid keys: {valid}")
+    return table[key]
 
 
 def build_model_config(
@@ -751,15 +776,24 @@ class RgbModel(nn.Module):
         if self.head_type == "linear":
             self.heads = base_heads
             self.readout = None
+            self.mask_head = None
+        elif self.head_type == "linear_mask":
+            # Construct mask_head AFTER base_heads so encoder & direct linear heads match
+            # convnext_tiny initialization bit-for-bit on the same training seed.
+            self.heads = base_heads
+            self.readout = None
+            stage_chs = [f["num_chs"] for f in self.encoder.feature_info]
+            self.mask_head = ForegroundMaskHead(stage_chs, mid_channels=32)
         else:
             self.heads = None
+            self.mask_head = None
             stage_chs = [f["num_chs"] for f in self.encoder.feature_info]
             self.readout = RevisedSeedraReadout(
                 cfg.model, stage_chs, spec.features, include_p=self.include_p
             )
 
     def _detect_cam_layout(self) -> dict[str, object]:
-        if self.head_type == "revised_seedra":
+        if self.head_type in ("revised_seedra", "linear_mask"):
             return {"format": "NCHW", "num_prefix_tokens": 0, "grid_size": None, "tap": "stage4"}
         if hasattr(self.encoder, "patch_embed") and hasattr(self.encoder, "num_prefix_tokens"):
             grid = getattr(self.encoder.patch_embed, "grid_size", None)
@@ -846,6 +880,22 @@ class RgbModel(nn.Module):
                     "cam_layout": self.cam_layout,
                     "mask_logits": None,
                     "mask_probs": None,
+                }
+            return logits
+
+        if self.head_type == "linear_mask":
+            final, stages = self.encoder.forward_intermediates(x)
+            pooled = self.encoder.forward_head(final, pre_logits=True)
+            pooled = self.dropout(pooled)
+            logits = {name: head(pooled) for name, head in self.heads.items()}
+            if return_aux:
+                mask_logits, mask_probs, content_s0 = self.mask_head(stages, content_mask)
+                return logits, {
+                    "feats": final,
+                    "cam_layout": self.cam_layout,
+                    "mask_logits": mask_logits,
+                    "mask_probs": mask_probs,
+                    "content_s0": content_s0,
                 }
             return logits
 
@@ -1236,8 +1286,19 @@ def save_hf_model(
         "bn_layer_count": int(model.bn_layer_count),
         "cam_layout": model.cam_layout,
         "best_epoch": int(best_epoch),
+        "training_seed": int(cfg.training.seed),
         "split_version": split_version,
         "split_fingerprint": split_fingerprint,
+        "split_provenance": {
+            "active_training_split_version": split_version,
+            "active_training_split_fingerprint": split_fingerprint,
+            "native_cache_parent_split_version": str(cfg.data.split_version),
+            "note": (
+                "config.data.split_version retains the frozen parent protocol required by "
+                "native_union_v1 cache ownership (src/data/offline.py:load_index); actual "
+                "train/val partitions come strictly from load_split_burst."
+            ),
+        },
         "pretrained_revision": pin.revision,
         "pretrained_sha256": pin.sha256,
         "model_safetensors_sha256": weights_sha,
@@ -1300,7 +1361,7 @@ result = predictor(Image.open("seed.jpg"))
 print(result["prediction"], result["derived_attributes"], result["binary_probabilities"])
 ```
 
-> **Note:** Metrics reported in `config.json` are **development validation** metrics (`n=757`, single seed `42`). Training resume checkpoints live separately in `checkpoints/` and do not need to be uploaded to Hugging Face.
+> **Note:** Metrics reported in `config.json` are **development validation** metrics (`n={val_summary.get("samples", 757) if val_summary else 757}`, training seed `{cfg.training.seed}`). Training resume checkpoints live separately in `checkpoints/` and do not need to be uploaded to Hugging Face.
 """
     with runs.atomic(readme_path) as tmp:
         tmp.write_text(card, encoding="utf-8")
@@ -1403,7 +1464,7 @@ def load_rgb_predictor(
             raise ValueError(f"incomplete HuggingFace model directory: {target}")
         hf_cfg = json.loads(cfg_path.read_text())
         cfg = Config.model_validate(hf_cfg["seedra_config"], strict=True)
-        model_spec = get_model_spec(str(hf_cfg["model_key"]))
+        model_spec = get_model_spec(str(hf_cfg["model_key"]), include_controls=True)
         dev = device or cfg.training.device
         model = RgbModel(cfg, model_spec, allow_weights=False, restore=True)
         state = load_safetensors(str(weights_path), device="cpu")
@@ -1414,7 +1475,7 @@ def load_rgb_predictor(
     if ckpt.get("schema") != 1 or "model" not in ckpt or "config" not in ckpt:
         raise ValueError(f"invalid SEEDRA checkpoint: {target}")
     cfg = Config.model_validate(ckpt["config"], strict=True)
-    model_spec = get_model_spec(str(ckpt["model_key"]))
+    model_spec = get_model_spec(str(ckpt["model_key"]), include_controls=True)
     dev = device or cfg.training.device
     model = RgbModel(cfg, model_spec, allow_weights=False, restore=True)
     model.load_state_dict(ckpt["model"], strict=True)
@@ -1422,6 +1483,9 @@ def load_rgb_predictor(
 
 
 __all__ = [
+    "ALL_MODELS_BY_KEY",
+    "CONTROL_MODELS_BY_KEY",
+    "CONTROL_MODEL_SPECS",
     "MODELS_BY_KEY",
     "MODEL_KEYS",
     "MODEL_SPECS",

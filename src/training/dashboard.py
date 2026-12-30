@@ -771,10 +771,13 @@ class TrainingDashboard(Dashboard):
         if self._model_spec is not None:
             title = (
                 f"[{self._queue_index}/{self._queue_total}] {self._model_spec.display_name} "
-                f"({self._model_spec.key}) · {cfg.data.size}px"
+                f"({self._model_spec.key}) · s{cfg.training.seed} · {cfg.data.size}px"
             )
         else:
-            title = f"[{self._queue_index}/{self._queue_total}] {self.run_id} · {cfg.data.size}px"
+            title = (
+                f"[{self._queue_index}/{self._queue_total}] {self.run_id} · "
+                f"s{cfg.training.seed} · {cfg.data.size}px"
+            )
 
         head = Table.grid(expand=True)
         head.add_column(justify="left", ratio=1, no_wrap=True, overflow="ellipsis")
@@ -883,9 +886,9 @@ class TrainingDashboard(Dashboard):
         status, stop_reason, elapsed = self._completion_state()
         label = (
             f"[{self._queue_index}/{self._queue_total}] {self._model_spec.display_name} "
-            f"({self._model_spec.key})"
+            f"({self._model_spec.key}, s{cfg.training.seed})"
             if self._model_spec is not None
-            else self.run_id
+            else f"{self.run_id} (s{cfg.training.seed})"
         )
         text = Text()
         text.append(status, style="bold green" if status == "Completed" else "bold yellow")

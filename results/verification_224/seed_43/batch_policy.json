@@ -1,0 +1,1 @@
+{"effective_batch":32,"models":{"convnext_tiny":{"accumulation":8,"batch":4,"effective_batch":32,"locked_campaign2_policy":true},"convnext_tiny_mask":{"accumulation":8,"batch":4,"effective_batch":32,"locked_campaign2_policy":true},"seedra":{"accumulation":8,"batch":4,"effective_batch":32,"locked_campaign2_policy":true}},"schema":1}

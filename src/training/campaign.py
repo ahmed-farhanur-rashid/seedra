@@ -108,6 +108,7 @@ DEFAULT_BATCH = 4
 DEFAULT_ACCUM = 8
 DEFAULT_EFFECTIVE_BATCH = 32
 DEFAULT_SEED = 42
+DIAGNOSTIC_SEED = 42
 DEFAULT_SIZE = 224
 DEFAULT_WORKERS = 8
 SEEDRA_TARGET_CORRECT = math.ceil(0.90 * TARGET_VAL)  # 682/757 = 90.09%
@@ -245,6 +246,7 @@ def code_digest(root: Path) -> str:
         root / "src/training/dashboard.py",
         root / "src/training/plots.py",
         root / "src/training/campaign.py",
+        root / "src/training/verification.py",
     ]
     h = hashlib.sha256()
     for path in files:
@@ -254,6 +256,22 @@ def code_digest(root: Path) -> str:
             h.update(path.read_bytes())
             h.update(b"\0")
     return h.hexdigest()
+
+
+def split_provenance_record(cfg: Config, split_fp: str) -> dict[str, object]:
+    """Explicit provenance distinguishing active burst split from legacy cache parent split."""
+    return {
+        "active_training_split_version": SPLIT_VERSION,
+        "active_training_split_fingerprint": split_fp,
+        "native_cache_parent_split_version": str(cfg.data.split_version),
+        "native_cache_parent_split_fingerprint": PARENT_FINGERPRINT,
+        "split_allocation_seed": int(cfg.split.seed),
+        "note": (
+            "config.data.split_version retains the frozen parent protocol required by "
+            "native_union_v1 cache ownership (src/data/offline.py:load_index); actual "
+            "train/val partitions come strictly from load_split_burst."
+        ),
+    }
 
 
 def cosine_cam_decay(epoch: int, schedule_epochs: int = DEFAULT_CAM_EPOCHS) -> float:
@@ -389,12 +407,15 @@ def _model_identity(
     manifest_sha: str,
     split_fp: str,
     index_fp: str,
+    *,
+    campaign_id: str = CAMPAIGN_ID,
 ) -> dict[str, object]:
     """Canonical compatibility identity covering split, policy, encoder pin, and code digest."""
     enc = ALL_ENCODERS[model_spec.encoder_key]
     return {
         "schema": VAL_METRICS_SCHEMA,
-        "campaign": CAMPAIGN_ID,
+        "campaign": campaign_id,
+        "training_seed": int(cfg.training.seed),
         "model": model_spec.to_dict(),
         "readout_revision": (
             READOUT_REVISION if model_spec.head_type == "revised_seedra" else None
@@ -417,6 +438,7 @@ def _model_identity(
         "split_version": SPLIT_VERSION,
         "split_fingerprint": split_fp,
         "parent_split_fingerprint": PARENT_FINGERPRINT,
+        "split_provenance": split_provenance_record(cfg, split_fp),
         "native_cache": index_fp,
         "weights_sha256": cfg.model.weights_sha256,
         "weights_revision": cfg.model.weights_revision,
@@ -880,7 +902,9 @@ def _run_epoch(
             content = batch["content"].to(device, non_blocking=True)
             bsz = len(x)
 
-            need_aux = bool(model_spec.head_type == "revised_seedra" or cam_active_now)
+            need_aux = bool(
+                model_spec.head_type == "revised_seedra" or model_spec.mask_loss or cam_active_now
+            )
             with torch.autocast(device, dtype=torch.bfloat16, enabled=(t.precision == "bf16")):
                 if need_aux:
                     out, aux = model(x, content, return_aux=True, use_math_sdpa=use_math_sdpa)
@@ -896,9 +920,9 @@ def _run_epoch(
                 cls_vec = ce_vec
             cls_sum = cls_vec.sum()
 
-            # Mask supervision (SEEDRA only during training; post-hoc agreement telemetry during val).
+            # Mask supervision (models with mask_loss during training; post-hoc agreement telemetry during val).
             mask_term_sum = cls_sum * 0.0
-            if model_spec.head_type == "revised_seedra" and aux.get("mask_logits") is not None:
+            if model_spec.mask_loss and aux.get("mask_logits") is not None:
                 if use_mask:
                     m_loss, m_stats = mask_supervision_loss(
                         aux["mask_logits"], batch["support"], content, batch["mask_valid"]
@@ -1242,6 +1266,7 @@ def train_model(
     progress_factory=TrainingDashboard,
     console=None,
     require_resume: bool = False,
+    campaign_id: str = CAMPAIGN_ID,
 ) -> dict[str, object]:
     """Train or atomically resume one model, exporting HF bundle + structured results."""
     root = Path(root).resolve()
@@ -1287,7 +1312,9 @@ def train_model(
     if not train_rows or not val_rows:
         raise ValueError(f"empty train/val rows for model {model_spec.key}")
 
-    ident = _model_identity(root, cfg, model_spec, pol, manifest_sha, split_fp, index_fp)
+    ident = _model_identity(
+        root, cfg, model_spec, pol, manifest_sha, split_fp, index_fp, campaign_id=campaign_id
+    )
     ident_fp = fingerprint(ident)
     hf_dir, ckpt_dir, res_dir = _model_dirs(
         root, model_spec, models_base=models_base, results_base=results_base
@@ -1379,11 +1406,14 @@ def train_model(
         # Write clean per-model config.yaml (matching pearl / bangla-gamba layout).
         cfg_yaml_doc = {
             "run_id": rid,
+            "campaign": campaign_id,
+            "training_seed": int(cfg.training.seed),
             "model_spec": model_spec.to_dict(),
             "bn_layer_count": int(model.bn_layer_count),
             "cam_layout": model.cam_layout,
             "split_version": SPLIT_VERSION,
             "split_fingerprint": split_fp,
+            "split_provenance": split_provenance_record(cfg, split_fp),
             "training_policy": pol.to_dict(),
             "view_cam_base": VIEW_CAM_BASE,
             "config": cfg.model_dump(),
@@ -1711,7 +1741,8 @@ def _group_bootstrap(
     nll_pair: tuple[np.ndarray, np.ndarray] | None = None,
     brier_pair: tuple[np.ndarray, np.ndarray] | None = None,
     reps: int = 1000,
-    seed: int = 42,
+    seed: int = DIAGNOSTIC_SEED,
+    training_seed: int | None = None,
 ) -> dict[str, object]:
     """1,000-draw class-stratified whole-group bootstrap (single model or paired right minus left).
 
@@ -1812,8 +1843,15 @@ def _group_bootstrap(
         )
     )
 
+    seed_clause = (
+        f"training_seed={training_seed}, bootstrap_seed={seed}"
+        if training_seed is not None
+        else f"bootstrap_seed={seed}"
+    )
     out: dict[str, object] = {
         "method": "class_stratified_whole_group_bootstrap",
+        "bootstrap_seed": int(seed),
+        "training_seed": int(training_seed) if training_seed is not None else None,
         "resampling_groups": n_groups,
         "groups_per_class": groups_per_class,
         "single_group_classes": single_group_classes,
@@ -1821,8 +1859,8 @@ def _group_bootstrap(
         "absent_class_replicates": absent_class_replicates,
         "conditional_scope_note": (
             "95% percentile intervals are conditional on the sampled whole capture-burst groups "
-            "under single-seed evaluation (seed=42); they do not capture seed-to-seed training "
-            "variance or generalization to unseen external acquisition domains."
+            f"under single-seed evaluation ({seed_clause}); they do not capture seed-to-seed "
+            "training variance or generalization to unseen external acquisition domains."
         ),
         "replicates": reps,
         "accuracy_ci95": np.quantile(acc_draws, [0.025, 0.975]).tolist(),
@@ -2049,7 +2087,9 @@ def _summarize_val_records(
     p = np.array([r["prediction"] for r in records], dtype=int)
     correct_count = int(np.sum(y == p))
     g_list = [str(groups.get(r["sample_id"], r["sample_id"])) for r in records]
-    boot = _group_bootstrap(y, p, g_list, reps=1000, seed=cfg.training.seed)
+    boot = _group_bootstrap(
+        y, p, g_list, reps=1000, seed=DIAGNOSTIC_SEED, training_seed=int(cfg.training.seed)
+    )
 
     wave_metrics: dict[str, object] = {}
     sparse_cells: list[dict[str, object]] = []
@@ -2099,8 +2139,12 @@ def _summarize_val_records(
         "key": model_spec.key,
         "display_name": model_spec.display_name,
         "encoder_key": model_spec.encoder_key,
+        "training_seed": int(cfg.training.seed),
+        "diagnostic_seed": DIAGNOSTIC_SEED,
+        "image_size": int(cfg.data.size),
         "split_version": SPLIT_VERSION,
         "split_fingerprint": split_fp,
+        "split_provenance": split_provenance_record(cfg, split_fp),
         "cohort": "development_validation",
         "best_epoch": int(best_epoch),
         "best_sha256": best_sha,
@@ -2281,7 +2325,7 @@ def evaluate_model_val(
                 dtype=torch.bfloat16,
                 enabled=(cfg.training.precision == "bf16"),
             ):
-                if model_spec.head_type == "revised_seedra":
+                if model_spec.head_type == "revised_seedra" or model_spec.mask_loss:
                     out, aux = model(x, c, return_aux=True)
                 else:
                     out, aux = model(x, c), {}
@@ -2289,7 +2333,7 @@ def evaluate_model_val(
             if model_spec.head_type == "revised_seedra" and aux.get("photo_gates") is not None:
                 photo_gates_rows.extend(aux["photo_gates"].detach().float().cpu().tolist())
                 photo_valid_rows.extend(bool(v) for v in aux["photo_valid"].detach().cpu().tolist())
-            if model_spec.head_type == "revised_seedra" and aux.get("mask_probs") is not None:
+            if model_spec.mask_loss and aux.get("mask_probs") is not None:
                 mp = aux["mask_probs"].detach()
                 c_s0 = aux["content_s0"].detach()
                 t_s0 = F.interpolate(
@@ -2436,6 +2480,7 @@ def run_bg_swap_diagnostic(
     split_fp: str | None = None,
     models_base: Path | None = None,
     results_base: Path | None = None,
+    donor_root: Path | None = None,
 ) -> dict[str, object]:
     """Paired validation BG-swap + Grad-CAM diagnostic using 3 donors strictly from training."""
     root = Path(root).resolve()
@@ -2460,9 +2505,12 @@ def run_bg_swap_diagnostic(
         cfg0 = build_model_config(root, model_specs[0], pretrained=False)
     # Build/reload strictly training-only donor bank keyed to split fingerprint AND target resolution!
     size_tag = f"{split_fp[:16]}_{cfg0.data.size}" if cfg0.data.size != 512 else split_fp[:16]
-    donor_dir = confined(root, f"outputs/matched_baselines/donor_banks/{size_tag}")
-    if results_base is not None:
+    if donor_root is not None:
+        donor_dir = Path(donor_root).resolve() / size_tag
+    elif results_base is not None:
         donor_dir = r_root / f"_diagnostics/donor_banks/{size_tag}"
+    else:
+        donor_dir = confined(root, f"outputs/matched_baselines/donor_banks/{size_tag}")
     donor_bank = build_donor_bank(
         root,
         cfg0,
@@ -2475,7 +2523,7 @@ def run_bg_swap_diagnostic(
     )
     swap_path = donor_dir.parent / f"behavioral_swaps_{size_tag}.json"
     swap_bank = build_behavioral_swap_bank(
-        swap_path, split_fp, val_ids, groups, donor_bank, n_swaps=3, seed=42
+        swap_path, split_fp, val_ids, groups, donor_bank, n_swaps=3, seed=DIAGNOSTIC_SEED
     )
     swaps_by_sid = swap_bank["swaps"]
     n_swaps = int(swap_bank["n_swaps"])
@@ -2752,6 +2800,7 @@ def run_bg_swap_diagnostic(
     return {
         "schema": 2,
         "cohort": f"development_validation_{len(val_rows)}",
+        "diagnostic_seed": DIAGNOSTIC_SEED,
         "split_version": SPLIT_VERSION,
         "split_fingerprint": split_fp,
         "donor_source": f"training_only_{len(train_ids)}_images_3_shared_swaps",
@@ -3038,7 +3087,7 @@ def build_report_and_zip(
     root = Path(root).resolve()
     r_root = Path(results_base).resolve() if results_base is not None else confined(root, "results")
     r_root.mkdir(parents=True, exist_ok=True)
-    out_zip = zip_path or confined(root, "no-upload/seedra-224-review.zip")
+    out_zip = zip_path or confined(root, f"no-upload/seedra-{policy.size}-review.zip")
     out_zip.parent.mkdir(parents=True, exist_ok=True)
 
     ordered_keys = [m.key for m in MODEL_SPECS if m.key in evals_by_key]
@@ -3053,6 +3102,7 @@ def build_report_and_zip(
             per_model_provenance[key] = {
                 "run_id": md.get("id"),
                 "created": md.get("created"),
+                "training_seed": ident.get("config", {}).get("training", {}).get("seed"),
                 "size": ident.get("config", {}).get("data", {}).get("size"),
                 "validation_view": ident.get(
                     "validation_view", "cropped_rgb_with_original_fallback"
@@ -3103,7 +3153,8 @@ def build_report_and_zip(
                 nll_pair=(nll_l, nll_r),
                 brier_pair=(br_l, br_r),
                 reps=1000,
-                seed=42,
+                seed=DIAGNOSTIC_SEED,
+                training_seed=policy.seed,
             )
             acc_d = float(boot["accuracy_delta"])
             outcome = (
@@ -3258,19 +3309,37 @@ def build_report_and_zip(
         key=lambda x: (-float(x["accuracy"]), -float(x["macro_f1_all"]), float(x["nll"])),
     )
 
+    first_prov = per_model_provenance.get(ordered_keys[0], {}) if ordered_keys else {}
+    rec_size = first_prov.get("size") or policy.size
+    rec_seed = first_prov.get("training_seed")
+    if rec_seed is None:
+        rec_seed = policy.seed
+    rec_cam = first_prov.get("view_cam_base") or VIEW_CAM_BASE
+    rec_epochs = first_prov.get("epochs") or policy.epochs
+    rec_patience = first_prov.get("patience") or policy.patience
+    rec_cam_epochs = first_prov.get("cam_epochs") or policy.cam_epochs
+    rec_bb_lr = first_prov.get("backbone_lr") or policy.backbone_lr
+    rec_hd_lr = first_prov.get("head_lr") or policy.head_lr
+    rec_dil = scale_dilation_px(int(rec_size), 4)
+
     summary_json = {
         "schema": VAL_METRICS_SCHEMA,
         "campaign": CAMPAIGN_ID,
         "cohort": "development_validation",
         "exploratory_only": True,
+        "training_seed": int(rec_seed),
+        "diagnostic_seed": DIAGNOSTIC_SEED,
+        "bootstrap_seed": DIAGNOSTIC_SEED,
+        "image_size": int(rec_size),
         "uncertainty_method": "class_stratified_whole_group_bootstrap",
         "multiple_comparison_policy": (
             "Primary architectural contrast is seedra minus convnext_tiny (same backbone, unadjusted 95% "
             "class-stratified whole-group bootstrap CI). The six cross-backbone baseline contrasts are "
             "exploratory; any inferential claim across them requires Holm-Bonferroni family-wise adjustment "
             "across m=6 exploratory pairs (nominal alpha/m = 0.05/6 = 0.00833 for the smallest p-value). "
-            "Intervals are conditional on the sampled capture-burst groups under single-seed training "
-            "(seed=42); any class with only 1 sampled group cannot estimate between-group variation."
+            f"Intervals are conditional on the sampled capture-burst groups under single-seed training "
+            f"(training_seed={rec_seed}, bootstrap_seed={DIAGNOSTIC_SEED}); any class with only 1 "
+            "sampled group cannot estimate between-group variation."
         ),
         "generated_utc": _utc(),
         "split_version": SPLIT_VERSION,
@@ -3292,30 +3361,22 @@ def build_report_and_zip(
     runs.put_json(r_root / "summary.json", summary_json)
 
     # Render comprehensive REPORT.md.
-    first_prov = per_model_provenance.get(ordered_keys[0], {}) if ordered_keys else {}
-    rec_size = first_prov.get("size") or policy.size
-    rec_cam = first_prov.get("view_cam_base") or VIEW_CAM_BASE
-    rec_epochs = first_prov.get("epochs") or policy.epochs
-    rec_patience = first_prov.get("patience") or policy.patience
-    rec_cam_epochs = first_prov.get("cam_epochs") or policy.cam_epochs
-    rec_bb_lr = first_prov.get("backbone_lr") or policy.backbone_lr
-    rec_hd_lr = first_prov.get("head_lr") or policy.head_lr
     sa = preflight_info["split_audit"]
     vl_a = sa["val_leakage_audit"]
     adj_a = sa["adjacent_same_class_frame_edges_crossing"]
     ann_a = sa["annotated_partitions"]
     lines: list[str] = [
-        "# SEEDRA 224×224 Second Campaign — Development Validation Report",
+        f"# SEEDRA {rec_size}×{rec_size} Second Campaign — Development Validation Report",
         "",
         f"> **Campaign:** `{CAMPAIGN_ID}` (distinct from archived Campaign 1 at `results/archive/2026-12-30_campaign1_224_burst_70_15_15/`).",
-        f"> **Cohort Label:** **INTERNAL DEVELOPMENT VALIDATION ONLY** (`{SPLIT_VERSION}`, `n={TARGET_VAL}`, `{sa['distinct_groups']['val']}` whole burst super-groups across all 8 classes, `{vl_a['different_calendar_day_from_train']}/{vl_a['samples']}` (`{vl_a['different_calendar_day_frac']:.1%}`) on calendar days absent from class training, deterministic cached cropped RGB with local background and full-frame localization fallback kept in denominator, single seed `42`).",
+        f"> **Cohort Label:** **INTERNAL DEVELOPMENT VALIDATION ONLY** (`{SPLIT_VERSION}`, `n={TARGET_VAL}`, `{sa['distinct_groups']['val']}` whole burst super-groups across all 8 classes, `{vl_a['different_calendar_day_from_train']}/{vl_a['samples']}` (`{vl_a['different_calendar_day_frac']:.1%}`) on calendar days absent from class training, deterministic cached cropped RGB with local background and full-frame localization fallback kept in denominator, training seed `{rec_seed}`).",
         f"> **Split & Leakage Disclosure:** This internal grouped split keeps all 76 class-pure capture-burst super-groups indivisible (`0` cross-partition byte/pixel duplicates, `0` same-class same-day 64-bit DCT perceptual-hash `d <= 4` crossings, `0` same-day adjacent-frame crossings, `{adj_a['all_days']}` all-day adjacent-frame crossing across the midnight calendar-day boundary `IMG_3041`/`IMG_3042`, and `{ann_a.get('test', 0)}` historical preprocessing references in internal test / `{ann_a.get('val', 0)}` in val). It is **not** a session-independent or untouched confirmatory test. Historical splits (`classification_v2`, `classification_v3_70_15_15`, archived prior v4 `11bfdbac…`) and `outputs/confirmatory/access.jsonl` (7 closed events) remain untouched; the upcoming 200 independent external photographs remain completely separate for one locked post-freeze evaluation.",
-        "> **Uncertainty & Scope:** 95% CIs use 1,000-draw **class-stratified whole-group bootstrap** (sampling each class's original group count with replacement using identical draws for both arms), conditional on the sampled groups under single-seed training (`seed=42`). Any class with only 1 sampled group cannot estimate between-group variation. Classifiers accept pre-cropped RGB with localization as an upstream dependency. **Do not infer an architectural gain by comparing this 224×224 burst-grouped campaign directly to historical 512×512 or similarity-only runs.**",
+        f"> **Uncertainty & Scope:** 95% CIs use 1,000-draw **class-stratified whole-group bootstrap** (bootstrap seed `{DIAGNOSTIC_SEED}`, sampling each class's original group count with replacement using identical draws for both arms), conditional on the sampled groups under single-seed training (`training_seed={rec_seed}`). Any class with only 1 sampled group cannot estimate between-group variation. Classifiers accept pre-cropped RGB with localization as an upstream dependency. **Do not infer an architectural gain by comparing this `{rec_size}×{rec_size}` burst-grouped campaign directly to historical 512×512 or similarity-only runs.**",
         "",
         f"- **Generated (UTC):** `{_utc()}`",
         f"- **Code digest:** `{code_digest(root)}`",
         f"- **Split:** `{SPLIT_VERSION}` (`{preflight_info['split_fingerprint']}`), parent `classification_v2` (`{PARENT_FINGERPRINT}`), `native_union_v1` (`{NATIVE_INDEX_SHA256}`)",
-        f"- **Recorded Recipe (from per-run metadata):** `{rec_size}×{rec_size}`, `BF16`, AdamW (backbone `{rec_bb_lr:g}`, head `{rec_hd_lr:g}`, wd `0.03`), effective batch `{policy.effective_batch}`, max `{rec_epochs}` epochs (cosine LR over `{rec_epochs}` epochs, `7.5%` warmup), patience `{rec_patience}`, seed `{policy.seed}`, CAM base `{rec_cam['original']}` orig / `{rec_cam['cropped']}` crop / `{rec_cam['segmented']}` seg (independent cosine decay to exact `0.0` at epoch `{rec_cam_epochs}`, `0.0` thereafter, dilation `2 px` at `224×224`)",
+        f"- **Recorded Recipe (from per-run metadata):** `{rec_size}×{rec_size}`, `BF16`, AdamW (backbone `{rec_bb_lr:g}`, head `{rec_hd_lr:g}`, wd `0.03`), effective batch `{policy.effective_batch}`, max `{rec_epochs}` epochs (cosine LR over `{rec_epochs}` epochs, `7.5%` warmup), patience `{rec_patience}`, training seed `{rec_seed}` (diagnostic/bootstrap seed `{DIAGNOSTIC_SEED}`), CAM base `{rec_cam['original']}` orig / `{rec_cam['cropped']}` crop / `{rec_cam['segmented']}` seg (independent cosine decay to exact `0.0` at epoch `{rec_cam_epochs}`, `0.0` thereafter, dilation `{rec_dil} px` at `{rec_size}×{rec_size}`)",
         f"- **SEEDRA Architecture (`{READOUT_REVISION}`):** Direct native-backbone binary heads + attribute-specific gated evidence residuals + post-LayerNorm adaptive photometric reliability gating.",
         f"- **SEEDRA Predeclared Target:** `>= 90.0%` joint validation accuracy (`>= {SEEDRA_TARGET_CORRECT}/{TARGET_VAL}` correct at the selected checkpoint)",
         f"- **Region derivation note (SEEDRA):** {REGION_DERIVATION_NOTE}",
@@ -3650,6 +3711,7 @@ def build_report_and_zip(
         "src/training/dashboard.py",
         "src/training/plots.py",
         "src/training/campaign.py",
+        "src/training/verification.py",
     ):
         fp = root / rel
         if fp.is_file():
@@ -4104,9 +4166,17 @@ def _preview_queue(
         "mode": "dry_run",
         "campaign": CAMPAIGN_ID,
         "writes": False,
+        "training_seed": int(policy.seed),
+        "diagnostic_seed": DIAGNOSTIC_SEED,
         "split_version": SPLIT_VERSION,
         "split_fingerprint": pf["split_fingerprint"],
         "split_counts": pf["split_counts"],
+        "split_provenance": {
+            "active_training_split_version": SPLIT_VERSION,
+            "active_training_split_fingerprint": pf["split_fingerprint"],
+            "native_cache_parent_split_version": PARENT_VERSION,
+            "native_cache_parent_split_fingerprint": PARENT_FINGERPRINT,
+        },
         "training_policy": policy.to_dict(),
         "view_cam_base": dict(VIEW_CAM_BASE),
         "dilation_px": scale_dilation_px(policy.size, 4),
@@ -4127,7 +4197,7 @@ def _preview_queue(
         "missing_fetch_commands": pf["missing_fetch_commands"],
         "expected_report": f"{r_rel}/REPORT.md",
         "expected_summary_csv": f"{r_rel}/summary.csv",
-        "expected_review_zip": "no-upload/seedra-224-review.zip",
+        "expected_review_zip": f"no-upload/seedra-{policy.size}-review.zip",
     }
 
 
@@ -4215,9 +4285,17 @@ def run_queue(
                 {
                     "schema": VAL_METRICS_SCHEMA,
                     "campaign": CAMPAIGN_ID,
+                    "training_seed": int(pol.seed),
+                    "diagnostic_seed": DIAGNOSTIC_SEED,
                     "code_digest": code_digest(root),
                     "split_version": SPLIT_VERSION,
                     "split_fingerprint": split_fp,
+                    "split_provenance": {
+                        "active_training_split_version": SPLIT_VERSION,
+                        "active_training_split_fingerprint": split_fp,
+                        "native_cache_parent_split_version": PARENT_VERSION,
+                        "native_cache_parent_split_fingerprint": PARENT_FINGERPRINT,
+                    },
                     "training_policy": pol.to_dict(),
                     "view_cam_base": VIEW_CAM_BASE,
                     "transform_spec": TRANSFORM_SPEC,
@@ -4417,6 +4495,7 @@ __all__ = [
     "DEFAULT_SEED",
     "DEFAULT_SIZE",
     "DEFAULT_WORKERS",
+    "DIAGNOSTIC_SEED",
     "HISTORICAL_CONTEXT",
     "SEEDRA_TARGET_CORRECT",
     "VAL_METRICS_SCHEMA",
@@ -4438,6 +4517,7 @@ __all__ = [
     "run_photometric_diagnostic",
     "run_queue",
     "run_smoke",
+    "split_provenance_record",
     "train_model",
     "verify_review_zip",
     "view_cam_lambda",
