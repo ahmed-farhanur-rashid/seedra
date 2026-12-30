@@ -247,6 +247,7 @@ def code_digest(root: Path) -> str:
         root / "src/training/plots.py",
         root / "src/training/campaign.py",
         root / "src/training/verification.py",
+        root / "src/training/hue_followup.py",
     ]
     h = hashlib.sha256()
     for path in files:
@@ -2610,34 +2611,7 @@ def run_bg_swap_diagnostic(
 
             x_clean = _to_x(rgb_u8)
             c_t = torch.from_numpy(content_np).unsqueeze(0).unsqueeze(0).to(dev)
-            if mask_valid:
-                model.zero_grad(set_to_none=True)
-                with torch.autocast(
-                    dev, dtype=torch.bfloat16, enabled=(cfg.training.precision == "bf16")
-                ):
-                    out_c, aux_c = model(x_clean, c_t, return_aux=True, use_math_sdpa=use_math)
-                _, elig_c, tel_c = gradcam_bg_penalty_per_sample(
-                    out_c,
-                    aux_c["feats"],
-                    attr_t,
-                    c_t,
-                    torch.from_numpy(support_np).unsqueeze(0).unsqueeze(0).to(dev),
-                    torch.tensor([True], device=dev),
-                    ATTRS,
-                    cam_layout=aux_c.get("cam_layout"),
-                    dilation_px=dil,
-                    create_graph=False,
-                    use_math_sdpa=use_math,
-                )
-                if bool(elig_c[0]):
-                    cam_bg_area.append(float(tel_c["bg_area_frac"]))
-                    for a in ATTRS:
-                        cam_signed[a].append(float(tel_c["per_head"][a]["signed_bg_frac"]))
-                        cam_pos[a].append(float(tel_c["per_head"][a]["pos_bg_frac"]))
-                probs_c = probabilities(out_c, ATTRS)
-                p_clean = int(probs_c["prediction"][0])
-                prob_clean = probs_c["joint"][0].detach().cpu().numpy()
-            else:
+            if not mask_valid:
                 with torch.inference_mode():
                     with torch.autocast(
                         dev, dtype=torch.bfloat16, enabled=(cfg.training.precision == "bf16")
@@ -2645,12 +2619,35 @@ def run_bg_swap_diagnostic(
                         out_c = model(x_clean, c_t)
                     probs_c = probabilities(out_c, ATTRS)
                 p_clean = int(probs_c["prediction"][0])
-                prob_clean = probs_c["joint"][0].detach().cpu().numpy()
-
-            clean_ok += int(p_clean == y_true)
-            if not mask_valid:
+                clean_ok += int(p_clean == y_true)
                 excluded += 1
                 continue
+
+            # Run CAM attribution strictly separately from behavioral clean/perturbed predictions.
+            model.zero_grad(set_to_none=True)
+            with torch.autocast(
+                dev, dtype=torch.bfloat16, enabled=(cfg.training.precision == "bf16")
+            ):
+                out_cam, aux_cam = model(x_clean, c_t, return_aux=True, use_math_sdpa=use_math)
+            _, elig_c, tel_c = gradcam_bg_penalty_per_sample(
+                out_cam,
+                aux_cam["feats"],
+                attr_t,
+                c_t,
+                torch.from_numpy(support_np).unsqueeze(0).unsqueeze(0).to(dev),
+                torch.tensor([True], device=dev),
+                ATTRS,
+                cam_layout=aux_cam.get("cam_layout"),
+                dilation_px=dil,
+                create_graph=False,
+                use_math_sdpa=use_math,
+            )
+            if bool(elig_c[0]):
+                cam_bg_area.append(float(tel_c["bg_area_frac"]))
+                for a in ATTRS:
+                    cam_signed[a].append(float(tel_c["per_head"][a]["signed_bg_frac"]))
+                    cam_pos[a].append(float(tel_c["per_head"][a]["pos_bg_frac"]))
+            del out_cam, aux_cam
 
             eligible += 1
             fg_bin = support_np > 0.0
@@ -2692,7 +2689,8 @@ def run_bg_swap_diagnostic(
                 )
                 swap_views.append(sw_u8)
 
-            all_views = [neu_u8, bgo_u8, tiled_u8, *swap_views]
+            # Evaluate clean reference and perturbed views together in ONE inference_mode batch.
+            all_views = [rgb_u8, neu_u8, bgo_u8, tiled_u8, *swap_views]
             x_v = torch.cat([_to_x(v) for v in all_views], dim=0)
             c_v = c_t.expand(len(all_views), -1, -1, -1)
             with torch.inference_mode():
@@ -2704,21 +2702,25 @@ def run_bg_swap_diagnostic(
             pv = probs_v["prediction"].detach().cpu().tolist()
             jv = probs_v["joint"].detach().cpu().numpy()
 
-            neu_ok += int(pv[0] == y_true)
-            neu_flips += int(pv[0] != p_clean)
-            neu_js.append(_js_divergence_np(prob_clean, jv[0]))
+            p_clean = int(pv[0])
+            prob_clean = jv[0]
+            clean_ok += int(p_clean == y_true)
 
-            bgo_ok += int(pv[1] == y_true)
-            bgo_flips += int(pv[1] != p_clean)
-            bgo_js.append(_js_divergence_np(prob_clean, jv[1]))
+            neu_ok += int(pv[1] == y_true)
+            neu_flips += int(pv[1] != p_clean)
+            neu_js.append(_js_divergence_np(prob_clean, jv[1]))
 
-            tiled_ok += int(pv[2] == y_true)
-            tiled_flips += int(pv[2] != p_clean)
-            tiled_js.append(_js_divergence_np(prob_clean, jv[2]))
+            bgo_ok += int(pv[2] == y_true)
+            bgo_flips += int(pv[2] != p_clean)
+            bgo_js.append(_js_divergence_np(prob_clean, jv[2]))
+
+            tiled_ok += int(pv[3] == y_true)
+            tiled_flips += int(pv[3] != p_clean)
+            tiled_js.append(_js_divergence_np(prob_clean, jv[3]))
 
             fl_s, ac_s, js_s = [], [], []
             for k_sw in range(len(swap_views)):
-                p_sw, j_sw = int(pv[3 + k_sw]), jv[3 + k_sw]
+                p_sw, j_sw = int(pv[4 + k_sw]), jv[4 + k_sw]
                 fl_s.append(float(p_sw != p_clean))
                 ac_s.append(float(p_sw == y_true))
                 js_s.append(_js_divergence_np(prob_clean, j_sw))
@@ -2732,7 +2734,8 @@ def run_bg_swap_diagnostic(
 
         mean_area = float(np.mean(cam_bg_area)) if cam_bg_area else 0.0
         entry = {
-            "schema": 3,
+            "schema": 4,
+            "behavioral_inference_path": "unified_batched_inference_mode_separate_cam",
             "key": model_spec.key,
             "display_name": model_spec.display_name,
             "encoder_key": model_spec.encoder_key,
@@ -3712,6 +3715,7 @@ def build_report_and_zip(
         "src/training/plots.py",
         "src/training/campaign.py",
         "src/training/verification.py",
+        "src/training/hue_followup.py",
     ):
         fp = root / rel
         if fp.is_file():

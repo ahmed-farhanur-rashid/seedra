@@ -53,6 +53,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "  python src/train.py --status                          Inspect training & weight status\n"
         "  python src/train.py --verify-224                      Launch/resume 3-seed matched verification\n"
         "  python src/train.py --verify-224 --dry-run            Preview verification matrix & estimates\n"
+        "  python src/train.py --hue-224                         Launch/resume 6-fit foreground hue follow-up\n"
+        "  python src/train.py --hue-224 --dry-run               Preview 6-fit hue follow-up & estimates\n"
     )
     parser = argparse.ArgumentParser(
         prog="src/train.py",
@@ -127,6 +129,15 @@ def _build_parser() -> argparse.ArgumentParser:
             "Opt-in 3-seed matched verification queue at 224 px (reuses immutable Campaign 2 "
             "seed-42 seedra & convnext_tiny; runs 7 isolated fits in models/verification_224/ "
             "and results/verification_224/)"
+        ),
+    )
+    run.add_argument(
+        "--hue-224",
+        action="store_true",
+        help=(
+            "Opt-in 6-fit 224 px foreground Lab hue follow-up (reuses 6 unchanged seedra & "
+            "convnext_tiny references; runs 6 isolated +-60.92 deg hue fits in "
+            "models/hue_followup_224/ and results/hue_followup_224/)"
         ),
     )
     run.add_argument(
@@ -270,6 +281,49 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     root = args.root.resolve()
+
+    if args.verify_224 and args.hue_224:
+        print("error: cannot combine --verify-224 and --hue-224", file=sys.stderr)
+        return 2
+
+    if args.hue_224:
+        if args.model != ["all"]:
+            print(
+                "error: --hue-224 executes the locked 6-fit hue follow-up queue; "
+                "do not combine with --model",
+                file=sys.stderr,
+            )
+            return 2
+        from seedra.training.hue_followup import hue_followup_status, run_hue_followup_queue
+
+        policy = _policy_from_args(args)
+        try:
+            if args.status:
+                result = hue_followup_status(
+                    root,
+                    policy=policy,
+                    models_base=args.models_dir,
+                    results_base=args.results_dir,
+                )
+            else:
+                result = run_hue_followup_queue(
+                    root,
+                    policy=policy,
+                    dry_run=args.dry_run,
+                    smoke=args.smoke,
+                    resume_only=args.resume,
+                    evaluate_only=args.evaluate_only,
+                    models_base=args.models_dir,
+                    results_base=args.results_dir,
+                )
+        except KeyboardInterrupt:
+            print("Hue follow-up interrupted cleanly at epoch boundary.", file=sys.stderr)
+            return 130
+        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2))
+        return 0
 
     if args.verify_224:
         if args.model != ["all"]:

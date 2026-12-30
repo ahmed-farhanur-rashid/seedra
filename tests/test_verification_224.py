@@ -546,7 +546,7 @@ def test_coupled_bootstrap_logo_equal_group_and_zip_sanitization(tmp_path):
 
 
 @pytest.mark.skipif(not (HAS_REAL_DATA and HAS_CAMPAIGN2), reason="Campaign 2 outputs required")
-def test_cli_verify_224_guards_reuse_check_and_dry_run():
+def test_cli_verify_224_guards_reuse_check_and_dry_run(tmp_path):
     """Verify --verify-224 CLI dry-run, status, Campaign 2 reuse check, and guard rejections."""
     help_out = _run_cli("--help").stdout
     assert "--verify-224" in help_out
@@ -565,8 +565,19 @@ def test_cli_verify_224_guards_reuse_check_and_dry_run():
         assert rchk["ok"] is True, rchk["errors"]
         assert rchk["code_digest"] == EXPECTED_CAMPAIGN2_CODE_DIGEST
 
-    # Dry-run identifies 2 reused + 7 new fits in exact order with zero writes
-    dry = json.loads(_run_cli("--root", ROOT, "--verify-224", "--dry-run").stdout)
+    # Dry-run in isolated destination identifies 2 reused + 7 new fits in exact order with zero writes
+    dry = json.loads(
+        _run_cli(
+            "--root",
+            ROOT,
+            "--verify-224",
+            "--dry-run",
+            "--models-dir",
+            tmp_path / "m_verify",
+            "--results-dir",
+            tmp_path / "r_verify",
+        ).stdout
+    )
     assert dry["writes"] is False
     assert dry["ready"] is True
     assert dry["reused_slots_count"] == 2
@@ -585,7 +596,18 @@ def test_cli_verify_224_guards_reuse_check_and_dry_run():
     assert dry["runtime_estimate"]["estimated_total_hours_central"] > 0
 
     # Status exits cleanly
-    st = json.loads(_run_cli("--root", ROOT, "--verify-224", "--status").stdout)
+    st = json.loads(
+        _run_cli(
+            "--root",
+            ROOT,
+            "--verify-224",
+            "--status",
+            "--models-dir",
+            tmp_path / "m_verify",
+            "--results-dir",
+            tmp_path / "r_verify",
+        ).stdout
+    )
     assert st["reused_ok"] is True and st["fit_count"] == 7
 
 

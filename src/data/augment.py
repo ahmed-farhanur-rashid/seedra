@@ -114,12 +114,16 @@ class AugmentPolicy:
     colour_jitter: bool = True
     partial_fg_color_norm: bool = True
     grayscale: bool = True
+    fg_hue_lab_deg: float | None = None
 
     def gate_enabled(self, name: str) -> bool:
         return bool(getattr(self, name))
 
-    def to_dict(self) -> dict[str, bool]:
-        return asdict(self)
+    def to_dict(self) -> dict[str, object]:
+        d: dict[str, object] = asdict(self)
+        if d.get("fg_hue_lab_deg") is None:
+            d.pop("fg_hue_lab_deg", None)
+        return d
 
     def any_colour_or_geom_enabled(self) -> bool:
         return any(self.gate_enabled(k) for k in TRANSFORM_ORDER)
@@ -144,6 +148,77 @@ def srgb_to_linear(arr_01: np.ndarray) -> np.ndarray:
 def linear_to_srgb(arr_lin: np.ndarray) -> np.ndarray:
     a = np.clip(arr_lin.astype(np.float32, copy=False), 0.0, 1.0)
     return np.where(a <= 0.0031308, 12.92 * a, 1.055 * np.power(a, 1.0 / 2.4) - 0.055)
+
+
+_LAB_M_RGB2XYZ = np.array(
+    [
+        [0.4124564, 0.3575761, 0.1804375],
+        [0.2126729, 0.7151522, 0.0721750],
+        [0.0193339, 0.1191920, 0.9503041],
+    ],
+    dtype=np.float64,
+)
+_LAB_M_XYZ2RGB = np.linalg.inv(_LAB_M_RGB2XYZ)
+_LAB_WP = _LAB_M_RGB2XYZ @ np.ones(3, dtype=np.float64)
+_LAB_EPS = 216.0 / 24389.0
+_LAB_KAPPA = 24389.0 / 27.0
+
+
+def _lab_to_lin_rgb(l_s: np.ndarray, a_s: np.ndarray, b_s: np.ndarray) -> np.ndarray:
+    fy = (l_s + 16.0) / 116.0
+    fx = fy + a_s / 500.0
+    fz = fy - b_s / 200.0
+    xr = np.where(fx**3 > _LAB_EPS, fx**3, (116.0 * fx - 16.0) / _LAB_KAPPA)
+    yr = np.where(l_s > _LAB_KAPPA * _LAB_EPS, ((l_s + 16.0) / 116.0) ** 3, l_s / _LAB_KAPPA)
+    zr = np.where(fz**3 > _LAB_EPS, fz**3, (116.0 * fz - 16.0) / _LAB_KAPPA)
+    return (np.stack([xr, yr, zr], axis=-1) * _LAB_WP) @ _LAB_M_XYZ2RGB.T
+
+
+def rotate_fg_lab_linear_in_gamut(
+    lin_hw3: np.ndarray,
+    fg_mask_hw: np.ndarray,
+    angle_deg: float,
+    *,
+    bisect_steps: int = 12,
+) -> tuple[np.ndarray, float]:
+    """Rotate foreground CIE Lab chroma at fixed L* in linear RGB with exact radial gamut mapping.
+
+    Leaves every pixel outside `fg_mask_hw` (background and letterbox padding) bit-for-bit untouched.
+    Returns `(updated_linear_rgb_f32, gamut_compressed_fg_fraction)`.
+    """
+    if abs(angle_deg) <= 1e-6 or not bool(fg_mask_hw.any()):
+        return lin_hw3, 0.0
+
+    fg_lin = np.clip(lin_hw3[fg_mask_hw].astype(np.float64), 0.0, 1.0)
+    xyz_n = (fg_lin @ _LAB_M_RGB2XYZ.T) / _LAB_WP
+    f_xyz = np.where(xyz_n > _LAB_EPS, np.cbrt(xyz_n), (_LAB_KAPPA * xyz_n + 16.0) / 116.0)
+    l_s = 116.0 * f_xyz[:, 1] - 16.0
+    a_s = 500.0 * (f_xyz[:, 0] - f_xyz[:, 1])
+    b_s = 200.0 * (f_xyz[:, 1] - f_xyz[:, 2])
+
+    rad = math.radians(angle_deg)
+    c_r, s_r = math.cos(rad), math.sin(rad)
+    a_rot = c_r * a_s - s_r * b_s
+    b_rot = s_r * a_s + c_r * b_s
+
+    lin_rot = _lab_to_lin_rgb(l_s, a_rot, b_rot)
+    oog = np.any((lin_rot < -1e-6) | (lin_rot > 1.0 + 1e-6), axis=-1)
+    if oog.any():
+        idx = np.nonzero(oog)[0]
+        l_sub, a_sub, b_sub = l_s[idx], a_rot[idx], b_rot[idx]
+        lo = np.zeros(len(idx), dtype=np.float64)
+        hi = np.ones(len(idx), dtype=np.float64)
+        for _ in range(bisect_steps):
+            mid = 0.5 * (lo + hi)
+            cand = _lab_to_lin_rgb(l_sub, mid * a_sub, mid * b_sub)
+            in_g = np.all((cand >= 0.0) & (cand <= 1.0), axis=-1)
+            lo = np.where(in_g, mid, lo)
+            hi = np.where(in_g, hi, mid)
+        lin_rot[idx] = _lab_to_lin_rgb(l_sub, lo * a_sub, lo * b_sub)
+
+    out = lin_hw3.copy()
+    out[fg_mask_hw] = np.clip(lin_rot, 0.0, 1.0).astype(np.float32)
+    return out, float(oog.mean())
 
 
 def deterministic_letterbox_rgb(
@@ -323,14 +398,15 @@ def apply_colour_transforms(
         lin = lin * shadow[..., None]
         any_colour = True
 
-    # 4. Colour jitter (50%): saturation 0.8-1.2, opposing R/B gains +-10%, mild hue +-5 deg.
+    # 4. Colour jitter (50%): saturation 0.8-1.2, opposing R/B gains +-10%, hue component.
     on, rng = _gate("colour_jitter", 0.50)
     sampled["colour_jitter"] = on
     effective["colour_jitter"] = on and bool(real_mask.any())
     if effective["colour_jitter"]:
         sat = rng.uniform(0.8, 1.2)
         rb_delta = rng.uniform(-0.10, 0.10)
-        hue_deg = rng.uniform(-5.0, 5.0)
+        hue_limit = float(pol.fg_hue_lab_deg) if pol.fg_hue_lab_deg is not None else 5.0
+        hue_deg = rng.uniform(-hue_limit, hue_limit)
         params["jitter_sat"] = sat
         params["jitter_rb"] = rb_delta
         params["jitter_hue_deg"] = hue_deg
@@ -338,7 +414,13 @@ def apply_colour_transforms(
         lin = lum + sat * (lin - lum)
         gains = np.array([1.0 + rb_delta, 1.0, 1.0 - rb_delta], dtype=np.float32)
         lin = lin * gains
-        if abs(hue_deg) > 1e-6:
+        if pol.fg_hue_lab_deg is not None:
+            # Label-independent in-gamut foreground-only Lab hue rotation (skip invalid masks).
+            if abs(hue_deg) > 1e-6 and mask_valid and fg_mask.any():
+                clipped_any |= ((lin < 0.0) | (lin > 1.0)).any(axis=-1)
+                lin, comp_frac = rotate_fg_lab_linear_in_gamut(lin, fg_mask, hue_deg)
+                params["jitter_fg_hue_gamut_compressed_frac"] = comp_frac
+        elif abs(hue_deg) > 1e-6:
             clipped_any |= ((lin < 0.0) | (lin > 1.0)).any(axis=-1)
             srgb_tmp = linear_to_srgb(np.clip(lin, 0.0, 1.0)).astype(np.float32)
             hsv = cv2.cvtColor(srgb_tmp, cv2.COLOR_RGB2HSV)
@@ -1237,6 +1319,7 @@ __all__ = [
     "make_rgb_loader",
     "project_aligned_planes",
     "read_native_view_and_fg",
+    "rotate_fg_lab_linear_in_gamut",
     "scale_dilation_px",
     "srgb_to_linear",
 ]
