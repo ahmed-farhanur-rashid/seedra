@@ -1,0 +1,1 @@
+[{"at":"2026-12-30T20:53:46.253008+00:00","status":"created"},{"at":"2026-12-30T20:53:46.502269+00:00","resumed":false,"start_epoch":1,"status":"running"},{"at":"2026-12-30T21:25:20.982818+00:00","best_epoch":12,"epochs_completed":24,"status":"completed","stopped_by_patience":true}]
