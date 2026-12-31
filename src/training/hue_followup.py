@@ -1,7 +1,7 @@
-"""Unified opt-in 6-fit paired 3-seed study runner (224 px hue follow-up & 384 px resolution study).
+"""Unified opt-in 6-fit paired 3-seed study runner (hue follow-up, 384 resolution, quality-CF chroma).
 
 Reuses the existing campaign training, evaluation, diagnostic, bootstrap, and export pipeline
-with zero duplicated trainer code. Both studies reuse the exact 6 unchanged original 224x224
+with zero duplicated trainer code. All paired studies reuse the exact 6 unchanged original 224x224
 reference runs (`seedra` and `convnext_tiny` at seeds 42, 43, 44) read-only:
   - Campaign 2 seed 42 (`results/seedra`, `results/convnext_tiny`)
   - Verification seeds 43 & 44 (`results/verification_224/seed_<S>/<arm>`)
@@ -30,6 +30,7 @@ from seedra.data.augment import (
     TRANSFORM_SPEC,
     AugmentPolicy,
     apply_rgb_transforms,
+    build_fg_chroma_donor_bank,
     compute_joint_class_weights,
     make_rgb_loader,
     read_native_view_and_fg,
@@ -104,6 +105,7 @@ from seedra.training.verification import (
 
 HUE_CAMPAIGN_ID = "seedra_224_hue_followup_v1"
 RESOLUTION_384_CAMPAIGN_ID = "seedra_384_resolution_v1"
+QUALITY_224_CAMPAIGN_ID = "seedra_224_quality_cf_v1"
 EXPECTED_VERIFICATION_CODE_DIGEST = (
     "58b68239b29d5e7b5eea2065dcf99bcad09ad41d4a9eba5615b76034255d1198"
 )
@@ -161,6 +163,33 @@ RESOLUTION_CONTRASTS: tuple[tuple[str, str, str, str], ...] = (
     ),
 )
 
+QUALITY_CONTRASTS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "seedra_quality_minus_seedra_ref",
+        "seedra_quality",
+        "seedra_ref",
+        "SEEDRA Qual-CF − SEEDRA Orig",
+    ),
+    (
+        "convnext_tiny_quality_minus_convnext_tiny_ref",
+        "convnext_tiny_quality",
+        "convnext_tiny_ref",
+        "ConvNeXt-Tiny Qual-CF − ConvNeXt-Tiny Orig",
+    ),
+    (
+        "seedra_quality_minus_convnext_tiny_quality",
+        "seedra_quality",
+        "convnext_tiny_quality",
+        "SEEDRA Qual-CF − ConvNeXt-Tiny Qual-CF",
+    ),
+    (
+        "seedra_ref_minus_convnext_tiny_ref",
+        "seedra_ref",
+        "convnext_tiny_ref",
+        "SEEDRA Orig − ConvNeXt-Tiny Orig",
+    ),
+)
+
 
 @dataclass(frozen=True)
 class PairedStudySpec:
@@ -180,9 +209,18 @@ class PairedStudySpec:
     report_title: str
     include_interaction: bool
     contrasts: tuple[tuple[str, str, str, str], ...]
+    quality_cf_chroma: bool = False
+    figure_prefix: str = "resolution"
+    study_short: str = "384"
+    ref_short: str = "224"
+    study_plot_title: str = "224 px vs 384 px"
+    interaction_short: str = "(S384−S224) − (C384−C224)"
 
     def augment_policy(self) -> AugmentPolicy:
-        return AugmentPolicy(fg_hue_lab_deg=self.fg_hue_lab_deg)
+        return AugmentPolicy(
+            fg_hue_lab_deg=self.fg_hue_lab_deg,
+            quality_cf_chroma=self.quality_cf_chroma,
+        )
 
     def arm_tag_study(self, arm_key: str) -> str:
         return f"{arm_key}_{self.study_suffix}"
@@ -229,6 +267,34 @@ RESOLUTION_384_SPEC = PairedStudySpec(
     contrasts=RESOLUTION_CONTRASTS,
 )
 
+QUALITY_224_SPEC = PairedStudySpec(
+    campaign_id=QUALITY_224_CAMPAIGN_ID,
+    cli_flag="--quality-study",
+    study_suffix="quality",
+    ref_suffix="ref",
+    study_label="Qual-CF (224)",
+    ref_label="Orig (224)",
+    size=DEFAULT_SIZE,
+    fg_hue_lab_deg=None,
+    default_models_rel="models/quality_224",
+    default_results_rel="results/quality_224",
+    default_zip_rel="no-upload/seedra-224-quality-review.zip",
+    lock_name=".quality_224.lock",
+    settings_name="quality_study_settings.json",
+    report_title=(
+        "SEEDRA — 224×224 Paired Counterfactual Foreground Chroma Transfer "
+        "(Quality-Only Supervision) Report"
+    ),
+    include_interaction=True,
+    contrasts=QUALITY_CONTRASTS,
+    quality_cf_chroma=True,
+    figure_prefix="quality",
+    study_short="Qual-CF",
+    ref_short="Orig 224",
+    study_plot_title="224 px Original vs Paired Quality-CF Chroma Transfer",
+    interaction_short="(S_CF−S_Orig) − (C_CF−C_Orig)",
+)
+
 
 @dataclass(frozen=True)
 class HueFollowupSlot:
@@ -257,18 +323,21 @@ _PROTECTED_ROOT_MODELS = (
     "models/verification_224",
     "models/hue_followup_224",
     "models/resolution_384",
+    "models/quality_224",
 )
 _PROTECTED_ROOT_RESULTS = (
     "results",
     "results/verification_224",
     "results/hue_followup_224",
     "results/resolution_384",
+    "results/quality_224",
 )
 _PROTECTED_ZIPS = (
     "no-upload/seedra-224-review.zip",
     "no-upload/seedra-224-verification-review.zip",
     "no-upload/seedra-224-hue-followup-review.zip",
     "no-upload/seedra-384-resolution-review.zip",
+    "no-upload/seedra-224-quality-review.zip",
 )
 
 
@@ -462,6 +531,8 @@ def verify_reference_slot(
         errors.append(f"size/seed mismatch: size={dt_d.get('size')} seed={tr_d.get('seed')}")
     if aug_d.get("fg_hue_lab_deg") is not None:
         errors.append("reference run unexpectedly used experimental fg_hue_lab_deg")
+    if aug_d.get("quality_cf_chroma"):
+        errors.append("reference run unexpectedly used experimental quality_cf_chroma")
 
     best_sha = arts.get("best")
     if verify_ckpt_hash and file_hash(best_pt) != best_sha:
@@ -646,8 +717,14 @@ def estimate_paired_study_runtime(
     b_ref = _arm_stats("convnext_tiny", 54.93, 29.0)
     # Empirically measured end-to-end 384/224 epoch scaling on RTX 5070 Ti (workers=8, BF16,
     # native-PNG decode + CPU aug): ~1.10-1.13x (81.5-82.2 s/ep SEEDRA, 59.7-60.9 s/ep ConvNeXt).
+    # Paired quality-CF runs ~35% extra forward/backward images per epoch (~1.15x fallback until smoke).
     area_scale = (study.size / 224.0) ** 2
-    default_scale = 1.0 if study.size == 224 else min(area_scale, 1.12)
+    if study.size != 224:
+        default_scale = min(area_scale, 1.12)
+    elif study.quality_cf_chroma:
+        default_scale = 1.15
+    else:
+        default_scale = 1.0
     s_spe = (
         float(measured_sec_per_epoch["seedra"])
         if measured_sec_per_epoch and "seedra" in measured_sec_per_epoch
@@ -692,6 +769,7 @@ def _check_active_writers(root: Path, study: PairedStudySpec) -> None:
         "results/verification_224/.verification.lock",
         "results/hue_followup_224/.hue_followup.lock",
         "results/resolution_384/.resolution_384.lock",
+        "results/quality_224/.quality_224.lock",
     ]
     own_rel = f"{study.default_results_rel}/{study.lock_name}"
     for rel in locks:
@@ -732,6 +810,131 @@ def _failure_strata_masks(
         "bg13_c2_n093": g_arr == "bg13_c2_n093",
         "bg16_c1_n051": g_arr == "bg16_c1_n051",
         "bg11_c4_n104": g_arr == "bg11_c4_n104",
+    }
+
+
+def _extract_quality_cf_summary(
+    res_dir: Path | None,
+    ref_res_dir: Path | None = None,
+    best_epoch: int | None = None,
+) -> dict[str, object] | None:
+    """Aggregate per-epoch quality-CF telemetry and overhead vs matched original 224 reference."""
+    if res_dir is None:
+        return None
+    hp = res_dir / "history.json"
+    if not hp.is_file():
+        return None
+    hist = json.loads(hp.read_text())
+    cf_rows = [
+        (int(h["epoch"]), h["train"]["quality_cf_telemetry"], float(h.get("seconds", 0.0)))
+        for h in hist
+        if h.get("train", {}).get("quality_cf_telemetry")
+    ]
+    if not cf_rows:
+        return None
+
+    tot_samples = sum(int(t["total_samples"]) for _, t, _ in cf_rows)
+    tot_applied = sum(int(t["eligible_applied"]) for _, t, _ in cf_rows)
+    tot_skipped = sum(int(t["skipped_total"]) for _, t, _ in cf_rows)
+    skip_totals: dict[str, int] = {}
+    donor_q_totals = {"good": 0, "bad": 0}
+    donor_strata: dict[str, dict[str, int]] = {}
+    tot_same_q = 0
+    tot_opp_q = 0
+    tot_gamut_samples = 0
+    tot_cf_fwd_s = 0.0
+    tot_ep_s = 0.0
+    gamut_means, gamut_maxes, da_means, db_means = [], [], [], []
+    orig_all_means, orig_paired_means, cf_paired_means = [], [], []
+
+    for _, t, sec in cf_rows:
+        tot_ep_s += sec
+        tot_cf_fwd_s += float(t.get("cf_forward_seconds", 0.0))
+        for k, v in (t.get("skipped_by_reason") or {}).items():
+            skip_totals[k] = skip_totals.get(k, 0) + int(v)
+        dq = t.get("donor_quality_counts") or {}
+        donor_q_totals["good"] += int(dq.get("good", 0))
+        donor_q_totals["bad"] += int(dq.get("bad", 0))
+        for st_k, st_v in (t.get("donor_by_stratum") or {}).items():
+            dst = donor_strata.setdefault(st_k, {"good": 0, "bad": 0})
+            dst["good"] += int(st_v.get("good", 0))
+            dst["bad"] += int(st_v.get("bad", 0))
+        tot_same_q += int(t.get("donor_same_quality_count", 0))
+        tot_opp_q += int(t.get("donor_opposite_quality_count", 0))
+        tot_gamut_samples += int(t.get("gamut_compressed_samples", 0))
+        gamut_means.append(float(t.get("gamut_compressed_fg_frac_mean", 0.0)))
+        gamut_maxes.append(float(t.get("gamut_compressed_fg_frac_max", 0.0)))
+        da_means.append(float(t.get("delta_a_abs_mean", 0.0)))
+        db_means.append(float(t.get("delta_b_abs_mean", 0.0)))
+        if t.get("orig_quality_ce_all_mean") is not None:
+            orig_all_means.append(float(t["orig_quality_ce_all_mean"]))
+        if t.get("orig_quality_ce_paired_mean") is not None:
+            orig_paired_means.append(float(t["orig_quality_ce_paired_mean"]))
+        if t.get("cf_quality_ce_paired_mean") is not None:
+            cf_paired_means.append(float(t["cf_quality_ce_paired_mean"]))
+
+    ep1_t = cf_rows[0][1]
+    end_t = cf_rows[-1][1]
+    best_t = next((t for ep, t, _ in cf_rows if best_epoch is not None and ep == best_epoch), None)
+
+    ref_spe = None
+    if ref_res_dir is not None and (ref_res_dir / "history.json").is_file():
+        rhist = json.loads((ref_res_dir / "history.json").read_text())
+        if rhist:
+            ref_spe = sum(float(h.get("seconds", 0.0)) for h in rhist) / len(rhist)
+    mean_spe = tot_ep_s / len(cf_rows)
+    overhead_pct = (
+        round(100.0 * (mean_spe - ref_spe) / ref_spe, 2)
+        if (ref_spe is not None and ref_spe > 0)
+        else None
+    )
+
+    n_app = max(1, tot_applied)
+    return {
+        "epochs_logged": len(cf_rows),
+        "total_samples": tot_samples,
+        "eligible_applied_total": tot_applied,
+        "eligible_rate": round(tot_applied / max(1, tot_samples), 6),
+        "skipped_total": tot_skipped,
+        "skipped_by_reason": dict(sorted(skip_totals.items())),
+        "donor_quality_counts": donor_q_totals,
+        "donor_good_fraction": round(donor_q_totals["good"] / n_app, 6),
+        "donor_same_quality_count": tot_same_q,
+        "donor_opposite_quality_count": tot_opp_q,
+        "donor_same_quality_fraction": round(tot_same_q / n_app, 6),
+        "donor_by_stratum": dict(sorted(donor_strata.items())),
+        "gamut_compressed_sample_fraction": round(tot_gamut_samples / n_app, 6),
+        "gamut_compressed_fg_frac_mean": round(float(np.mean(gamut_means)), 6),
+        "gamut_compressed_fg_frac_max": round(float(np.max(gamut_maxes)), 6),
+        "delta_a_abs_mean": round(float(np.mean(da_means)), 4),
+        "delta_b_abs_mean": round(float(np.mean(db_means)), 4),
+        "orig_quality_ce_all_mean": round(float(np.mean(orig_all_means)), 6)
+        if orig_all_means
+        else None,
+        "orig_quality_ce_paired_mean": round(float(np.mean(orig_paired_means)), 6)
+        if orig_paired_means
+        else None,
+        "cf_quality_ce_paired_mean": round(float(np.mean(cf_paired_means)), 6)
+        if cf_paired_means
+        else None,
+        "epoch1_orig_vs_cf_quality_ce": [
+            ep1_t.get("orig_quality_ce_paired_mean"),
+            ep1_t.get("cf_quality_ce_paired_mean"),
+        ],
+        "best_epoch_orig_vs_cf_quality_ce": (
+            [best_t.get("orig_quality_ce_paired_mean"), best_t.get("cf_quality_ce_paired_mean")]
+            if best_t
+            else None
+        ),
+        "final_epoch_orig_vs_cf_quality_ce": [
+            end_t.get("orig_quality_ce_paired_mean"),
+            end_t.get("cf_quality_ce_paired_mean"),
+        ],
+        "cf_forward_seconds_total": round(tot_cf_fwd_s, 2),
+        "cf_forward_seconds_per_epoch": round(tot_cf_fwd_s / len(cf_rows), 2),
+        "mean_sec_per_epoch": round(mean_spe, 2),
+        "ref_mean_sec_per_epoch": round(ref_spe, 2) if ref_spe is not None else None,
+        "epoch_time_overhead_pct_vs_ref": overhead_pct,
     }
 
 
@@ -878,11 +1081,23 @@ def build_paired_study_report_and_zip(
         red_s = strata_by_arm_seed["c2_red_a_gt_20"][arm_tag][-1]
         nonred_s = strata_by_arm_seed["c2_nonred_a_le_20"][arm_tag][-1]
 
+        ref_res_abs = None
+        if study.quality_cf_chroma and arm_tag == study.arm_tag_study(arm_base):
+            rp_ref = prov_by_tag.get((study.arm_tag_ref(arm_base), sd), {})
+            if rp_ref.get("results_dir_abs"):
+                ref_res_abs = Path(rp_ref["results_dir_abs"])
+        qcf_summary = (
+            _extract_quality_cf_summary(res_dir_abs, ref_res_abs, best_epoch=int(ev["best_epoch"]))
+            if study.quality_cf_chroma
+            else None
+        )
+
         per_run_details[f"{arm_tag}@s{sd}"] = {
             "per_class": j["per_class"],
             "confusion": j["confusion"],
             "mask_agreement": ma,
             "seedra_gate_summary": sg,
+            "quality_cf_summary": qcf_summary,
             "bg_swap_schema": bg_doc.get("schema") if bg_doc else None,
             "bg_swap_behavioral": bg_doc.get("behavioral") if bg_doc else None,
             "bg_swap_cam": bg_doc.get("cam_attribution") if bg_doc else None,
@@ -1179,6 +1394,26 @@ def build_paired_study_report_and_zip(
     with runs.atomic(s_results_root / "summary.csv") as tmp:
         tmp.write_text(csv_buf.getvalue(), encoding="utf-8")
 
+    quality_cf_summary_by_run = (
+        {
+            rk: det["quality_cf_summary"]
+            for rk, det in per_run_details.items()
+            if det.get("quality_cf_summary")
+        }
+        if study.quality_cf_chroma
+        else None
+    )
+    methodological_disclosure = (
+        "This training-only counterfactual foreground chroma transfer intervention was motivated "
+        "by previous development-validation error analysis (systematic misclassification of red-coated "
+        "good licensed Usta validation specimens across prior 224 px and 384 px runs). The complete "
+        "757-image development validation cohort remains the primary evaluation target; the red-seed "
+        "subgroup is reported strictly as a secondary diagnostic and was never used for checkpoint "
+        "selection, filtering, sample-specific treatment, or hyperparameter selection."
+        if study.quality_cf_chroma
+        else None
+    )
+
     summary_doc = {
         "schema": 2,
         "campaign": study.campaign_id,
@@ -1186,6 +1421,8 @@ def build_paired_study_report_and_zip(
         "primary_metric": "image_weighted_joint_macro_f1",
         "study_resolution": study.size,
         "reference_resolution": DEFAULT_SIZE,
+        "quality_cf_chroma": bool(study.quality_cf_chroma),
+        "methodological_disclosure": methodological_disclosure,
         "cam_dilation_px": {
             "reference_224": scale_dilation_px(DEFAULT_SIZE, 4),
             "study": scale_dilation_px(study.size, 4),
@@ -1205,14 +1442,25 @@ def build_paired_study_report_and_zip(
         "interaction": interaction_doc,
         "logo_sensitivity": logo_by_contrast,
         "failure_strata_summary": failure_strata_summary,
+        "quality_cf_summary": quality_cf_summary_by_run,
         "per_run_details": per_run_details,
     }
     runs.put_json(s_results_root / "summary.json", summary_doc)
 
-    # Grayscale publication figures for resolution study
+    # Grayscale publication figures for paired comparison studies with interaction
     fig_dir = s_results_root / "figures"
     fig_files = (
-        save_resolution_comparison_figures(summary_doc, fig_dir)
+        save_resolution_comparison_figures(
+            summary_doc,
+            fig_dir,
+            file_prefix=study.figure_prefix,
+            study_suffix=study.study_suffix,
+            ref_suffix=study.ref_suffix,
+            study_short=study.study_short,
+            ref_short=study.ref_short,
+            study_title=study.study_plot_title,
+            interaction_label=f"Interaction {study.interaction_short}",
+        )
         if study.include_interaction
         else []
     )
@@ -1229,14 +1477,20 @@ def build_paired_study_report_and_zip(
     lines = [
         f"# {study.report_title}",
         "",
-        f"> **Campaign:** `{study.campaign_id}` (reuses the 6 unchanged original 224×224 reference runs read-only; runs 6 isolated `{study.size}×{study.size}` fits for SEEDRA and ConvNeXt-Tiny at seeds 42, 43, 44; `fg_hue_lab_deg={study.fg_hue_lab_deg}`).",
+        f"> **Campaign:** `{study.campaign_id}` (reuses the 6 unchanged original 224×224 reference runs read-only; runs 6 isolated `{study.size}×{study.size}` fits for SEEDRA and ConvNeXt-Tiny at seeds 42, 43, 44; `fg_hue_lab_deg={study.fg_hue_lab_deg}`, `quality_cf_chroma={study.quality_cf_chroma}`).",
         f"> **Cohort:** **INTERNAL DEVELOPMENT VALIDATION ONLY** (`{SPLIT_VERSION}`, `n={TARGET_VAL}`, 32 whole groups). Complete 757-image cohort is primary; failure strata are secondary diagnostics. Internal test (`758`) and external collection remain untouched.",
-        f"> **CAM & Spatial Scaling:** `scale_dilation_px({study.size}, 4) = {scale_dilation_px(study.size, 4)} px` (vs `{scale_dilation_px(224, 4)} px` at 224). All 384 runs use schema-4 unified batched `inference_mode` BG-swap evaluation (`0` clean mismatch vs official val); immutable 224 references retain their original schema-3 records.",
-        "",
-        "## 1. Three-Seed Arm Summary (Macro-F1 First, Joint Accuracy Second)",
-        "| Arm | Macro-F1 (mean ± SD) | Accuracy (mean ± SD) | Bal. Acc | Lic / Crop / Qual | FG (rate) / FB (rate) | NLL | Brier | ECE | AURC | Eq-Grp F1 |",
-        "|---|---|---|---|---|---|---:|---:|---:|---:|---:|",
+        f"> **CAM & Evaluation Path:** `scale_dilation_px({study.size}, 4) = {scale_dilation_px(study.size, 4)} px` (vs `{scale_dilation_px(224, 4)} px` at 224). All new study runs use schema-4 unified batched `inference_mode` BG-swap evaluation (`0` clean mismatch vs official val); immutable 224 references retain their original schema-3 records.",
     ]
+    if methodological_disclosure:
+        lines.append(f"> **Methodological Disclosure:** {methodological_disclosure}")
+    lines.extend(
+        [
+            "",
+            "## 1. Three-Seed Arm Summary (Macro-F1 First, Joint Accuracy Second)",
+            "| Arm | Macro-F1 (mean ± SD) | Accuracy (mean ± SD) | Bal. Acc | Lic / Crop / Qual | FG (rate) / FB (rate) | NLL | Brier | ECE | AURC | Eq-Grp F1 |",
+            "|---|---|---|---|---|---|---:|---:|---:|---:|---:|",
+        ]
+    )
     for arm_tag in arm_tags:
         ag = arm_agg.get(arm_tag)
         if not ag:
@@ -1294,7 +1548,7 @@ def build_paired_study_report_and_zip(
             else "n/a"
         )
         lines.append(
-            f"| **Interaction `(S384−S224) − (C384−C224)`** | "
+            f"| **Interaction `{study.interaction_short}`** | "
             f"{interaction_doc['macro_f1_delta_mean']:+.4f} (SD {if1s}) "
             f"[{interaction_doc['macro_f1_ci95'][0]:+.4f}, {interaction_doc['macro_f1_ci95'][1]:+.4f}] | "
             f"{interaction_doc['accuracy_delta_mean']:+.4f} (SD {iacs}) "
@@ -1388,6 +1642,35 @@ def build_paired_study_report_and_zip(
             f"{r['train_seconds'] or '—'} | {vram_s} | {r['mean_train_samples_per_sec'] or '—'} | "
             f"{mask_s} | {sw_s} | {gr_s} | {sa_s} |"
         )
+
+    if quality_cf_summary_by_run:
+        lines.extend(
+            [
+                "",
+                "## 6. Paired Counterfactual Foreground Chroma Telemetry & Training Overhead",
+                "| Run | Elig Rate | Donor Good% / Same-Q% | Gamut Comp (mean / max) | Mean |Δa*| / |Δb*| | Orig vs CF Qual CE (mean) | CF Fwd (s/ep) | Epoch s (vs Ref) |",
+                "|---|---:|---|---:|---:|---|---:|---|",
+            ]
+        )
+        for rk, qcf in quality_cf_summary_by_run.items():
+            ov = (
+                f"{qcf['mean_sec_per_epoch']:.1f}s ({qcf['epoch_time_overhead_pct_vs_ref']:+.1f}%)"
+                if qcf.get("epoch_time_overhead_pct_vs_ref") is not None
+                else f"{qcf['mean_sec_per_epoch']:.1f}s"
+            )
+            oq = (
+                f"{qcf['orig_quality_ce_paired_mean']:.4f} vs {qcf['cf_quality_ce_paired_mean']:.4f}"
+                if qcf.get("orig_quality_ce_paired_mean") is not None
+                and qcf.get("cf_quality_ce_paired_mean") is not None
+                else "—"
+            )
+            lines.append(
+                f"| `{rk}` | {qcf['eligible_rate'] * 100:.1f}% | "
+                f"{qcf['donor_good_fraction'] * 100:.1f}% / {qcf['donor_same_quality_fraction'] * 100:.1f}% | "
+                f"{qcf['gamut_compressed_fg_frac_mean'] * 100:.2f}% / {qcf['gamut_compressed_fg_frac_max'] * 100:.2f}% | "
+                f"{qcf['delta_a_abs_mean']:.2f} / {qcf['delta_b_abs_mean']:.2f} | "
+                f"{oq} | {qcf['cf_forward_seconds_per_epoch']:.2f}s | {ov} |"
+            )
 
     report_text = _scrub("\n".join(lines) + "\n", root)
     report_path = s_results_root / "REPORT.md"
@@ -1635,6 +1918,7 @@ def run_paired_study_dry_run(
         "code_digest": code_digest(root),
         "augment_policy": study.augment_policy().to_dict(),
         "fg_hue_lab_deg": study.fg_hue_lab_deg,
+        "quality_cf_chroma": bool(study.quality_cf_chroma),
         "cam_dilation_px": scale_dilation_px(study.size, 4),
         "recipe": {
             "size": study.size,
@@ -1651,6 +1935,7 @@ def run_paired_study_dry_run(
             "view_cam_base": dict(VIEW_CAM_BASE),
             "mask_loss_seedra": 0.1,
             "fg_hue_lab_deg": study.fg_hue_lab_deg,
+            "quality_cf_chroma": bool(study.quality_cf_chroma),
         },
         "reused_references_count": len(st["references"]),
         "reused_references": [
@@ -1662,6 +1947,25 @@ def run_paired_study_dry_run(
         "expected_report": st["expected_report"],
         "expected_review_zip": st["expected_review_zip"],
     }
+    if study.quality_cf_chroma:
+        rows_d, map_d, _, _, _, _, _, _ = load_split_burst(root)
+        tr_ids_d = {s for s, p in map_d.items() if p == "train"}
+        forb_ids_d = {s for s, p in map_d.items() if p != "train"}
+        tr_rows_d = [r for r in rows_d if str(r["sample_id"]) in tr_ids_d]
+        bank_d = build_fg_chroma_donor_bank(
+            root,
+            "native_union_v1",
+            tr_rows_d,
+            allowed_train_ids=tr_ids_d,
+            forbidden_ids=forb_ids_d,
+        )
+        out["donor_bank_summary"] = {
+            "partition": bank_d["partition"],
+            "donor_count": bank_d["donor_count"],
+            "skipped_invalid_mask": bank_d["skipped_invalid_mask"],
+            "pool_counts": bank_d["pool_counts"],
+            "val_test_overlap": 0,
+        }
     if study is HUE_STUDY_SPEC:
         out["hue_policy"] = {
             "changed_component_only": "colour_jitter.hue_degrees",
@@ -1733,6 +2037,32 @@ def run_paired_study_smoke(
     # 2. Verify same-seed arm parity, cross-seed divergence, cross-resolution parameter parity,
     #    alignment of RGB/mask/content/padding, and direct native loading!
     s_aug = study.augment_policy()
+    fg_bank = None
+    donor_isolation_ok = None
+    if study.quality_cf_chroma:
+        non_train_ids = {s for s, p in mapping.items() if p != "train"}
+        fg_bank = build_fg_chroma_donor_bank(
+            root,
+            "native_union_v1",
+            train_rows,
+            allowed_train_ids=train_ids,
+            forbidden_ids=non_train_ids,
+        )
+        assert not (set(fg_bank["donor_ids"]) & non_train_ids)
+        leak_rejected = False
+        try:
+            build_fg_chroma_donor_bank(
+                root,
+                "native_union_v1",
+                train_rows[:4] + val_rows[:1],
+                allowed_train_ids=train_ids,
+                forbidden_ids=non_train_ids,
+            )
+        except ValueError:
+            leak_rejected = True
+        assert leak_rejected
+        donor_isolation_ok = True
+
     spec_s, spec_b = get_model_spec("seedra"), get_model_spec("convnext_tiny")
     cfg_s42 = build_model_config(
         root,
@@ -1786,6 +2116,7 @@ def run_paired_study_smoke(
                 epoch_index=0,
                 index=index,
                 allowed_ids=train_ids,
+                fg_chroma_donor_bank=fg_bank,
             )
         )
     )
@@ -1800,6 +2131,7 @@ def run_paired_study_smoke(
                 epoch_index=0,
                 index=index,
                 allowed_ids=train_ids,
+                fg_chroma_donor_bank=fg_bank,
             )
         )
     )
@@ -1814,20 +2146,39 @@ def run_paired_study_smoke(
                 epoch_index=0,
                 index=index,
                 allowed_ids=train_ids,
+                fg_chroma_donor_bank=fg_bank,
             )
         )
     )
     assert b_s42["sample_id"] == b_b42["sample_id"]
     assert float((b_s42["image"] - b_b42["image"]).abs().max().item()) == 0.0
+    if study.quality_cf_chroma:
+        assert torch.equal(b_s42["cf_valid"], b_b42["cf_valid"])
+        assert b_s42["cf_donor_id"] == b_b42["cf_donor_id"]
+        assert float((b_s42["cf_image"] - b_b42["cf_image"]).abs().max().item()) == 0.0
     assert b_s42["sample_id"] != b_s43["sample_id"]
     assert tuple(b_s42["image"].shape) == (DEFAULT_BATCH, 3, study.size, study.size)
 
     # Cross-resolution parameter & view parity check (224 vs study.size)
     it_study = apply_rgb_transforms(
-        root, cfg_s42, train_rows[0], index, policy=s_aug, epoch=1, return_rgb_u8=True
+        root,
+        cfg_s42,
+        train_rows[0],
+        index,
+        policy=s_aug,
+        epoch=1,
+        return_rgb_u8=True,
+        fg_chroma_donor_bank=fg_bank,
     )
     it_224 = apply_rgb_transforms(
-        root, cfg_224, train_rows[0], index, policy=s_aug, epoch=1, return_rgb_u8=True
+        root,
+        cfg_224,
+        train_rows[0],
+        index,
+        policy=s_aug,
+        epoch=1,
+        return_rgb_u8=True,
+        fg_chroma_donor_bank=fg_bank,
     )
     cross_res_parity = (
         it_study["requested_view"] == it_224["requested_view"]
@@ -1968,6 +2319,7 @@ def run_paired_study_smoke(
             epoch_index=0,
             index=index,
             allowed_ids=train_ids,
+            fg_chroma_donor_bank=fg_bank,
         )
         t_spawn0 = time.monotonic()
         tr_it = iter(tr_loader)
@@ -2067,7 +2419,7 @@ def run_paired_study_smoke(
         tr_ips = float(tr_stats["samples"]) / tr_elapsed
         va_ips = float(va_stats["samples"]) / va_elapsed
         proj_ep_sec = tr_spawn_s + TARGET_TRAIN / tr_ips + va_spawn_s + TARGET_VAL / va_ips + 1.5
-        profile_by_arm[arm_name] = {
+        arm_prof: dict[str, object] = {
             "total_params": total_p,
             "trainable_params": trainable_p,
             "params_match_224": total_p == params_224,
@@ -2081,6 +2433,13 @@ def run_paired_study_smoke(
             "measured_val_samples_per_sec": round(va_ips, 2),
             "projected_sec_per_epoch": round(proj_ep_sec, 1),
         }
+        if study.quality_cf_chroma:
+            qcf_t = tr_stats.get("quality_cf_telemetry")
+            assert qcf_t and qcf_t["eligible_applied"] > 0
+            assert math.isfinite(float(qcf_t["orig_quality_ce_paired_mean"]))
+            assert math.isfinite(float(qcf_t["cf_quality_ce_paired_mean"]))
+            arm_prof["quality_cf_smoke_telemetry"] = qcf_t
+        profile_by_arm[arm_name] = arm_prof
 
     # 4. Epoch-boundary recovery, resolution-mismatch rejection, HF RGB reload, and schema-4 BG swap
     def _strat(pool, k):
@@ -2134,17 +2493,19 @@ def run_paired_study_smoke(
         )
         assert r1["status"] == "interrupted" and r1["epoch"] == 1
 
-        # Verify mismatched resolution (224 vs 384) cannot accidentally resume!
+        # Verify mismatched resolution or intervention policy cannot accidentally resume!
         other_size = 224 if study.size != 224 else 384
+        alt_aug = AugmentPolicy(quality_cf_chroma=False) if study.quality_cf_chroma else s_aug
+        alt_size = study.size if study.quality_cf_chroma else other_size
         try:
             train_model(
                 root,
                 spec_s,
-                policy=TrainingPolicy(size=other_size, augment=s_aug, workers=0),
+                policy=TrainingPolicy(size=alt_size, augment=alt_aug, workers=0),
                 cfg=build_model_config(
                     root,
                     spec_s,
-                    size=other_size,
+                    size=alt_size,
                     epochs=2,
                     seed=42,
                     workers=0,
@@ -2225,6 +2586,8 @@ def run_paired_study_smoke(
         "campaign": study.campaign_id,
         "resolution": study.size,
         "fg_hue_lab_deg": study.fg_hue_lab_deg,
+        "quality_cf_chroma": bool(study.quality_cf_chroma),
+        "donor_isolation_ok": donor_isolation_ok,
         "cam_dilation_px": scale_dilation_px(study.size, 4),
         "references_verified": len(refs),
         "stage_shapes_at_resolution": stage_shapes,
@@ -2233,7 +2596,7 @@ def run_paired_study_smoke(
         "cross_seed_order_distinct": True,
         "cross_resolution_view_and_gate_parity": cross_res_parity,
         "padding_untouched": True,
-        "resolution_mismatch_resume_rejected": res_mismatch_rejected,
+        "policy_or_resolution_mismatch_resume_rejected": res_mismatch_rejected,
         "epoch_boundary_recovery_ok": True,
         "hf_rgb_reload_ok": True,
         "bg_swap_schema4_ok": True,
@@ -2350,6 +2713,7 @@ def run_paired_study_queue(
                     "holdout_sha256": HOLDOUT_SHA256,
                     "augment_policy": study.augment_policy().to_dict(),
                     "fg_hue_lab_deg": study.fg_hue_lab_deg,
+                    "quality_cf_chroma": bool(study.quality_cf_chroma),
                     "training_seeds": list(VERIFICATION_SEEDS),
                     "diagnostic_seed": DIAGNOSTIC_SEED,
                     "bootstrap_seed": VERIFICATION_BOOTSTRAP_SEED,
@@ -2525,6 +2889,9 @@ __all__ = [
     "HUE_FOLLOWUP_DEG",
     "HUE_FOLLOWUP_RULE",
     "HUE_STUDY_SPEC",
+    "QUALITY_224_CAMPAIGN_ID",
+    "QUALITY_224_SPEC",
+    "QUALITY_CONTRASTS",
     "RESOLUTION_384_CAMPAIGN_ID",
     "RESOLUTION_384_SPEC",
     "RESOLUTION_CONTRASTS",

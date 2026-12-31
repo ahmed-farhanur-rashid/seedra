@@ -115,6 +115,7 @@ class AugmentPolicy:
     partial_fg_color_norm: bool = True
     grayscale: bool = True
     fg_hue_lab_deg: float | None = None
+    quality_cf_chroma: bool = False
 
     def gate_enabled(self, name: str) -> bool:
         return bool(getattr(self, name))
@@ -123,6 +124,8 @@ class AugmentPolicy:
         d: dict[str, object] = asdict(self)
         if d.get("fg_hue_lab_deg") is None:
             d.pop("fg_hue_lab_deg", None)
+        if not d.get("quality_cf_chroma"):
+            d.pop("quality_cf_chroma", None)
         return d
 
     def any_colour_or_geom_enabled(self) -> bool:
@@ -164,6 +167,17 @@ _LAB_EPS = 216.0 / 24389.0
 _LAB_KAPPA = 24389.0 / 27.0
 
 
+def _lin_rgb_to_lab(lin_n3: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Convert linear sRGB pixels `[N, 3]` in `[0, 1]` to exact D65 CIE Lab `(L*, a*, b*)`."""
+    fg_lin = np.clip(lin_n3.astype(np.float64, copy=False), 0.0, 1.0)
+    xyz_n = (fg_lin @ _LAB_M_RGB2XYZ.T) / _LAB_WP
+    f_xyz = np.where(xyz_n > _LAB_EPS, np.cbrt(xyz_n), (_LAB_KAPPA * xyz_n + 16.0) / 116.0)
+    l_s = 116.0 * f_xyz[:, 1] - 16.0
+    a_s = 500.0 * (f_xyz[:, 0] - f_xyz[:, 1])
+    b_s = 200.0 * (f_xyz[:, 1] - f_xyz[:, 2])
+    return l_s, a_s, b_s
+
+
 def _lab_to_lin_rgb(l_s: np.ndarray, a_s: np.ndarray, b_s: np.ndarray) -> np.ndarray:
     fy = (l_s + 16.0) / 116.0
     fx = fy + a_s / 500.0
@@ -172,6 +186,31 @@ def _lab_to_lin_rgb(l_s: np.ndarray, a_s: np.ndarray, b_s: np.ndarray) -> np.nda
     yr = np.where(l_s > _LAB_KAPPA * _LAB_EPS, ((l_s + 16.0) / 116.0) ** 3, l_s / _LAB_KAPPA)
     zr = np.where(fz**3 > _LAB_EPS, fz**3, (116.0 * fz - 16.0) / _LAB_KAPPA)
     return (np.stack([xr, yr, zr], axis=-1) * _LAB_WP) @ _LAB_M_XYZ2RGB.T
+
+
+def _lab_to_in_gamut_lin_rgb(
+    l_s: np.ndarray,
+    a_t: np.ndarray,
+    b_t: np.ndarray,
+    *,
+    bisect_steps: int = 12,
+) -> tuple[np.ndarray, float]:
+    """Map target `(L*, a*, b*)` to in-gamut linear sRGB preserving L* via radial chroma bisection."""
+    lin_out = _lab_to_lin_rgb(l_s, a_t, b_t)
+    oog = np.any((lin_out < -1e-6) | (lin_out > 1.0 + 1e-6), axis=-1)
+    if oog.any():
+        idx = np.nonzero(oog)[0]
+        l_sub, a_sub, b_sub = l_s[idx], a_t[idx], b_t[idx]
+        lo = np.zeros(len(idx), dtype=np.float64)
+        hi = np.ones(len(idx), dtype=np.float64)
+        for _ in range(bisect_steps):
+            mid = 0.5 * (lo + hi)
+            cand = _lab_to_lin_rgb(l_sub, mid * a_sub, mid * b_sub)
+            in_g = np.all((cand >= 0.0) & (cand <= 1.0), axis=-1)
+            lo = np.where(in_g, mid, lo)
+            hi = np.where(in_g, hi, mid)
+        lin_out[idx] = _lab_to_lin_rgb(l_sub, lo * a_sub, lo * b_sub)
+    return np.clip(lin_out, 0.0, 1.0), float(oog.mean())
 
 
 def rotate_fg_lab_linear_in_gamut(
@@ -189,36 +228,185 @@ def rotate_fg_lab_linear_in_gamut(
     if abs(angle_deg) <= 1e-6 or not bool(fg_mask_hw.any()):
         return lin_hw3, 0.0
 
-    fg_lin = np.clip(lin_hw3[fg_mask_hw].astype(np.float64), 0.0, 1.0)
-    xyz_n = (fg_lin @ _LAB_M_RGB2XYZ.T) / _LAB_WP
-    f_xyz = np.where(xyz_n > _LAB_EPS, np.cbrt(xyz_n), (_LAB_KAPPA * xyz_n + 16.0) / 116.0)
-    l_s = 116.0 * f_xyz[:, 1] - 16.0
-    a_s = 500.0 * (f_xyz[:, 0] - f_xyz[:, 1])
-    b_s = 200.0 * (f_xyz[:, 1] - f_xyz[:, 2])
-
+    l_s, a_s, b_s = _lin_rgb_to_lab(lin_hw3[fg_mask_hw])
     rad = math.radians(angle_deg)
     c_r, s_r = math.cos(rad), math.sin(rad)
     a_rot = c_r * a_s - s_r * b_s
     b_rot = s_r * a_s + c_r * b_s
-
-    lin_rot = _lab_to_lin_rgb(l_s, a_rot, b_rot)
-    oog = np.any((lin_rot < -1e-6) | (lin_rot > 1.0 + 1e-6), axis=-1)
-    if oog.any():
-        idx = np.nonzero(oog)[0]
-        l_sub, a_sub, b_sub = l_s[idx], a_rot[idx], b_rot[idx]
-        lo = np.zeros(len(idx), dtype=np.float64)
-        hi = np.ones(len(idx), dtype=np.float64)
-        for _ in range(bisect_steps):
-            mid = 0.5 * (lo + hi)
-            cand = _lab_to_lin_rgb(l_sub, mid * a_sub, mid * b_sub)
-            in_g = np.all((cand >= 0.0) & (cand <= 1.0), axis=-1)
-            lo = np.where(in_g, mid, lo)
-            hi = np.where(in_g, hi, mid)
-        lin_rot[idx] = _lab_to_lin_rgb(l_sub, lo * a_sub, lo * b_sub)
+    lin_rot, oog_frac = _lab_to_in_gamut_lin_rgb(l_s, a_rot, b_rot, bisect_steps=bisect_steps)
 
     out = lin_hw3.copy()
-    out[fg_mask_hw] = np.clip(lin_rot, 0.0, 1.0).astype(np.float32)
-    return out, float(oog.mean())
+    out[fg_mask_hw] = lin_rot.astype(np.float32)
+    return out, oog_frac
+
+
+def transfer_fg_lab_chroma_in_gamut(
+    rgb_u8: np.ndarray,
+    fg_mask_hw: np.ndarray,
+    donor_mean_a: float,
+    donor_mean_b: float,
+    *,
+    bisect_steps: int = 12,
+) -> tuple[np.ndarray, dict[str, float]]:
+    """Shift foreground CIE Lab chroma mean `(a*, b*)` to donor mean while preserving L* & local deltas.
+
+    For each foreground pixel:
+        a_new = a_source - mean_a_source + mean_a_donor
+        b_new = b_source - mean_b_source + mean_b_donor
+    Luminance L* is preserved exactly; out-of-gamut pixels undergo radial chroma compression.
+    Every pixel outside `fg_mask_hw` (background and letterbox padding) is copied bit-for-bit.
+    """
+    if not bool(fg_mask_hw.any()):
+        return rgb_u8.copy(), {
+            "gamut_compressed_frac": 0.0,
+            "src_mean_a": 0.0,
+            "src_mean_b": 0.0,
+            "delta_a": 0.0,
+            "delta_b": 0.0,
+        }
+
+    fg_lin = srgb_to_linear(rgb_u8[fg_mask_hw].astype(np.float32) / 255.0)
+    l_s, a_s, b_s = _lin_rgb_to_lab(fg_lin)
+    src_mean_a = float(a_s.mean())
+    src_mean_b = float(b_s.mean())
+    delta_a = float(donor_mean_a) - src_mean_a
+    delta_b = float(donor_mean_b) - src_mean_b
+    if abs(delta_a) <= 1e-9 and abs(delta_b) <= 1e-9:
+        return rgb_u8.copy(), {
+            "gamut_compressed_frac": 0.0,
+            "src_mean_a": src_mean_a,
+            "src_mean_b": src_mean_b,
+            "delta_a": 0.0,
+            "delta_b": 0.0,
+        }
+
+    a_new = a_s + delta_a
+    b_new = b_s + delta_b
+    lin_new, oog_frac = _lab_to_in_gamut_lin_rgb(l_s, a_new, b_new, bisect_steps=bisect_steps)
+
+    out = rgb_u8.copy()
+    out[fg_mask_hw] = np.rint(linear_to_srgb(lin_new.astype(np.float32)) * 255.0).astype(np.uint8)
+    return out, {
+        "gamut_compressed_frac": oog_frac,
+        "src_mean_a": src_mean_a,
+        "src_mean_b": src_mean_b,
+        "delta_a": delta_a,
+        "delta_b": delta_b,
+    }
+
+
+def build_fg_chroma_donor_bank(
+    root: Path,
+    cache_version: str,
+    train_rows: list[dict[str, object]],
+    *,
+    allowed_train_ids: set[str] | None = None,
+    forbidden_ids: set[str] | None = None,
+) -> dict[str, object]:
+    """Build strictly training-only foreground Lab chroma donor pools from native_union_v1 metadata.
+
+    Pools are indexed by `(license_status, crop_type)` -> `quality` (`good`/`bad`) so counterfactual
+    donors match crop type & license status while allowing 50/50 quality-independent donor sampling.
+    """
+    root = Path(root).resolve()
+    ordered = sorted(train_rows, key=lambda r: str(r["sample_id"]))
+    row_ids = {str(r["sample_id"]) for r in ordered}
+    if allowed_train_ids is not None:
+        outside = sorted(row_ids - allowed_train_ids)
+        if outside:
+            raise ValueError(
+                f"training-only chroma donor bank received non-training IDs (first: {outside[:3]})"
+            )
+    if forbidden_ids:
+        leak = sorted(row_ids & forbidden_ids)
+        if leak:
+            raise ValueError(
+                f"training-only chroma donor bank forbids val/test IDs (first: {leak[:3]})"
+            )
+
+    rdir = record_dir(root, cache_version)
+    pools: dict[tuple[str, str], dict[str, list[dict[str, object]]]] = {}
+    donor_ids: set[str] = set()
+    skipped_invalid = 0
+    for row in ordered:
+        sid = str(row["sample_id"])
+        rec = json.loads((rdir / f"{sid}.json").read_text())
+        if not bool(rec["color_valid"][0]) or bool(rec["reason"]):
+            skipped_invalid += 1
+            continue
+        mean_a = float(rec["color_abs"][1]) * 128.0
+        mean_b = float(rec["color_abs"][2]) * 128.0
+        if not (math.isfinite(mean_a) and math.isfinite(mean_b)):
+            skipped_invalid += 1
+            continue
+        lic = str(row["license_status"])
+        crop = str(row["crop_type"])
+        qual = str(row["quality"])
+        bucket = pools.setdefault((lic, crop), {"good": [], "bad": []})
+        if qual not in bucket:
+            raise ValueError(f"unexpected donor quality {qual!r} for {sid}")
+        bucket[qual].append(
+            {
+                "sample_id": sid,
+                "license_status": lic,
+                "crop_type": crop,
+                "quality": qual,
+                "mean_a": mean_a,
+                "mean_b": mean_b,
+            }
+        )
+        donor_ids.add(sid)
+
+    pool_counts = {
+        f"{lic}_{crop}": {"good": len(qmap["good"]), "bad": len(qmap["bad"])}
+        for (lic, crop), qmap in sorted(pools.items())
+    }
+    return {
+        "schema": 1,
+        "partition": "train",
+        "cache_version": cache_version,
+        "donor_count": len(donor_ids),
+        "skipped_invalid_mask": skipped_invalid,
+        "donor_ids": frozenset(donor_ids),
+        "pool_counts": pool_counts,
+        "pools": pools,
+    }
+
+
+def select_fg_chroma_donor(
+    donor_bank: dict[str, object],
+    *,
+    sample_id: str,
+    license_status: str,
+    crop_type: str,
+    seed: int,
+    epoch: int,
+) -> dict[str, object] | None:
+    """Deterministically select a training-only donor matching (license_status, crop_type).
+
+    Selects donor quality 50/50 (`good`/`bad`) independently of source quality when both pools
+    have valid candidates after excluding `sample_id` itself.
+    """
+    if donor_bank.get("partition") != "train":
+        raise ValueError("chroma donor bank must be strictly training-only")
+    strata = donor_bank["pools"].get((str(license_status), str(crop_type)))
+    if not strata:
+        return None
+    good_pool = [d for d in strata["good"] if d["sample_id"] != sample_id]
+    bad_pool = [d for d in strata["bad"] if d["sample_id"] != sample_id]
+    if not good_pool and not bad_pool:
+        return None
+
+    q_rng = keyed_rng(seed, epoch, sample_id, "cf_chroma_donor_quality")
+    d_rng = keyed_rng(seed, epoch, sample_id, "cf_chroma_donor_pick")
+    if good_pool and bad_pool:
+        chosen_pool = good_pool if q_rng.random() < 0.50 else bad_pool
+    else:
+        chosen_pool = good_pool if good_pool else bad_pool
+    donor = chosen_pool[d_rng.randrange(len(chosen_pool))]
+    if donor["sample_id"] == sample_id:
+        raise AssertionError("donor selection failed to exclude source sample")
+    return donor
 
 
 def deterministic_letterbox_rgb(
@@ -504,6 +692,7 @@ def apply_rgb_transforms(
     force_view: str | None = None,
     force_gates: dict[str, bool] | None = None,
     return_rgb_u8: bool = False,
+    fg_chroma_donor_bank: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Execute exact training sampling for one sample without writing augmented data to disk."""
     pol = policy if policy is not None else AugmentPolicy()
@@ -628,6 +817,69 @@ def apply_rgb_transforms(
         "gate_effective": gate_effective_t,
         "no_transform_applied": bool((not protected_intact) and (not any(effective.values()))),
     }
+
+    if pol.quality_cf_chroma:
+        fg_mask = (support_f32 > 0.5) & (content_f32 > 0.5)
+        cf_valid = False
+        cf_reason = "no_donor"
+        cf_donor_id = ""
+        cf_donor_quality = ""
+        cf_donor_same_quality = False
+        cf_gamut_frac = 0.0
+        cf_delta_a = 0.0
+        cf_delta_b = 0.0
+        cf_rgb_u8: np.ndarray | None = None
+        cf_x = torch.zeros_like(x)
+
+        if protected_intact:
+            cf_reason = "protected_intact"
+        elif (not mask_valid) or (not bool(fg_mask.any())):
+            cf_reason = "invalid_mask"
+        elif effective["grayscale"]:
+            cf_reason = "grayscale"
+        elif fg_chroma_donor_bank is not None:
+            donor = select_fg_chroma_donor(
+                fg_chroma_donor_bank,
+                sample_id=sid,
+                license_status=str(row["license_status"]),
+                crop_type=str(row["crop_type"]),
+                seed=seed,
+                epoch=epoch,
+            )
+            if donor is not None:
+                cf_rgb_u8, cf_meta = transfer_fg_lab_chroma_in_gamut(
+                    rgb_u8, fg_mask, float(donor["mean_a"]), float(donor["mean_b"])
+                )
+                cf_x = normalize(
+                    torch.from_numpy(np.array(cf_rgb_u8, copy=True)).permute(2, 0, 1).float()
+                    / 255.0,
+                    spec.mean,
+                    spec.std,
+                )
+                cf_valid = True
+                cf_reason = "applied"
+                cf_donor_id = str(donor["sample_id"])
+                cf_donor_quality = str(donor["quality"])
+                cf_donor_same_quality = cf_donor_quality == str(row["quality"])
+                cf_gamut_frac = float(cf_meta["gamut_compressed_frac"])
+                cf_delta_a = float(cf_meta["delta_a"])
+                cf_delta_b = float(cf_meta["delta_b"])
+
+        result.update(
+            cf_image=cf_x,
+            cf_valid=bool(cf_valid),
+            cf_reason=cf_reason,
+            cf_donor_id=cf_donor_id,
+            cf_donor_quality=cf_donor_quality,
+            cf_donor_same_quality=bool(cf_donor_same_quality),
+            cf_stratum=f"{row['license_status']}_{row['crop_type']}",
+            cf_gamut_compressed_frac=float(cf_gamut_frac),
+            cf_delta_a=float(cf_delta_a),
+            cf_delta_b=float(cf_delta_b),
+        )
+        if return_rgb_u8:
+            result["cf_rgb_u8"] = cf_rgb_u8
+
     if return_rgb_u8:
         result["rgb_u8"] = rgb_u8
         result["tx_params"] = tx_params
@@ -648,6 +900,7 @@ class RgbDataset(Dataset):
         epoch: int = 1,
         index: dict[str, object] | None = None,
         allowed_ids: set[str] | None = None,
+        fg_chroma_donor_bank: dict[str, object] | None = None,
     ):
         if partition not in ("train", "val"):
             raise ValueError(f"RgbDataset permits only train/val, got {partition!r}")
@@ -667,6 +920,24 @@ class RgbDataset(Dataset):
         self.epoch = int(epoch)
         self.index = index if index is not None else load_index(self.root, cfg)
         self.spec = ALL_ENCODERS[cfg.model.name]
+        if self.train and self.policy.quality_cf_chroma:
+            if fg_chroma_donor_bank is not None:
+                if fg_chroma_donor_bank.get("partition") != "train":
+                    raise ValueError("fg_chroma_donor_bank must be strictly training-only")
+                if allowed_ids is not None:
+                    leak = set(fg_chroma_donor_bank["donor_ids"]) - allowed_ids
+                    if leak:
+                        raise ValueError("fg_chroma_donor_bank contains non-training IDs")
+                self.fg_chroma_donor_bank = fg_chroma_donor_bank
+            else:
+                self.fg_chroma_donor_bank = build_fg_chroma_donor_bank(
+                    self.root,
+                    cfg.data.cache_version,
+                    self.rows,
+                    allowed_train_ids=allowed_ids,
+                )
+        else:
+            self.fg_chroma_donor_bank = None
 
     def __len__(self) -> int:
         return len(self.rows)
@@ -684,6 +955,7 @@ class RgbDataset(Dataset):
                 self.index,
                 policy=self.policy,
                 epoch=self.epoch,
+                fg_chroma_donor_bank=self.fg_chroma_donor_bank,
             )
             item.update(
                 sample_id=sid,
@@ -751,6 +1023,7 @@ def make_rgb_loader(
     epoch_index: int = 0,
     index: dict[str, object] | None = None,
     allowed_ids: set[str] | None = None,
+    fg_chroma_donor_bank: dict[str, object] | None = None,
 ) -> DataLoader:
     """Build deterministic seeded DataLoader bound strictly by sample ID to the active partition."""
     train = partition == "train"
@@ -764,6 +1037,7 @@ def make_rgb_loader(
         epoch=epoch_index + 1,
         index=index,
         allowed_ids=allowed_ids,
+        fg_chroma_donor_bank=fg_chroma_donor_bank,
     )
     gen = torch.Generator().manual_seed(int(cfg.training.seed) + int(epoch_index))
     workers = int(cfg.training.workers)
@@ -1309,6 +1583,7 @@ __all__ = [
     "apply_rgb_transforms",
     "build_behavioral_swap_bank",
     "build_donor_bank",
+    "build_fg_chroma_donor_bank",
     "build_tiled_bg_only_image",
     "compute_joint_class_weights",
     "deterministic_letterbox_rgb",
@@ -1321,5 +1596,7 @@ __all__ = [
     "read_native_view_and_fg",
     "rotate_fg_lab_linear_in_gamut",
     "scale_dilation_px",
+    "select_fg_chroma_donor",
     "srgb_to_linear",
+    "transfer_fg_lab_chroma_in_gamut",
 ]

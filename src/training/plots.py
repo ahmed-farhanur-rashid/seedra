@@ -202,8 +202,16 @@ def save_reliability_diagram(
 def save_resolution_comparison_figures(
     summary_doc: dict[str, object],
     out_dir: Path,
+    *,
+    file_prefix: str = "resolution",
+    study_suffix: str = "study",
+    ref_suffix: str = "ref",
+    study_short: str = "384",
+    ref_short: str = "224",
+    study_title: str = "224 px vs 384 px",
+    interaction_label: str = "Interaction (S384−S224)−(C384−C224)",
 ) -> list[str]:
-    """Generate grayscale publication-quality comparison figures for paired 224 vs 384 studies."""
+    """Generate grayscale publication-quality comparison figures for paired 3-seed studies."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     saved: list[str] = []
@@ -214,16 +222,16 @@ def save_resolution_comparison_figures(
     interaction = summary_doc.get("interaction")
     strata = summary_doc.get("failure_strata_summary") or {}
 
-    arm_order = [
-        k
-        for k in ("seedra_ref", "seedra_study", "convnext_tiny_ref", "convnext_tiny_study")
-        if k in agg
-    ]
+    s_ref = f"seedra_{ref_suffix}"
+    s_std = f"seedra_{study_suffix}"
+    c_ref = f"convnext_tiny_{ref_suffix}"
+    c_std = f"convnext_tiny_{study_suffix}"
+    arm_order = [k for k in (s_ref, s_std, c_ref, c_std) if k in agg]
     arm_labels = {
-        "seedra_ref": "SEEDRA\n224",
-        "seedra_study": "SEEDRA\n384",
-        "convnext_tiny_ref": "ConvNeXt\n224",
-        "convnext_tiny_study": "ConvNeXt\n384",
+        s_ref: f"SEEDRA\n{ref_short}",
+        s_std: f"SEEDRA\n{study_short}",
+        c_ref: f"ConvNeXt\n{ref_short}",
+        c_std: f"ConvNeXt\n{study_short}",
     }
 
     # 1. Grayscale grouped bar + per-seed markers for Macro-F1 and Accuracy
@@ -271,12 +279,12 @@ def save_resolution_comparison_figures(
             ax.spines["top"].set_visible(False)
             ax.spines["right"].set_visible(False)
         fig.suptitle(
-            "Development Validation: 224 px vs 384 px (3-Seed Mean ± SD)",
+            f"Development Validation: {study_title} (3-Seed Mean ± SD)",
             fontsize=10,
             fontweight="bold",
         )
         fig.tight_layout()
-        p1 = out_dir / "resolution_macro_f1_acc.png"
+        p1 = out_dir / f"{file_prefix}_macro_f1_acc.png"
         fig.savefig(p1, bbox_inches="tight")
         plt.close(fig)
         saved.append(p1.name)
@@ -286,7 +294,7 @@ def save_resolution_comparison_figures(
         (str(v.get("label", k)), v) for k, v in contrasts.items()
     ]
     if interaction:
-        items.append(("Interaction (S384−S224)−(C384−C224)", interaction))
+        items.append((interaction_label, interaction))
     if items:
         fig, (ax1, ax2) = plt.subplots(
             1, 2, figsize=(10.5, max(3.2, 0.72 * len(items) + 1.2)), dpi=200, sharey=True
@@ -314,7 +322,7 @@ def save_resolution_comparison_figures(
             fontweight="bold",
         )
         fig.tight_layout()
-        p2 = out_dir / "resolution_paired_deltas_ci.png"
+        p2 = out_dir / f"{file_prefix}_paired_deltas_ci.png"
         fig.savefig(p2, bbox_inches="tight")
         plt.close(fig)
         saved.append(p2.name)
@@ -358,10 +366,10 @@ def save_resolution_comparison_figures(
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
         ax.set_title(
-            "Secondary Diagnostic Failure Strata: 224 px vs 384 px", fontsize=10, fontweight="bold"
+            f"Secondary Diagnostic Failure Strata: {study_title}", fontsize=10, fontweight="bold"
         )
         fig.tight_layout()
-        p3 = out_dir / "resolution_failure_strata.png"
+        p3 = out_dir / f"{file_prefix}_failure_strata.png"
         fig.savefig(p3, bbox_inches="tight")
         plt.close(fig)
         saved.append(p3.name)

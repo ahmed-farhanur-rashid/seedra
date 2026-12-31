@@ -38,6 +38,7 @@ from seedra.data.augment import (
     apply_rgb_transforms,
     build_behavioral_swap_bank,
     build_donor_bank,
+    build_fg_chroma_donor_bank,
     build_tiled_bg_only_image,
     compute_joint_class_weights,
     deterministic_letterbox_rgb,
@@ -889,8 +890,26 @@ def _run_epoch(
     cam_active_now = bool(use_cam and cam_decay_now > 0.0)
     use_mask = bool(training and model_spec.mask_loss and policy.mask_loss)
     use_math_sdpa = bool(cam_active_now and model_spec.needs_math_sdpa_for_cam)
+    use_quality_cf = bool(training and policy.augment.quality_cf_chroma)
     photo_gate_valid_rows: list[np.ndarray] = []
     photo_gate_invalid_n = 0
+
+    cf_reason_counts: Counter[str] = Counter()
+    cf_donor_quality_counts: Counter[str] = Counter()
+    cf_donor_stratum_counts: dict[str, dict[str, int]] = {}
+    cf_applied_count = 0
+    cf_same_q_count = 0
+    cf_opp_q_count = 0
+    cf_gamut_fracs: list[float] = []
+    cf_delta_a_abs: list[float] = []
+    cf_delta_b_abs: list[float] = []
+    cf_orig_q_all_sum = 0.0
+    cf_orig_q_paired_sum = 0.0
+    cf_q_paired_sum = 0.0
+    cf_orig_q_w_paired_sum = 0.0
+    cf_q_w_paired_sum = 0.0
+    cf_fwd_batches = 0
+    cf_fwd_seconds = 0.0
 
     if training:
         optimizer.zero_grad(set_to_none=True)
@@ -912,7 +931,49 @@ def _run_epoch(
                 else:
                     out = model(x, content, return_aux=False)
                     aux = {}
-                ce_vec = _per_sample_ce(out, batch, cfg.model.attributes)
+                if use_quality_cf:
+                    ce_by_attr = {
+                        attr: F.cross_entropy(
+                            out[attr].float(),
+                            batch["attributes"][attr].to(device=device, dtype=torch.long),
+                            reduction="none",
+                        )
+                        for attr in cfg.model.attributes
+                    }
+                    orig_q_ce = ce_by_attr["quality"]
+                    cf_orig_q_all_sum += float(orig_q_ce.detach().sum().item())
+                    cf_valid_t = batch["cf_valid"].to(dtype=torch.bool)
+                    cf_idx = torch.nonzero(cf_valid_t, as_tuple=False).squeeze(1)
+                    if cf_idx.numel() > 0:
+                        cf_x = batch["cf_image"][cf_idx].to(device, non_blocking=True)
+                        cf_content = content[cf_idx]
+                        t_cf0 = time.monotonic()
+                        cf_out = model(cf_x, cf_content, return_aux=False)
+                        cf_y_q = batch["attributes"]["quality"].to(device=device, dtype=torch.long)[
+                            cf_idx
+                        ]
+                        cf_q_ce = F.cross_entropy(
+                            cf_out["quality"].float(), cf_y_q, reduction="none"
+                        )
+                        cf_fwd_seconds += time.monotonic() - t_cf0
+                        cf_fwd_batches += 1
+                        qual_mixed = orig_q_ce.clone()
+                        qual_mixed[cf_idx] = 0.5 * orig_q_ce[cf_idx] + 0.5 * cf_q_ce
+                        cf_orig_q_paired_sum += float(orig_q_ce[cf_idx].detach().sum().item())
+                        cf_q_paired_sum += float(cf_q_ce.detach().sum().item())
+                        if w_vec is not None:
+                            w_cf = w_vec[batch["joint"].to(device=device, dtype=torch.long)[cf_idx]]
+                            cf_orig_q_w_paired_sum += float(
+                                (orig_q_ce[cf_idx].detach() * w_cf).sum().item()
+                            )
+                            cf_q_w_paired_sum += float((cf_q_ce.detach() * w_cf).sum().item())
+                    else:
+                        qual_mixed = orig_q_ce
+                    ce_vec = (
+                        ce_by_attr["license_status"] + ce_by_attr["crop_type"] + qual_mixed
+                    ) / 3.0
+                else:
+                    ce_vec = _per_sample_ce(out, batch, cfg.model.attributes)
 
             if training and w_vec is not None:
                 y_joint = batch["joint"].to(device=device, dtype=torch.long)
@@ -1079,6 +1140,35 @@ def _run_epoch(
                     eligible_no_tx += int(batch["no_transform_applied"].sum().item())
                 if "clip_frac" in batch:
                     clip_vals.extend(float(v) for v in batch["clip_frac"].tolist())
+                if use_quality_cf and "cf_valid" in batch:
+                    for is_v, rsn, dq, same_q, strat, gf, da, db in zip(
+                        batch["cf_valid"].tolist(),
+                        batch["cf_reason"],
+                        batch["cf_donor_quality"],
+                        batch["cf_donor_same_quality"].tolist(),
+                        batch["cf_stratum"],
+                        batch["cf_gamut_compressed_frac"].tolist(),
+                        batch["cf_delta_a"].tolist(),
+                        batch["cf_delta_b"].tolist(),
+                        strict=True,
+                    ):
+                        cf_reason_counts[str(rsn)] += 1
+                        if is_v:
+                            cf_applied_count += 1
+                            dq_s = str(dq)
+                            cf_donor_quality_counts[dq_s] += 1
+                            st_rec = cf_donor_stratum_counts.setdefault(
+                                str(strat), {"good": 0, "bad": 0}
+                            )
+                            if dq_s in st_rec:
+                                st_rec[dq_s] += 1
+                            if same_q:
+                                cf_same_q_count += 1
+                            else:
+                                cf_opp_q_count += 1
+                            cf_gamut_fracs.append(float(gf))
+                            cf_delta_a_abs.append(abs(float(da)))
+                            cf_delta_b_abs.append(abs(float(db)))
 
             probs_out = probabilities(out, cfg.model.attributes)
             y_joint_t = batch["joint"].to(device=device, dtype=torch.long)
@@ -1234,6 +1324,69 @@ def _run_epoch(
                 for i, k in enumerate(TRANSFORM_ORDER)
             },
         }
+        if use_quality_cf:
+            n_app = max(1, cf_applied_count)
+            skip_reasons = {
+                k: int(v) for k, v in sorted(cf_reason_counts.items()) if k != "applied"
+            }
+            orig_q_paired = (cf_orig_q_paired_sum / cf_applied_count) if cf_applied_count else None
+            cf_q_paired = (cf_q_paired_sum / cf_applied_count) if cf_applied_count else None
+            stats["quality_cf_telemetry"] = {
+                "enabled": True,
+                "total_samples": len(targets),
+                "eligible_applied": cf_applied_count,
+                "eligible_rate": round(cf_applied_count / n, 6),
+                "skipped_total": len(targets) - cf_applied_count,
+                "skipped_by_reason": skip_reasons,
+                "donor_quality_counts": {
+                    "good": int(cf_donor_quality_counts.get("good", 0)),
+                    "bad": int(cf_donor_quality_counts.get("bad", 0)),
+                },
+                "donor_good_fraction": round(cf_donor_quality_counts.get("good", 0) / n_app, 6)
+                if cf_applied_count
+                else None,
+                "donor_same_quality_count": int(cf_same_q_count),
+                "donor_opposite_quality_count": int(cf_opp_q_count),
+                "donor_same_quality_fraction": round(cf_same_q_count / n_app, 6)
+                if cf_applied_count
+                else None,
+                "donor_by_stratum": {
+                    k: dict(v) for k, v in sorted(cf_donor_stratum_counts.items())
+                },
+                "gamut_compressed_samples": int(sum(1 for g in cf_gamut_fracs if g > 0.0)),
+                "gamut_compressed_fg_frac_mean": round(float(np.mean(cf_gamut_fracs)), 6)
+                if cf_gamut_fracs
+                else 0.0,
+                "gamut_compressed_fg_frac_max": round(float(np.max(cf_gamut_fracs)), 6)
+                if cf_gamut_fracs
+                else 0.0,
+                "delta_a_abs_mean": round(float(np.mean(cf_delta_a_abs)), 4)
+                if cf_delta_a_abs
+                else 0.0,
+                "delta_b_abs_mean": round(float(np.mean(cf_delta_b_abs)), 4)
+                if cf_delta_b_abs
+                else 0.0,
+                "orig_quality_ce_all_mean": round(cf_orig_q_all_sum / n, 6),
+                "orig_quality_ce_paired_mean": round(orig_q_paired, 6)
+                if orig_q_paired is not None
+                else None,
+                "cf_quality_ce_paired_mean": round(cf_q_paired, 6)
+                if cf_q_paired is not None
+                else None,
+                "cf_minus_orig_quality_ce": round(cf_q_paired - orig_q_paired, 6)
+                if (cf_q_paired is not None and orig_q_paired is not None)
+                else None,
+                "orig_quality_ce_weighted_paired_mean": round(
+                    cf_orig_q_w_paired_sum / cf_applied_count, 6
+                )
+                if (cf_applied_count and w_vec is not None)
+                else None,
+                "cf_quality_ce_weighted_paired_mean": round(cf_q_w_paired_sum / cf_applied_count, 6)
+                if (cf_applied_count and w_vec is not None)
+                else None,
+                "cf_forward_batches": int(cf_fwd_batches),
+                "cf_forward_seconds": round(float(cf_fwd_seconds), 3),
+            }
     return stats
 
 
@@ -1437,6 +1590,17 @@ def train_model(
             if pol.class_weights
             else None
         )
+        fg_chroma_donor_bank = (
+            build_fg_chroma_donor_bank(
+                root,
+                cfg.data.cache_version,
+                train_rows,
+                allowed_train_ids=train_ids,
+                forbidden_ids={sid for sid, p in mapping.items() if p != "train"},
+            )
+            if pol.augment.quality_cf_chroma
+            else None
+        )
         eff_cam_epochs = schedule_epochs if schedule_epochs is not None else pol.cam_epochs
 
         history: list[dict[str, object]] = []
@@ -1542,6 +1706,7 @@ def train_model(
                     epoch_index=index_ep,
                     index=index,
                     allowed_ids=train_ids,
+                    fg_chroma_donor_bank=fg_chroma_donor_bank,
                 )
                 tr = _run_epoch(
                     model,
