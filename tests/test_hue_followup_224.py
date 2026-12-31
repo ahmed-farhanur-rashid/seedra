@@ -17,9 +17,11 @@ import torch
 
 from seedra.data.augment import (
     AugmentPolicy,
+    _fit_stratum_hue_clusters,
     _lin_rgb_to_lab,
     apply_colour_transforms,
     apply_rgb_transforms,
+    audit_fg_chroma_donor_exposure,
     build_fg_chroma_donor_bank,
     compute_joint_class_weights,
     linear_to_srgb,
@@ -48,6 +50,8 @@ from seedra.training.campaign import (
     verify_review_zip,
 )
 from seedra.training.hue_followup import (
+    BALANCED_QUALITY_224_CAMPAIGN_ID,
+    BALANCED_QUALITY_224_SPEC,
     HUE_CAMPAIGN_ID,
     HUE_FIT_SLOTS,
     HUE_FOLLOWUP_DEG,
@@ -62,6 +66,7 @@ from seedra.training.hue_followup import (
     hue_augment_policy,
     validate_hue_policy,
     validate_paired_study_policy,
+    verify_quality_cf_reference_slot,
     verify_reference_slot,
 )
 from seedra.training.verification import coupled_interaction_group_bootstrap
@@ -1054,6 +1059,372 @@ def test_quality_study_cli_guards_dry_run_status_report_and_zip(tmp_path):
     assert "Methodological Disclosure" in rep
     assert "Interaction `(S_CF−S_Orig) − (C_CF−C_Orig)`" in rep
     assert "Red Good Licensed Usta" in rep
+
+
+def test_color_balanced_clustering_safeguards_neutral_and_rare_donors():
+    """Verify circular K-means separation/support safeguards, neutral proportionality, and rare protection."""
+    import math
+
+    def _mk(sid: str, q: str, a: float, b: float) -> dict[str, object]:
+        return {
+            "sample_id": sid,
+            "license_status": "licensed",
+            "crop_type": "usta",
+            "quality": q,
+            "mean_a": a,
+            "mean_b": b,
+            "chroma": math.hypot(a, b),
+            "hue_deg": math.degrees(math.atan2(b, a)) % 360.0,
+            "is_neutral": math.hypot(a, b) < 10.0,
+            "color_cluster": "uniform",
+        }
+
+    # 1. Unimodal hues (~4 deg apart) MUST trigger circular separation safeguard -> fallback
+    unimodal = [
+        _mk(f"u{i}", "good" if i % 2 == 0 else "bad", 1.0 + (i % 4) * 0.5, 45.0) for i in range(60)
+    ]
+    cl_uni = _fit_stratum_hue_clusters(unimodal)
+    assert cl_uni["stratum_balanced"] is False
+    assert "hue_separation" in str(cl_uni["fallback_reason"])
+
+    # 2. Bimodal hues (red ~35 deg vs yellow ~90 deg) with neutral donors & a rare cluster in good pool
+    donors = []
+    # Bad pool: 20 red + 80 yellow + 10 neutral -> BOTH clusters supported (>=10); neutral kept at 10/110
+    for i in range(20):
+        donors.append(_mk(f"b_red_{i}", "bad", 35.0, 25.0 + (i % 3)))
+    for i in range(80):
+        donors.append(_mk(f"b_yel_{i}", "bad", 0.0, 60.0 + (i % 3)))
+    for i in range(10):
+        donors.append(_mk(f"b_neu_{i}", "bad", 2.0, 3.0))
+    # Good pool: 3 rare red (<10) + 50 yellow -> MUST NOT oversample the 3 rare red donors to 50%!
+    for i in range(3):
+        donors.append(_mk(f"g_red_{i}", "good", 35.0, 25.0))
+    for i in range(50):
+        donors.append(_mk(f"g_yel_{i}", "good", 0.0, 60.0))
+
+    cl_bi = _fit_stratum_hue_clusters(donors)
+    assert cl_bi["stratum_balanced"] is True
+    assert cl_bi["hue_separation_deg"] > 45.0
+    assert cl_bi["quality_pools"]["bad"]["effective_mode"] == "color_balanced"
+    assert cl_bi["quality_pools"]["good"]["effective_mode"] == "uniform_fallback"
+    assert cl_bi["quality_pools"]["bad"]["expected_bucket_probs"]["neutral"] == pytest.approx(
+        10.0 / 110.0, abs=1e-4
+    )
+
+    bank = {
+        "partition": "train",
+        "clustering_spec": {"min_pool_cluster_support": 10},
+        "color_clustering": {"licensed_usta": cl_bi},
+        "pools": {
+            ("licensed", "usta"): {
+                "good": [d for d in donors if d["quality"] == "good"],
+                "bad": [d for d in donors if d["quality"] == "bad"],
+            }
+        },
+    }
+    bad_buckets = []
+    good_red_hits = 0
+    good_total = 0
+    for idx in range(2000):
+        d = select_fg_chroma_donor(
+            bank,
+            sample_id=f"src_{idx}",
+            license_status="licensed",
+            crop_type="usta",
+            seed=42,
+            epoch=1,
+            mode="color_balanced",
+        )
+        assert d is not None
+        if d["quality"] == "bad":
+            bad_buckets.append(d["donor_bucket"])
+        else:
+            good_total += 1
+            if d["sample_id"].startswith("g_red_"):
+                good_red_hits += 1
+    c0_frac = sum(1 for x in bad_buckets if x == "cluster_0") / len(bad_buckets)
+    c1_frac = sum(1 for x in bad_buckets if x == "cluster_1") / len(bad_buckets)
+    neut_frac = sum(1 for x in bad_buckets if x == "neutral") / len(bad_buckets)
+    # In bad pool: ~45.45% cluster_0 (up from 18.2%), ~45.45% cluster_1, ~9.1% neutral
+    assert 0.40 <= c0_frac <= 0.51
+    assert 0.40 <= c1_frac <= 0.51
+    assert 0.06 <= neut_frac <= 0.13
+    # In good pool (rare cluster <10): retained at natural 3/53 (~5.7%), NEVER oversampled to 50%!
+    assert 0.02 <= (good_red_hits / good_total) <= 0.10
+
+
+@pytest.mark.skipif(not HAS_REAL_DATA, reason="burst-grouped v4 split not present")
+def test_color_balanced_real_train_clustering_exposure_and_parity():
+    """Verify training-only clustering, exposure gain, RNG isolation, and arm parity on real split."""
+    rows, mapping, _, _, index, _, _, _ = load_split_burst(ROOT)
+    train_ids = {s for s, p in mapping.items() if p == "train"}
+    non_train_ids = {s for s, p in mapping.items() if p != "train"}
+    train_rows = sorted(
+        (r for r in rows if str(r["sample_id"]) in train_ids), key=lambda r: str(r["sample_id"])
+    )
+    bank = build_fg_chroma_donor_bank(
+        ROOT,
+        "native_union_v1",
+        train_rows,
+        allowed_train_ids=train_ids,
+        forbidden_ids=non_train_ids,
+    )
+    cc = bank["color_clustering"]
+    assert cc["licensed_kumra"]["stratum_balanced"] is True
+    assert cc["licensed_usta"]["stratum_balanced"] is True
+    assert cc["unlicensed_kumra"]["stratum_balanced"] is False
+    assert cc["unlicensed_usta"]["stratum_balanced"] is False
+    assert cc["licensed_usta"]["quality_pools"]["bad"]["effective_mode"] == "color_balanced"
+    assert cc["licensed_usta"]["quality_pools"]["good"]["effective_mode"] == "uniform_fallback"
+
+    # Original image and augmentation sequence MUST be bit-identical between uniform & color_balanced
+    spec_s, spec_b = get_model_spec("seedra"), get_model_spec("convnext_tiny")
+    cfg_s = build_model_config(
+        ROOT, spec_s, size=224, seed=42, workers=0, device="cpu", precision="fp32", pretrained=False
+    )
+    cfg_b = build_model_config(
+        ROOT, spec_b, size=224, seed=42, workers=0, device="cpu", precision="fp32", pretrained=False
+    )
+    pol_u = AugmentPolicy(quality_cf_chroma=True, quality_cf_donor_sampling="uniform")
+    pol_cb = AugmentPolicy(quality_cf_chroma=True, quality_cf_donor_sampling="color_balanced")
+    assert "quality_cf_donor_sampling" not in pol_u.to_dict()
+    assert pol_cb.to_dict()["quality_cf_donor_sampling"] == "color_balanced"
+
+    sample = next(
+        r for r in train_rows if r["license_status"] == "licensed" and r["crop_type"] == "usta"
+    )
+    it_u = apply_rgb_transforms(
+        ROOT,
+        cfg_s,
+        sample,
+        index,
+        policy=pol_u,
+        epoch=1,
+        force_branch="eligible",
+        force_gates={"grayscale": False},
+        fg_chroma_donor_bank=bank,
+    )
+    it_cb_s = apply_rgb_transforms(
+        ROOT,
+        cfg_s,
+        sample,
+        index,
+        policy=pol_cb,
+        epoch=1,
+        force_branch="eligible",
+        force_gates={"grayscale": False},
+        fg_chroma_donor_bank=bank,
+    )
+    it_cb_b = apply_rgb_transforms(
+        ROOT,
+        cfg_b,
+        sample,
+        index,
+        policy=pol_cb,
+        epoch=1,
+        force_branch="eligible",
+        force_gates={"grayscale": False},
+        fg_chroma_donor_bank=bank,
+    )
+    assert torch.equal(it_u["image"], it_cb_s["image"])
+    assert torch.equal(it_cb_s["image"], it_cb_b["image"])
+    assert torch.equal(it_cb_s["cf_image"], it_cb_b["cf_image"])
+    assert it_cb_s["cf_donor_id"] == it_cb_b["cf_donor_id"]
+    assert it_cb_s["cf_donor_bucket"] == it_cb_b["cf_donor_bucket"]
+
+    # Exposure audit verifies minority-colour increase and low post-transfer luminance drift
+    aud = audit_fg_chroma_donor_exposure(
+        ROOT,
+        cfg_s,
+        train_rows,
+        index,
+        allowed_train_ids=train_ids,
+        forbidden_ids=non_train_ids,
+        seeds=(42, 43, 44),
+        epochs=2,
+        transfer_sample_cap_per_stratum=15,
+    )
+    assert aud["val_test_overlap"] == 0
+    assert aud["exposure_gain_check"]["meaningful_minority_exposure_increase"] is True
+    assert (
+        aud["post_transfer_gamut_mapped"]["color_balanced"]["licensed_usta"][
+            "mean_luminance_abs_drift"
+        ]
+        < 0.25
+    )
+
+
+HAS_12_REFS = (
+    HAS_6_REFS and (ROOT / "results/quality_224/seed_44/convnext_tiny/val_metrics.json").is_file()
+)
+
+
+@pytest.mark.skipif(not (HAS_REAL_DATA and HAS_12_REFS), reason="12 reference runs required")
+def test_balanced_quality_cli_guards_12_refs_dry_run_status_18run_report_and_zip(tmp_path):
+    """Verify --balanced-quality guards, 12 refs, dry-run, status, 18-run report, figures, and ZIP."""
+    validate_paired_study_policy(TrainingPolicy(size=224), BALANCED_QUALITY_224_SPEC)
+    with pytest.raises(ValueError, match="size must be 224"):
+        validate_paired_study_policy(TrainingPolicy(size=384), BALANCED_QUALITY_224_SPEC)
+    with pytest.raises(ValueError, match="not another campaign's paths"):
+        _study_roots(ROOT, BALANCED_QUALITY_224_SPEC, results_base=ROOT / "results/quality_224")
+    with pytest.raises(ValueError, match="protected ZIP"):
+        _study_roots(
+            ROOT,
+            BALANCED_QUALITY_224_SPEC,
+            zip_path=ROOT / "no-upload/seedra-224-quality-review.zip",
+        )
+
+    assert "--balanced-quality" in _run_cli("--help").stdout
+    assert (
+        "cannot combine"
+        in _run_cli("--balanced-quality", "--quality-study", "--dry-run", expected=2).stderr
+    )
+    assert (
+        "do not combine with --model"
+        in _run_cli("--balanced-quality", "--model", "seedra", "--dry-run", expected=2).stderr
+    )
+    assert (
+        "size must be 224"
+        in _run_cli("--balanced-quality", "--size", "384", "--dry-run", expected=2).stderr
+    )
+    assert (
+        "recipe violation"
+        in _run_cli("--balanced-quality", "--no-grayscale", "--dry-run", expected=2).stderr
+    )
+
+    for sd in (42, 43, 44):
+        for arm in ("seedra", "convnext_tiny"):
+            assert verify_reference_slot(ROOT, arm, sd, verify_ckpt_hash=True)["ok"] is True
+            assert (
+                verify_quality_cf_reference_slot(ROOT, arm, sd, verify_ckpt_hash=True)["ok"] is True
+            )
+
+    dry = json.loads(
+        _run_cli(
+            "--root",
+            ROOT,
+            "--balanced-quality",
+            "--dry-run",
+            "--models-dir",
+            tmp_path / "m_bal",
+            "--results-dir",
+            tmp_path / "r_bal",
+        ).stdout
+    )
+    assert dry["writes"] is False
+    assert dry["ready"] is True
+    assert dry["campaign"] == BALANCED_QUALITY_224_CAMPAIGN_ID
+    assert dry["fg_hue_lab_deg"] is None
+    assert dry["quality_cf_chroma"] is True
+    assert dry["quality_cf_donor_sampling"] == "color_balanced"
+    assert dry["reused_references_count"] == 12
+    assert dry["new_fits_count"] == 6
+    assert dry["donor_bank_summary"]["val_test_overlap"] == 0
+    assert "color_clustering" in dry["donor_bank_summary"]
+    assert dry["launch_command"] == "python src/train.py --balanced-quality"
+    assert dry["resume_command"] == "python src/train.py --balanced-quality"
+
+    st_out = json.loads(
+        _run_cli(
+            "--root",
+            ROOT,
+            "--balanced-quality",
+            "--status",
+            "--models-dir",
+            tmp_path / "m_bal",
+            "--results-dir",
+            tmp_path / "r_bal",
+        ).stdout
+    )
+    assert st_out["campaign"] == BALANCED_QUALITY_224_CAMPAIGN_ID
+    assert st_out["references_count"] == 12 and st_out["references_ok"] is True
+    assert st_out["fit_count"] == 6 and st_out["fits_completed"] == 0
+
+    # Verify full 18-run report, dual interactions, ROC-AUC, exposure audit, grayscale figures, and ZIP
+    rows, mapping, groups, dev_waves, index, _, _, _ = load_split_burst(ROOT)
+    train_ids = {s for s, p in mapping.items() if p == "train"}
+    test_ids = {s for s, p in mapping.items() if p == "test"}
+    pf = preflight(
+        ROOT,
+        selected_specs=[get_model_spec("seedra")],
+        require_gpu=False,
+        verify_weight_hashes=False,
+    )
+    evals, provs = {}, {}
+    for sd in (42, 43, 44):
+        for arm in ("seedra", "convnext_tiny"):
+            rinfo = verify_reference_slot(ROOT, arm, sd, verify_ckpt_hash=False)
+            pinfo = verify_quality_cf_reference_slot(ROOT, arm, sd, verify_ckpt_hash=False)
+            vm_r = json.loads((Path(rinfo["results_dir_abs"]) / "val_metrics.json").read_text())
+            vm_p = json.loads((Path(pinfo["results_dir_abs"]) / "val_metrics.json").read_text())
+            evals[(f"{arm}_ref", sd)] = vm_r
+            provs[(f"{arm}_ref", sd)] = rinfo
+            evals[(f"{arm}_prev_cf", sd)] = vm_p
+            provs[(f"{arm}_prev_cf", sd)] = pinfo
+            evals[(f"{arm}_balanced", sd)] = vm_p
+            provs[(f"{arm}_balanced", sd)] = pinfo
+
+    cfg_aud = build_model_config(
+        ROOT,
+        get_model_spec("seedra"),
+        size=224,
+        seed=42,
+        workers=0,
+        device="cpu",
+        precision="fp32",
+        pretrained=False,
+    )
+    aud = audit_fg_chroma_donor_exposure(
+        ROOT,
+        cfg_aud,
+        [r for r in rows if str(r["sample_id"]) in train_ids],
+        index,
+        allowed_train_ids=train_ids,
+        forbidden_ids={s for s, p in mapping.items() if p != "train"},
+        seeds=(42, 43, 44),
+        epochs=1,
+        transfer_sample_cap_per_stratum=5,
+    )
+    b_res = tmp_path / "results/balanced_quality_224"
+    z_out = tmp_path / "balanced_quality_review.zip"
+    pkg = build_paired_study_report_and_zip(
+        ROOT,
+        BALANCED_QUALITY_224_SPEC,
+        evals_by_tag=evals,
+        prov_by_tag=provs,
+        preflight_info=pf,
+        groups=groups,
+        dev_waves=dev_waves,
+        test_ids=test_ids,
+        s_results_root=b_res,
+        out_zip=z_out,
+        donor_exposure_audit=aud,
+    )
+    assert verify_review_zip(z_out, forbidden_test_ids=test_ids)["ok"] is True
+    assert pkg["figures"] == [
+        "balanced_quality_macro_f1_acc.png",
+        "balanced_quality_paired_deltas_ci.png",
+        "balanced_quality_failure_strata.png",
+    ]
+    sdoc = json.loads((b_res / "summary.json").read_text())
+    assert len(sdoc["runs"]) == 18
+    assert sdoc["runs"][0]["quality_auc"] is not None
+    assert sdoc["runs"][0]["quality_sensitivity"] is not None
+    assert sdoc["runs"][0]["quality_specificity"] is not None
+    assert sdoc["interaction"] is not None
+    assert sdoc["interaction_vs_prev_cf"] is not None
+    assert "c3_red_a_gt_20" in sdoc["failure_strata_summary"]
+    assert "remaining_non_red_usta" in sdoc["failure_strata_summary"]
+    assert (b_res / "donor_exposure_audit.json").is_file()
+    rep = (b_res / "REPORT.md").read_text()
+    assert "Methodological Disclosure" in rep
+    assert "Lic / Crop / Qual AUC" in rep
+    assert "Qual Sens / Spec" in rep
+    assert "Interaction `(S_Bal−S_Orig) − (C_Bal−C_Orig)`" in rep
+    assert "Interaction `(S_Bal−S_PrevCF) − (C_Bal−C_PrevCF)`" in rep
+    assert "Red Defective Licensed Usta" in rep
+    assert "All Remaining Validation Observations" in rep
+    assert "Training-Only Donor Clustering, Exposure Audit" in rep
 
 
 def test_no_test_access_in_hue_followup_module():

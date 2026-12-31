@@ -210,6 +210,9 @@ def save_resolution_comparison_figures(
     ref_short: str = "224",
     study_title: str = "224 px vs 384 px",
     interaction_label: str = "Interaction (S384−S224)−(C384−C224)",
+    arm_series: list[tuple[str, str]] | None = None,
+    extra_interactions: list[tuple[str, dict[str, object]]] | None = None,
+    stratum_specs: list[tuple[str, str]] | None = None,
 ) -> list[str]:
     """Generate grayscale publication-quality comparison figures for paired 3-seed studies."""
     out_dir = Path(out_dir)
@@ -222,24 +225,33 @@ def save_resolution_comparison_figures(
     interaction = summary_doc.get("interaction")
     strata = summary_doc.get("failure_strata_summary") or {}
 
-    s_ref = f"seedra_{ref_suffix}"
-    s_std = f"seedra_{study_suffix}"
-    c_ref = f"convnext_tiny_{ref_suffix}"
-    c_std = f"convnext_tiny_{study_suffix}"
-    arm_order = [k for k in (s_ref, s_std, c_ref, c_std) if k in agg]
-    arm_labels = {
-        s_ref: f"SEEDRA\n{ref_short}",
-        s_std: f"SEEDRA\n{study_short}",
-        c_ref: f"ConvNeXt\n{ref_short}",
-        c_std: f"ConvNeXt\n{study_short}",
-    }
+    if arm_series is not None:
+        arm_order = [k for k, _ in arm_series if k in agg]
+        arm_labels = dict(arm_series)
+    else:
+        s_ref = f"seedra_{ref_suffix}"
+        s_std = f"seedra_{study_suffix}"
+        c_ref = f"convnext_tiny_{ref_suffix}"
+        c_std = f"convnext_tiny_{study_suffix}"
+        arm_order = [k for k in (s_ref, s_std, c_ref, c_std) if k in agg]
+        arm_labels = {
+            s_ref: f"SEEDRA\n{ref_short}",
+            s_std: f"SEEDRA\n{study_short}",
+            c_ref: f"ConvNeXt\n{ref_short}",
+            c_std: f"ConvNeXt\n{study_short}",
+        }
 
     # 1. Grayscale grouped bar + per-seed markers for Macro-F1 and Accuracy
     if arm_order:
-        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9.5, 4.0), dpi=200)
+        fig_w = max(9.5, 1.85 * len(arm_order))
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(fig_w, 4.1), dpi=200)
         xs = np.arange(len(arm_order))
-        hatches = ["", "///", "", "///"]
-        grays = ["#b0b0b0", "#4d4d4d", "#d9d9d9", "#737373"]
+        if len(arm_order) == 6:
+            hatches = ["", "..", "///", "", "..", "///"]
+            grays = ["#d0d0d0", "#969696", "#4d4d4d", "#e8e8e8", "#bdbdbd", "#737373"]
+        else:
+            hatches = ["", "///", "", "///"]
+            grays = ["#b0b0b0", "#4d4d4d", "#d9d9d9", "#737373"]
         for ax, metric, ylabel in [
             (ax1, "macro_f1", "Joint Macro-F1 (%)"),
             (ax2, "accuracy", "Joint Accuracy (%)"),
@@ -295,6 +307,8 @@ def save_resolution_comparison_figures(
     ]
     if interaction:
         items.append((interaction_label, interaction))
+    if extra_interactions:
+        items.extend(extra_interactions)
     if items:
         fig, (ax1, ax2) = plt.subplots(
             1, 2, figsize=(10.5, max(3.2, 0.72 * len(items) + 1.2)), dpi=200, sharey=True
@@ -328,20 +342,28 @@ def save_resolution_comparison_figures(
         saved.append(p2.name)
 
     # 3. Monochrome failure-strata comparison
-    stratum_keys = [
-        ("c2_red_a_gt_20", "Red Usta\n(n=48)"),
-        ("c2_nonred_a_le_20", "Non-Red\nUsta (49)"),
-        ("c5_early_wave", "Early c5\n(n=26)"),
-        ("bg13_c2_n093", "bg13\n(n=93)"),
-        ("bg16_c1_n051", "bg16\n(n=51)"),
-        ("bg11_c4_n104", "bg11\n(n=104)"),
-    ]
+    stratum_keys = (
+        stratum_specs
+        if stratum_specs is not None
+        else [
+            ("c2_red_a_gt_20", "Red Good\nUsta (48)"),
+            ("c2_nonred_a_le_20", "Non-Red\nUsta (49)"),
+            ("c5_early_wave", "Early c5\n(n=26)"),
+            ("bg13_c2_n093", "bg13\n(n=93)"),
+            ("bg16_c1_n051", "bg16\n(n=51)"),
+            ("bg11_c4_n104", "bg11\n(n=104)"),
+        ]
+    )
     if strata and arm_order:
-        fig, ax = plt.subplots(figsize=(10.0, 4.2), dpi=200)
+        fig, ax = plt.subplots(figsize=(max(10.0, 1.45 * len(stratum_keys)), 4.4), dpi=200)
         xs = np.arange(len(stratum_keys))
-        w = 0.19
-        grays = ["#cccccc", "#404040", "#e6e6e6", "#808080"]
-        hatches = ["", "///", "", "///"]
+        w = min(0.19, 0.80 / max(1, len(arm_order)))
+        if len(arm_order) == 6:
+            grays = ["#d0d0d0", "#969696", "#404040", "#ececec", "#bdbdbd", "#737373"]
+            hatches = ["", "..", "///", "", "..", "///"]
+        else:
+            grays = ["#cccccc", "#404040", "#e6e6e6", "#808080"]
+            hatches = ["", "///", "", "///"]
         for i, arm in enumerate(arm_order):
             vals = [
                 float(strata.get(sk, {}).get(arm, {}).get("accuracy_mean", 0.0)) * 100.0
@@ -360,9 +382,9 @@ def save_resolution_comparison_figures(
         ax.set_xticks(xs)
         ax.set_xticklabels([lbl for _, lbl in stratum_keys], fontsize=8.5)
         ax.set_ylabel("3-Seed Mean Accuracy (%)", fontsize=9)
-        ax.set_ylim(0, 108)
+        ax.set_ylim(0, 112)
         ax.grid(True, axis="y", linestyle=":", color="gray", alpha=0.5)
-        ax.legend(fontsize=8, ncol=4, loc="upper center", frameon=False)
+        ax.legend(fontsize=7.5, ncol=min(len(arm_order), 6), loc="upper center", frameon=False)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
         ax.set_title(

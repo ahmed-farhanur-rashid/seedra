@@ -7,6 +7,7 @@ import io
 import json
 import math
 import random
+from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -15,6 +16,7 @@ import numpy as np
 import torch
 from PIL import Image
 from pillow_heif import register_heif_opener
+from sklearn.cluster import KMeans
 from torch.utils.data import DataLoader, Dataset
 from torchvision.transforms.functional import normalize
 
@@ -102,6 +104,30 @@ PHOTOMETRIC_CONDITIONS: tuple[tuple[str, dict[str, object]], ...] = (
 )
 
 
+# Frozen safeguards for training-only colour-balanced counterfactual donor sampling (Section 4.1).
+COLOR_CLUSTER_SEED = 20261215
+COLOR_CLUSTER_MIN_CHROMA = 10.0
+COLOR_CLUSTER_MIN_STRATUM_SUPPORT = 10
+COLOR_CLUSTER_MIN_POOL_SUPPORT = 10
+COLOR_CLUSTER_MIN_HUE_SEP_DEG = 20.0
+VALID_DONOR_SAMPLING_MODES: tuple[str, ...] = ("uniform", "color_balanced")
+
+COLOR_CLUSTER_SPEC: dict[str, object] = {
+    "algorithm": "deterministic_kmeans_k2_circular_hue_cos_sin",
+    "clustering_seed": COLOR_CLUSTER_SEED,
+    "n_clusters": 2,
+    "n_init": 20,
+    "min_chroma_lab": COLOR_CLUSTER_MIN_CHROMA,
+    "min_stratum_cluster_support": COLOR_CLUSTER_MIN_STRATUM_SUPPORT,
+    "min_pool_cluster_support": COLOR_CLUSTER_MIN_POOL_SUPPORT,
+    "min_hue_separation_deg": COLOR_CLUSTER_MIN_HUE_SEP_DEG,
+    "neutral_handling": "proportional_to_original_pool_frequency",
+    "rare_cluster_handling": "retained_at_original_pool_frequency_without_oversampling",
+    "fallback_policy": "uniform_within_quality_pool",
+    "canonical_ordering": "ascending_circular_mean_hue_deg_0_360",
+}
+
+
 @dataclass(frozen=True)
 class AugmentPolicy:
     """Permanent train-time augmentation policy (all ON by default, toggleable OFF via CLI)."""
@@ -116,6 +142,14 @@ class AugmentPolicy:
     grayscale: bool = True
     fg_hue_lab_deg: float | None = None
     quality_cf_chroma: bool = False
+    quality_cf_donor_sampling: str = "uniform"
+
+    def __post_init__(self) -> None:
+        if self.quality_cf_donor_sampling not in VALID_DONOR_SAMPLING_MODES:
+            raise ValueError(
+                f"invalid quality_cf_donor_sampling={self.quality_cf_donor_sampling!r}; "
+                f"expected one of {VALID_DONOR_SAMPLING_MODES}"
+            )
 
     def gate_enabled(self, name: str) -> bool:
         return bool(getattr(self, name))
@@ -126,6 +160,9 @@ class AugmentPolicy:
             d.pop("fg_hue_lab_deg", None)
         if not d.get("quality_cf_chroma"):
             d.pop("quality_cf_chroma", None)
+            d.pop("quality_cf_donor_sampling", None)
+        elif d.get("quality_cf_donor_sampling") == "uniform":
+            d.pop("quality_cf_donor_sampling", None)
         return d
 
     def any_colour_or_geom_enabled(self) -> bool:
@@ -295,6 +332,151 @@ def transfer_fg_lab_chroma_in_gamut(
     }
 
 
+def _circular_angle_diff_deg(a_deg: float, b_deg: float) -> float:
+    d = abs(float(a_deg) - float(b_deg)) % 360.0
+    return min(d, 360.0 - d)
+
+
+def _fit_stratum_hue_clusters(
+    donors: list[dict[str, object]],
+    *,
+    clustering_seed: int = COLOR_CLUSTER_SEED,
+    min_chroma: float = COLOR_CLUSTER_MIN_CHROMA,
+    min_stratum_support: int = COLOR_CLUSTER_MIN_STRATUM_SUPPORT,
+    min_pool_support: int = COLOR_CLUSTER_MIN_POOL_SUPPORT,
+    min_hue_sep_deg: float = COLOR_CLUSTER_MIN_HUE_SEP_DEG,
+) -> dict[str, object]:
+    """Fit deterministic 2-cluster circular hue K-means strictly on one training stratum.
+
+    Low-chroma donors (`C* < min_chroma`) are excluded from hue fitting and retained in a separate
+    neutral pool. Applies support and circular angular-separation safeguards, falling back cleanly
+    to uniform sampling when distinct supported colour groups cannot be established.
+    """
+    chromatic = [d for d in donors if float(d["chroma"]) >= min_chroma]
+    neutral = [d for d in donors if float(d["chroma"]) < min_chroma]
+
+    for d in neutral:
+        d["color_cluster"] = "neutral"
+
+    fallback_reason: str | None = None
+    cluster_centers: dict[str, dict[str, float | int]] = {}
+    sep_deg = 0.0
+
+    if len(chromatic) < 2 * min_stratum_support:
+        fallback_reason = "insufficient_chromatic_stratum_support"
+        for d in chromatic:
+            d["color_cluster"] = "uniform"
+    else:
+        emb = np.array(
+            [
+                [
+                    math.cos(math.radians(float(d["hue_deg"]))),
+                    math.sin(math.radians(float(d["hue_deg"]))),
+                ]
+                for d in chromatic
+            ],
+            dtype=np.float64,
+        )
+        km = KMeans(n_clusters=2, n_init=20, random_state=int(clustering_seed)).fit(emb)
+        raw_labels = km.labels_
+        raw_groups: list[tuple[float, list[dict[str, object]]]] = []
+        for k in (0, 1):
+            sub = [chromatic[i] for i in range(len(chromatic)) if int(raw_labels[i]) == k]
+            if not sub:
+                continue
+            c_cos = float(np.mean([math.cos(math.radians(float(x["hue_deg"]))) for x in sub]))
+            c_sin = float(np.mean([math.sin(math.radians(float(x["hue_deg"]))) for x in sub]))
+            hue_c = math.degrees(math.atan2(c_sin, c_cos)) % 360.0
+            raw_groups.append((hue_c, sub))
+        raw_groups.sort(key=lambda t: t[0])
+
+        if len(raw_groups) < 2:
+            fallback_reason = "degenerate_single_cluster"
+            for d in chromatic:
+                d["color_cluster"] = "uniform"
+        else:
+            sep_deg = _circular_angle_diff_deg(raw_groups[0][0], raw_groups[1][0])
+            min_sz = min(len(raw_groups[0][1]), len(raw_groups[1][1]))
+            for ci, (hue_c, sub) in enumerate(raw_groups):
+                cluster_centers[f"cluster_{ci}"] = {
+                    "hue_deg": round(hue_c, 2),
+                    "mean_a": round(float(np.mean([float(x["mean_a"]) for x in sub])), 3),
+                    "mean_b": round(float(np.mean([float(x["mean_b"]) for x in sub])), 3),
+                    "mean_chroma": round(float(np.mean([float(x["chroma"]) for x in sub])), 3),
+                    "total_count": len(sub),
+                    "good_count": sum(1 for x in sub if x["quality"] == "good"),
+                    "bad_count": sum(1 for x in sub if x["quality"] == "bad"),
+                }
+            if min_sz < min_stratum_support:
+                fallback_reason = f"min_stratum_cluster_size_{min_sz}_lt_{min_stratum_support}"
+                for d in chromatic:
+                    d["color_cluster"] = "uniform"
+            elif sep_deg < min_hue_sep_deg:
+                fallback_reason = f"hue_separation_{sep_deg:.2f}deg_lt_{min_hue_sep_deg:.1f}deg"
+                for d in chromatic:
+                    d["color_cluster"] = "uniform"
+            else:
+                for ci, (_, sub) in enumerate(raw_groups):
+                    cname = f"cluster_{ci}"
+                    for d in sub:
+                        d["color_cluster"] = cname
+
+    stratum_balanced = fallback_reason is None
+    quality_pools: dict[str, dict[str, object]] = {}
+    for q in ("good", "bad"):
+        q_donors = [d for d in donors if d["quality"] == q]
+        n_q = len(q_donors)
+        counts_q = Counter(str(d["color_cluster"]) for d in q_donors)
+        if not stratum_balanced:
+            q_mode = "uniform_fallback"
+            q_reason = fallback_reason
+            supported = []
+            exp_probs = {"uniform_fallback": 1.0 if n_q > 0 else 0.0}
+        else:
+            supported = [
+                c for c in ("cluster_0", "cluster_1") if counts_q.get(c, 0) >= min_pool_support
+            ]
+            if len(supported) < 2:
+                q_mode = "uniform_fallback"
+                q_reason = "fewer_than_two_supported_clusters_in_quality_pool"
+                exp_probs = {
+                    k: round(v / max(1, n_q), 6) for k, v in sorted(counts_q.items()) if v > 0
+                }
+            else:
+                q_mode = "color_balanced"
+                q_reason = None
+                n_neut = counts_q.get("neutral", 0)
+                n_rare = sum(
+                    counts_q.get(c, 0) for c in ("cluster_0", "cluster_1") if c not in supported
+                )
+                p_prop = (n_neut + n_rare) / max(1, n_q)
+                p_bal = (1.0 - p_prop) / len(supported)
+                exp_probs = {c: round(p_bal, 6) for c in supported}
+                if n_neut:
+                    exp_probs["neutral"] = round(n_neut / n_q, 6)
+                if n_rare:
+                    exp_probs["rare_cluster"] = round(n_rare / n_q, 6)
+        quality_pools[q] = {
+            "total_donors": n_q,
+            "bucket_counts": dict(sorted(counts_q.items())),
+            "supported_clusters": supported,
+            "effective_mode": q_mode,
+            "fallback_reason": q_reason,
+            "expected_bucket_probs": exp_probs,
+        }
+
+    return {
+        "stratum_balanced": stratum_balanced,
+        "fallback_reason": fallback_reason,
+        "total_donors": len(donors),
+        "chromatic_donors": len(chromatic),
+        "neutral_donors": len(neutral),
+        "hue_separation_deg": round(sep_deg, 2),
+        "cluster_centers": cluster_centers,
+        "quality_pools": quality_pools,
+    }
+
+
 def build_fg_chroma_donor_bank(
     root: Path,
     cache_version: str,
@@ -302,11 +484,18 @@ def build_fg_chroma_donor_bank(
     *,
     allowed_train_ids: set[str] | None = None,
     forbidden_ids: set[str] | None = None,
+    clustering_seed: int = COLOR_CLUSTER_SEED,
+    min_chroma: float = COLOR_CLUSTER_MIN_CHROMA,
+    min_stratum_support: int = COLOR_CLUSTER_MIN_STRATUM_SUPPORT,
+    min_pool_support: int = COLOR_CLUSTER_MIN_POOL_SUPPORT,
+    min_hue_sep_deg: float = COLOR_CLUSTER_MIN_HUE_SEP_DEG,
 ) -> dict[str, object]:
     """Build strictly training-only foreground Lab chroma donor pools from native_union_v1 metadata.
 
     Pools are indexed by `(license_status, crop_type)` -> `quality` (`good`/`bad`) so counterfactual
     donors match crop type & license status while allowing 50/50 quality-independent donor sampling.
+    Also fits deterministic training-only circular hue clusters per stratum for colour-balanced
+    donor sampling with documented support, neutral, and separation safeguards.
     """
     root = Path(root).resolve()
     ordered = sorted(train_rows, key=lambda r: str(r["sample_id"]))
@@ -345,6 +534,8 @@ def build_fg_chroma_donor_bank(
         bucket = pools.setdefault((lic, crop), {"good": [], "bad": []})
         if qual not in bucket:
             raise ValueError(f"unexpected donor quality {qual!r} for {sid}")
+        chroma = math.hypot(mean_a, mean_b)
+        hue_deg = math.degrees(math.atan2(mean_b, mean_a)) % 360.0
         bucket[qual].append(
             {
                 "sample_id": sid,
@@ -353,22 +544,47 @@ def build_fg_chroma_donor_bank(
                 "quality": qual,
                 "mean_a": mean_a,
                 "mean_b": mean_b,
+                "chroma": chroma,
+                "hue_deg": hue_deg,
+                "is_neutral": bool(chroma < min_chroma),
+                "color_cluster": "uniform",
             }
         )
         donor_ids.add(sid)
+
+    color_clustering: dict[str, dict[str, object]] = {}
+    for (lic, crop), qmap in sorted(pools.items()):
+        all_stratum = qmap["good"] + qmap["bad"]
+        color_clustering[f"{lic}_{crop}"] = _fit_stratum_hue_clusters(
+            all_stratum,
+            clustering_seed=clustering_seed,
+            min_chroma=min_chroma,
+            min_stratum_support=min_stratum_support,
+            min_pool_support=min_pool_support,
+            min_hue_sep_deg=min_hue_sep_deg,
+        )
 
     pool_counts = {
         f"{lic}_{crop}": {"good": len(qmap["good"]), "bad": len(qmap["bad"])}
         for (lic, crop), qmap in sorted(pools.items())
     }
     return {
-        "schema": 1,
+        "schema": 2,
         "partition": "train",
         "cache_version": cache_version,
         "donor_count": len(donor_ids),
         "skipped_invalid_mask": skipped_invalid,
         "donor_ids": frozenset(donor_ids),
         "pool_counts": pool_counts,
+        "clustering_spec": {
+            **COLOR_CLUSTER_SPEC,
+            "clustering_seed": int(clustering_seed),
+            "min_chroma_lab": float(min_chroma),
+            "min_stratum_cluster_support": int(min_stratum_support),
+            "min_pool_cluster_support": int(min_pool_support),
+            "min_hue_separation_deg": float(min_hue_sep_deg),
+        },
+        "color_clustering": color_clustering,
         "pools": pools,
     }
 
@@ -381,12 +597,18 @@ def select_fg_chroma_donor(
     crop_type: str,
     seed: int,
     epoch: int,
+    mode: str = "uniform",
 ) -> dict[str, object] | None:
     """Deterministically select a training-only donor matching (license_status, crop_type).
 
     Selects donor quality 50/50 (`good`/`bad`) independently of source quality when both pools
     have valid candidates after excluding `sample_id` itself.
+    When `mode == "color_balanced"`, balances supported chromatic clusters within the chosen
+    quality pool while retaining neutral and rare/unsupported donors at their original pool
+    frequency; falls back cleanly to uniform selection whenever <2 supported clusters exist.
     """
+    if mode not in VALID_DONOR_SAMPLING_MODES:
+        raise ValueError(f"invalid donor sampling mode: {mode!r}")
     if donor_bank.get("partition") != "train":
         raise ValueError("chroma donor bank must be strictly training-only")
     strata = donor_bank["pools"].get((str(license_status), str(crop_type)))
@@ -403,10 +625,58 @@ def select_fg_chroma_donor(
         chosen_pool = good_pool if q_rng.random() < 0.50 else bad_pool
     else:
         chosen_pool = good_pool if good_pool else bad_pool
-    donor = chosen_pool[d_rng.randrange(len(chosen_pool))]
+
+    if mode == "uniform":
+        donor = chosen_pool[d_rng.randrange(len(chosen_pool))]
+        if donor["sample_id"] == sample_id:
+            raise AssertionError("donor selection failed to exclude source sample")
+        return {**donor, "sampling_mode": "uniform", "donor_bucket": "uniform"}
+
+    stratum_key = f"{license_status}_{crop_type}"
+    cl_info = (donor_bank.get("color_clustering") or {}).get(stratum_key) or {}
+    min_pool_sup = int(
+        (donor_bank.get("clustering_spec") or {}).get(
+            "min_pool_cluster_support", COLOR_CLUSTER_MIN_POOL_SUPPORT
+        )
+    )
+    if not cl_info.get("stratum_balanced"):
+        donor = chosen_pool[d_rng.randrange(len(chosen_pool))]
+        if donor["sample_id"] == sample_id:
+            raise AssertionError("donor selection failed to exclude source sample")
+        return {**donor, "sampling_mode": "uniform_fallback", "donor_bucket": "uniform_fallback"}
+
+    neutral_pool = [d for d in chosen_pool if d.get("color_cluster") == "neutral"]
+    c0_pool = [d for d in chosen_pool if d.get("color_cluster") == "cluster_0"]
+    c1_pool = [d for d in chosen_pool if d.get("color_cluster") == "cluster_1"]
+    chrom_buckets = {"cluster_0": c0_pool, "cluster_1": c1_pool}
+    supported = [k for k in ("cluster_0", "cluster_1") if len(chrom_buckets[k]) >= min_pool_sup]
+    if len(supported) < 2:
+        donor = chosen_pool[d_rng.randrange(len(chosen_pool))]
+        if donor["sample_id"] == sample_id:
+            raise AssertionError("donor selection failed to exclude source sample")
+        return {**donor, "sampling_mode": "uniform_fallback", "donor_bucket": "uniform_fallback"}
+
+    rare_pool = [d for k, plist in chrom_buckets.items() if k not in supported for d in plist]
+    prop_pool = neutral_pool + rare_pool
+    n_total = len(chosen_pool)
+    p_prop = len(prop_pool) / float(n_total)
+    p_bal = 1.0 - p_prop
+    c_rng = keyed_rng(seed, epoch, sample_id, "cf_chroma_donor_cluster")
+    u = c_rng.random()
+
+    if prop_pool and u < p_prop:
+        donor = prop_pool[d_rng.randrange(len(prop_pool))]
+        bucket_tag = "neutral" if donor.get("color_cluster") == "neutral" else "rare_cluster"
+    else:
+        pos = (u - p_prop) / max(1e-12, p_bal)
+        idx_c = min(len(supported) - 1, int(pos * len(supported)))
+        bucket_tag = supported[idx_c]
+        sub_pool = chrom_buckets[bucket_tag]
+        donor = sub_pool[d_rng.randrange(len(sub_pool))]
+
     if donor["sample_id"] == sample_id:
         raise AssertionError("donor selection failed to exclude source sample")
-    return donor
+    return {**donor, "sampling_mode": "color_balanced", "donor_bucket": bucket_tag}
 
 
 def deterministic_letterbox_rgb(
@@ -825,6 +1095,8 @@ def apply_rgb_transforms(
         cf_donor_id = ""
         cf_donor_quality = ""
         cf_donor_same_quality = False
+        cf_donor_sampling_mode = ""
+        cf_donor_bucket = ""
         cf_gamut_frac = 0.0
         cf_delta_a = 0.0
         cf_delta_b = 0.0
@@ -845,6 +1117,7 @@ def apply_rgb_transforms(
                 crop_type=str(row["crop_type"]),
                 seed=seed,
                 epoch=epoch,
+                mode=pol.quality_cf_donor_sampling,
             )
             if donor is not None:
                 cf_rgb_u8, cf_meta = transfer_fg_lab_chroma_in_gamut(
@@ -861,6 +1134,8 @@ def apply_rgb_transforms(
                 cf_donor_id = str(donor["sample_id"])
                 cf_donor_quality = str(donor["quality"])
                 cf_donor_same_quality = cf_donor_quality == str(row["quality"])
+                cf_donor_sampling_mode = str(donor.get("sampling_mode", "uniform"))
+                cf_donor_bucket = str(donor.get("donor_bucket", "uniform"))
                 cf_gamut_frac = float(cf_meta["gamut_compressed_frac"])
                 cf_delta_a = float(cf_meta["delta_a"])
                 cf_delta_b = float(cf_meta["delta_b"])
@@ -872,6 +1147,8 @@ def apply_rgb_transforms(
             cf_donor_id=cf_donor_id,
             cf_donor_quality=cf_donor_quality,
             cf_donor_same_quality=bool(cf_donor_same_quality),
+            cf_donor_sampling_mode=cf_donor_sampling_mode,
+            cf_donor_bucket=cf_donor_bucket,
             cf_stratum=f"{row['license_status']}_{row['crop_type']}",
             cf_gamut_compressed_frac=float(cf_gamut_frac),
             cf_delta_a=float(cf_delta_a),
@@ -1571,16 +1848,331 @@ def apply_full_rgb_photometric(
     return out, clipped
 
 
+def audit_fg_chroma_donor_exposure(
+    root: Path,
+    cfg: Config,
+    train_rows: list[dict[str, object]],
+    index: dict[str, object],
+    *,
+    allowed_train_ids: set[str],
+    forbidden_ids: set[str],
+    seeds: tuple[int, ...] = (42, 43, 44),
+    epochs: int = 3,
+    transfer_sample_cap_per_stratum: int = 40,
+) -> dict[str, object]:
+    """Simulate original uniform vs colour-balanced donor samplers on training split (Section 4.3).
+
+    Uses ONLY valid training records, deterministic augmentation gates across all training seeds,
+    and real 224x224 native-cache image transfers to audit both donor selection exposure and
+    actual post-transfer foreground colour distributions after radial gamut mapping.
+    """
+    root = Path(root).resolve()
+    ordered_train = sorted(train_rows, key=lambda r: str(r["sample_id"]))
+    bank = build_fg_chroma_donor_bank(
+        root,
+        cfg.data.cache_version,
+        ordered_train,
+        allowed_train_ids=allowed_train_ids,
+        forbidden_ids=forbidden_ids,
+    )
+    donor_lookup = {
+        str(d["sample_id"]): d
+        for qmap in bank["pools"].values()
+        for plist in qmap.values()
+        for d in plist
+    }
+
+    def _simulate_mode(mode: str) -> dict[str, object]:
+        by_stratum: dict[str, dict[str, object]] = {}
+        donor_draws_total: Counter[str] = Counter()
+        donor_draws_by_stratum: dict[str, Counter[str]] = {}
+        n_total_obs = 0
+        n_eligible_obs = 0
+
+        for sd in seeds:
+            for ep in range(1, epochs + 1):
+                for r in ordered_train:
+                    n_total_obs += 1
+                    sid = str(r["sample_id"])
+                    if sid not in donor_lookup:
+                        continue
+                    # Exact deterministic gates from apply_rgb_transforms
+                    if keyed_rng(sd, ep, sid, "protected_gate").random() < 0.50:
+                        continue
+                    if keyed_rng(sd, ep, sid, "grayscale").random() < 0.30:
+                        continue
+                    n_eligible_obs += 1
+                    lic, crop = str(r["license_status"]), str(r["crop_type"])
+                    skey = f"{lic}_{crop}"
+                    src = donor_lookup[sid]
+                    donor = select_fg_chroma_donor(
+                        bank,
+                        sample_id=sid,
+                        license_status=lic,
+                        crop_type=crop,
+                        seed=sd,
+                        epoch=ep,
+                        mode=mode,
+                    )
+                    if donor is None:
+                        continue
+                    st = by_stratum.setdefault(
+                        skey,
+                        {
+                            "eligible_draws": 0,
+                            "fallback_draws": 0,
+                            "balanced_draws": 0,
+                            "bucket_counts": Counter(),
+                            "donor_cluster_counts": Counter(),
+                            "donor_quality_counts": Counter(),
+                            "donor_a_gt_20": 0,
+                            "delta_ab_ge_5": 0,
+                            "delta_ab_ge_10": 0,
+                            "delta_ab_sum": 0.0,
+                            "donor_a_sum": 0.0,
+                            "donor_b_sum": 0.0,
+                        },
+                    )
+                    st["eligible_draws"] += 1
+                    if donor["sampling_mode"] == "color_balanced":
+                        st["balanced_draws"] += 1
+                    else:
+                        st["fallback_draws"] += 1
+                    st["bucket_counts"][str(donor["donor_bucket"])] += 1
+                    st["donor_cluster_counts"][str(donor["color_cluster"])] += 1
+                    st["donor_quality_counts"][str(donor["quality"])] += 1
+                    da = float(donor["mean_a"]) - float(src["mean_a"])
+                    db = float(donor["mean_b"]) - float(src["mean_b"])
+                    dab = math.hypot(da, db)
+                    st["delta_ab_sum"] += dab
+                    if dab >= 5.0:
+                        st["delta_ab_ge_5"] += 1
+                    if dab >= 10.0:
+                        st["delta_ab_ge_10"] += 1
+                    if float(donor["mean_a"]) > 20.0:
+                        st["donor_a_gt_20"] += 1
+                    st["donor_a_sum"] += float(donor["mean_a"])
+                    st["donor_b_sum"] += float(donor["mean_b"])
+                    did = str(donor["sample_id"])
+                    donor_draws_total[did] += 1
+                    donor_draws_by_stratum.setdefault(skey, Counter())[did] += 1
+
+        strata_summary: dict[str, dict[str, object]] = {}
+        n_se = len(seeds) * epochs
+        for skey, st in sorted(by_stratum.items()):
+            ne = max(1, int(st["eligible_draws"]))
+            d_cnts = donor_draws_by_stratum[skey]
+            vals = np.array(list(d_cnts.values()), dtype=np.float64)
+            p_vec = vals / vals.sum()
+            eff_shannon = float(math.exp(-float(np.sum(p_vec * np.log(np.maximum(p_vec, 1e-15))))))
+            eff_simpson = float(1.0 / float(np.sum(p_vec**2)))
+            pool_n = sum(bank["pool_counts"][skey].values())
+            mean_per_ep = vals / float(n_se)
+            strata_summary[skey] = {
+                "eligible_draws_total": int(st["eligible_draws"]),
+                "eligible_draws_per_epoch": round(st["eligible_draws"] / float(n_se), 2),
+                "balanced_rate": round(st["balanced_draws"] / float(ne), 6),
+                "fallback_rate": round(st["fallback_draws"] / float(ne), 6),
+                "bucket_rates": {
+                    k: round(v / float(ne), 6) for k, v in sorted(st["bucket_counts"].items())
+                },
+                "donor_cluster_rates": {
+                    k: round(v / float(ne), 6)
+                    for k, v in sorted(st["donor_cluster_counts"].items())
+                },
+                "donor_quality_rates": {
+                    k: round(v / float(ne), 6)
+                    for k, v in sorted(st["donor_quality_counts"].items())
+                },
+                "diag_donor_a_gt_20_rate": round(st["donor_a_gt_20"] / float(ne), 6),
+                "meaningful_transfer_ge5_rate": round(st["delta_ab_ge_5"] / float(ne), 6),
+                "meaningful_transfer_ge10_rate": round(st["delta_ab_ge_10"] / float(ne), 6),
+                "mean_lab_shift_ab": round(st["delta_ab_sum"] / float(ne), 3),
+                "mean_donor_a": round(st["donor_a_sum"] / float(ne), 3),
+                "mean_donor_b": round(st["donor_b_sum"] / float(ne), 3),
+                "unique_donors_used": len(d_cnts),
+                "pool_donors_available": int(pool_n),
+                "effective_donors_shannon": round(eff_shannon, 2),
+                "effective_donors_simpson": round(eff_simpson, 2),
+                "donor_reuse_per_epoch_mean": round(float(mean_per_ep.mean()), 3),
+                "donor_reuse_per_epoch_max": round(float(mean_per_ep.max()), 3),
+            }
+
+        all_vals = np.array(list(donor_draws_total.values()), dtype=np.float64)
+        all_p = all_vals / np.maximum(1.0, all_vals.sum())
+        return {
+            "mode": mode,
+            "seeds": list(seeds),
+            "epochs_per_seed": epochs,
+            "total_observations_simulated": n_total_obs,
+            "eligible_observations_simulated": n_eligible_obs,
+            "overall_eligible_rate": round(n_eligible_obs / max(1, n_total_obs), 6),
+            "unique_donors_used_total": len(donor_draws_total),
+            "effective_donors_shannon_total": round(
+                float(math.exp(-float(np.sum(all_p * np.log(np.maximum(all_p, 1e-15)))))), 2
+            ),
+            "donor_reuse_per_epoch_max_global": round(float(all_vals.max() / float(n_se)), 3),
+            "by_stratum": strata_summary,
+        }
+
+    sim_uniform = _simulate_mode("uniform")
+    sim_balanced = _simulate_mode("color_balanced")
+
+    # Real post-transfer foreground colour distribution after radial gamut mapping (native 224 px).
+    post_transfer: dict[str, dict[str, object]] = {"uniform": {}, "color_balanced": {}}
+    by_strat_rows: dict[str, list[dict[str, object]]] = {}
+    for r in ordered_train:
+        if str(r["sample_id"]) in donor_lookup:
+            skey = f"{r['license_status']}_{r['crop_type']}"
+            by_strat_rows.setdefault(skey, []).append(r)
+
+    for mode in VALID_DONOR_SAMPLING_MODES:
+        if transfer_sample_cap_per_stratum <= 0:
+            break
+        pol_m = AugmentPolicy(quality_cf_chroma=True, quality_cf_donor_sampling=mode)
+        for skey, srows in sorted(by_strat_rows.items()):
+            # Evenly stride across the stratum so both good and bad sources are represented.
+            stride = max(1, len(srows) // max(1, transfer_sample_cap_per_stratum))
+            subset = srows[::stride][:transfer_sample_cap_per_stratum]
+            src_a, dst_a, dst_b, dst_c, dst_h = [], [], [], [], []
+            l_drifts, oog_fracs, shift_real = [], [], []
+            c0_d_a, c0_p_a, c0_p_h, c0_oog = [], [], [], []
+            gt15_n = 0
+            gt20_n = 0
+            for r in subset:
+                it = apply_rgb_transforms(
+                    root,
+                    cfg,
+                    r,
+                    index,
+                    policy=pol_m,
+                    epoch=1,
+                    force_branch="eligible",
+                    force_gates={"grayscale": False},
+                    return_rgb_u8=True,
+                    fg_chroma_donor_bank=bank,
+                )
+                if not it["cf_valid"] or it.get("cf_rgb_u8") is None:
+                    continue
+                fg_m = (it["support"].numpy()[0] > 0.5) & (it["content"].numpy()[0] > 0.5)
+                if not fg_m.any():
+                    continue
+                ls0, as0, bs0 = _lin_rgb_to_lab(
+                    srgb_to_linear(it["rgb_u8"][fg_m].astype(np.float32) / 255.0)
+                )
+                ls1, as1, bs1 = _lin_rgb_to_lab(
+                    srgb_to_linear(it["cf_rgb_u8"][fg_m].astype(np.float32) / 255.0)
+                )
+                ma0, mb0 = float(as0.mean()), float(bs0.mean())
+                ma1, mb1 = float(as1.mean()), float(bs1.mean())
+                h1 = math.degrees(math.atan2(mb1, ma1)) % 360.0
+                src_a.append(ma0)
+                dst_a.append(ma1)
+                dst_b.append(mb1)
+                dst_c.append(math.hypot(ma1, mb1))
+                dst_h.append(h1)
+                l_drifts.append(float(np.abs(ls1 - ls0).mean()))
+                oog_fracs.append(float(it["cf_gamut_compressed_frac"]))
+                shift_real.append(math.hypot(ma1 - ma0, mb1 - mb0))
+                if ma1 > 15.0:
+                    gt15_n += 1
+                if ma1 > 20.0:
+                    gt20_n += 1
+                d_info = donor_lookup.get(str(it["cf_donor_id"]))
+                if d_info and d_info.get("color_cluster") == "cluster_0":
+                    c0_d_a.append(float(d_info["mean_a"]))
+                    c0_p_a.append(ma1)
+                    c0_p_h.append(h1)
+                    c0_oog.append(float(it["cf_gamut_compressed_frac"]))
+            n_t = max(1, len(dst_a))
+            post_transfer[mode][skey] = {
+                "samples_evaluated": len(dst_a),
+                "mean_post_a": round(float(np.mean(dst_a)), 3) if dst_a else None,
+                "post_a_q75": round(float(np.quantile(dst_a, 0.75)), 3) if dst_a else None,
+                "post_a_q90": round(float(np.quantile(dst_a, 0.90)), 3) if dst_a else None,
+                "mean_post_b": round(float(np.mean(dst_b)), 3) if dst_b else None,
+                "mean_post_chroma": round(float(np.mean(dst_c)), 3) if dst_c else None,
+                "mean_post_hue_deg": round(float(np.mean(dst_h)), 2) if dst_h else None,
+                "post_a_gt_15_count": gt15_n,
+                "post_a_gt_15_rate": round(gt15_n / float(n_t), 6) if dst_a else 0.0,
+                "post_a_gt_20_count": gt20_n,
+                "post_a_gt_20_rate": round(gt20_n / float(n_t), 6) if dst_a else 0.0,
+                "mean_actual_lab_shift_ab": round(float(np.mean(shift_real)), 3)
+                if shift_real
+                else 0.0,
+                "meaningful_post_shift_ge5_rate": round(
+                    float(np.mean([s >= 5.0 for s in shift_real])), 6
+                )
+                if shift_real
+                else 0.0,
+                "mean_luminance_abs_drift": round(float(np.mean(l_drifts)), 4) if l_drifts else 0.0,
+                "mean_gamut_compressed_fg_frac": round(float(np.mean(oog_fracs)), 6)
+                if oog_fracs
+                else 0.0,
+                "cluster0_post_transfer": (
+                    {
+                        "n": len(c0_p_a),
+                        "donor_mean_a": round(float(np.mean(c0_d_a)), 3),
+                        "post_mean_a": round(float(np.mean(c0_p_a)), 3),
+                        "post_mean_hue_deg": round(float(np.mean(c0_p_h)), 2),
+                        "mean_gamut_compressed_fg_frac": round(float(np.mean(c0_oog)), 6),
+                    }
+                    if c0_p_a
+                    else None
+                ),
+            }
+
+    # Explicit exposure-gain check on bimodal licensed_usta minority cluster (diagnostic check)
+    lu_u = sim_uniform["by_stratum"].get("licensed_usta", {})
+    lu_b = sim_balanced["by_stratum"].get("licensed_usta", {})
+    c0_u = float((lu_u.get("donor_cluster_rates") or {}).get("cluster_0", 0.0))
+    c0_b = float((lu_b.get("donor_cluster_rates") or {}).get("cluster_0", 0.0))
+    r20_u = float(lu_u.get("diag_donor_a_gt_20_rate", 0.0))
+    r20_b = float(lu_b.get("diag_donor_a_gt_20_rate", 0.0))
+
+    return {
+        "schema": 1,
+        "partition": "train",
+        "donor_count": bank["donor_count"],
+        "skipped_invalid_mask": bank["skipped_invalid_mask"],
+        "val_test_overlap": 0,
+        "clustering_spec": bank["clustering_spec"],
+        "color_clustering": bank["color_clustering"],
+        "simulated_uniform": sim_uniform,
+        "simulated_color_balanced": sim_balanced,
+        "post_transfer_gamut_mapped": post_transfer,
+        "exposure_gain_check": {
+            "licensed_usta_cluster0_uniform_rate": c0_u,
+            "licensed_usta_cluster0_balanced_rate": c0_b,
+            "licensed_usta_cluster0_ratio": round(c0_b / max(1e-9, c0_u), 3),
+            "licensed_usta_diag_a_gt_20_uniform_rate": r20_u,
+            "licensed_usta_diag_a_gt_20_balanced_rate": r20_b,
+            "licensed_usta_diag_a_gt_20_ratio": round(r20_b / max(1e-9, r20_u), 3),
+            "meaningful_minority_exposure_increase": bool(
+                c0_b > c0_u * 1.25 and r20_b > r20_u * 1.25
+            ),
+        },
+    }
+
+
 __all__ = [
+    "COLOR_CLUSTER_MIN_CHROMA",
+    "COLOR_CLUSTER_MIN_HUE_SEP_DEG",
+    "COLOR_CLUSTER_MIN_POOL_SUPPORT",
+    "COLOR_CLUSTER_MIN_STRATUM_SUPPORT",
+    "COLOR_CLUSTER_SEED",
+    "COLOR_CLUSTER_SPEC",
     "PHOTOMETRIC_CONDITIONS",
     "TRANSFORM_ORDER",
     "TRANSFORM_SPEC",
+    "VALID_DONOR_SAMPLING_MODES",
     "AugmentPolicy",
     "RgbDataset",
     "apply_colour_transforms",
     "apply_full_rgb_photometric",
     "apply_protected_bg_swap",
     "apply_rgb_transforms",
+    "audit_fg_chroma_donor_exposure",
     "build_behavioral_swap_bank",
     "build_donor_bank",
     "build_fg_chroma_donor_bank",

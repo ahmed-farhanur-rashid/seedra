@@ -59,6 +59,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "  python src/train.py --resolution-study --dry-run      Preview 384x384 study & estimates\n"
         "  python src/train.py --quality-study                   Launch/resume 6-fit 224x224 quality-CF study\n"
         "  python src/train.py --quality-study --dry-run         Preview 224x224 quality-CF study & estimates\n"
+        "  python src/train.py --balanced-quality                Launch/resume 6-fit colour-balanced quality-CF study\n"
+        "  python src/train.py --balanced-quality --dry-run      Preview 18-run colour-balanced study & estimates\n"
     )
     parser = argparse.ArgumentParser(
         prog="src/train.py",
@@ -161,6 +163,16 @@ def _build_parser() -> argparse.ArgumentParser:
             "(quality-only counterfactual supervision; reuses 6 unchanged original 224 px "
             "seedra & convnext_tiny references; writes isolated outputs under "
             "models/quality_224/ and results/quality_224/)"
+        ),
+    )
+    run.add_argument(
+        "--balanced-quality",
+        action="store_true",
+        help=(
+            "Opt-in 6-fit 224x224 colour-balanced counterfactual quality supervision study "
+            "(reuses 12 unchanged references: 6 original 224 + 6 uniform quality-CF 224; "
+            "writes isolated outputs under models/balanced_quality_224/ and "
+            "results/balanced_quality_224/)"
         ),
     )
     run.add_argument(
@@ -311,14 +323,67 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
 
     opt_in_modes = sum(
-        bool(x) for x in (args.verify_224, args.hue_224, args.resolution_study, args.quality_study)
+        bool(x)
+        for x in (
+            args.verify_224,
+            args.hue_224,
+            args.resolution_study,
+            args.quality_study,
+            args.balanced_quality,
+        )
     )
     if opt_in_modes > 1:
         print(
-            "error: cannot combine --verify-224, --hue-224, --resolution-study, and --quality-study",
+            "error: cannot combine --verify-224, --hue-224, --resolution-study, "
+            "--quality-study, and --balanced-quality",
             file=sys.stderr,
         )
         return 2
+
+    if args.balanced_quality:
+        if args.model != ["all"]:
+            print(
+                "error: --balanced-quality executes the locked 6-fit colour-balanced quality-CF "
+                "queue; do not combine with --model",
+                file=sys.stderr,
+            )
+            return 2
+        from seedra.training.hue_followup import (
+            BALANCED_QUALITY_224_SPEC,
+            paired_study_status,
+            run_paired_study_queue,
+        )
+
+        policy = _policy_from_args(args, default_size=BALANCED_QUALITY_224_SPEC.size)
+        try:
+            if args.status:
+                result = paired_study_status(
+                    root,
+                    BALANCED_QUALITY_224_SPEC,
+                    policy=policy,
+                    models_base=args.models_dir,
+                    results_base=args.results_dir,
+                )
+            else:
+                result = run_paired_study_queue(
+                    root,
+                    BALANCED_QUALITY_224_SPEC,
+                    policy=policy,
+                    dry_run=args.dry_run,
+                    smoke=args.smoke,
+                    resume_only=args.resume,
+                    evaluate_only=args.evaluate_only,
+                    models_base=args.models_dir,
+                    results_base=args.results_dir,
+                )
+        except KeyboardInterrupt:
+            print("Balanced quality study interrupted cleanly at epoch boundary.", file=sys.stderr)
+            return 130
+        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2))
+        return 0
 
     if args.quality_study:
         if args.model != ["all"]:

@@ -896,6 +896,9 @@ def _run_epoch(
 
     cf_reason_counts: Counter[str] = Counter()
     cf_donor_quality_counts: Counter[str] = Counter()
+    cf_donor_bucket_counts: Counter[str] = Counter()
+    cf_donor_mode_counts: Counter[str] = Counter()
+    cf_fallback_by_stratum: Counter[str] = Counter()
     cf_donor_stratum_counts: dict[str, dict[str, int]] = {}
     cf_applied_count = 0
     cf_same_q_count = 0
@@ -1141,7 +1144,9 @@ def _run_epoch(
                 if "clip_frac" in batch:
                     clip_vals.extend(float(v) for v in batch["clip_frac"].tolist())
                 if use_quality_cf and "cf_valid" in batch:
-                    for is_v, rsn, dq, same_q, strat, gf, da, db in zip(
+                    modes_b = batch.get("cf_donor_sampling_mode", [""] * len(batch["cf_valid"]))
+                    buckets_b = batch.get("cf_donor_bucket", [""] * len(batch["cf_valid"]))
+                    for is_v, rsn, dq, same_q, strat, gf, da, db, dmode, dbuck in zip(
                         batch["cf_valid"].tolist(),
                         batch["cf_reason"],
                         batch["cf_donor_quality"],
@@ -1150,15 +1155,24 @@ def _run_epoch(
                         batch["cf_gamut_compressed_frac"].tolist(),
                         batch["cf_delta_a"].tolist(),
                         batch["cf_delta_b"].tolist(),
+                        modes_b,
+                        buckets_b,
                         strict=True,
                     ):
                         cf_reason_counts[str(rsn)] += 1
                         if is_v:
                             cf_applied_count += 1
                             dq_s = str(dq)
+                            strat_s = str(strat)
+                            dm_s = str(dmode) or "uniform"
+                            db_s = str(dbuck) or "uniform"
                             cf_donor_quality_counts[dq_s] += 1
+                            cf_donor_mode_counts[dm_s] += 1
+                            cf_donor_bucket_counts[db_s] += 1
+                            if dm_s != "color_balanced":
+                                cf_fallback_by_stratum[strat_s] += 1
                             st_rec = cf_donor_stratum_counts.setdefault(
-                                str(strat), {"good": 0, "bad": 0}
+                                strat_s, {"good": 0, "bad": 0}
                             )
                             if dq_s in st_rec:
                                 st_rec[dq_s] += 1
@@ -1333,11 +1347,15 @@ def _run_epoch(
             cf_q_paired = (cf_q_paired_sum / cf_applied_count) if cf_applied_count else None
             stats["quality_cf_telemetry"] = {
                 "enabled": True,
+                "donor_sampling_policy": policy.augment.quality_cf_donor_sampling,
                 "total_samples": len(targets),
                 "eligible_applied": cf_applied_count,
                 "eligible_rate": round(cf_applied_count / n, 6),
                 "skipped_total": len(targets) - cf_applied_count,
                 "skipped_by_reason": skip_reasons,
+                "donor_sampling_mode_counts": dict(sorted(cf_donor_mode_counts.items())),
+                "donor_bucket_counts": dict(sorted(cf_donor_bucket_counts.items())),
+                "fallback_by_stratum": dict(sorted(cf_fallback_by_stratum.items())),
                 "donor_quality_counts": {
                     "good": int(cf_donor_quality_counts.get("good", 0)),
                     "bad": int(cf_donor_quality_counts.get("bad", 0)),
