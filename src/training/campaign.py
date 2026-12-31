@@ -73,11 +73,13 @@ from seedra.models.revised_seedra import (
     ModelSpec,
     RgbModel,
     build_model_config,
+    disabled_quality_paths_for,
     get_model_spec,
     gradcam_bg_penalty_per_sample,
     load_rgb_predictor,
     mask_supervision_loss,
     optimizer_for_rgb_model,
+    readout_revision_for,
     save_hf_model,
 )
 from seedra.schema import (
@@ -243,6 +245,7 @@ def code_digest(root: Path) -> str:
         root / "src/train.py",
         root / "src/data/split_burst.py",
         root / "src/data/augment.py",
+        root / "src/data/extra_train.py",
         root / "src/models/revised_seedra.py",
         root / "src/training/dashboard.py",
         root / "src/training/plots.py",
@@ -411,17 +414,16 @@ def _model_identity(
     index_fp: str,
     *,
     campaign_id: str = CAMPAIGN_ID,
+    extra_train: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Canonical compatibility identity covering split, policy, encoder pin, and code digest."""
     enc = ALL_ENCODERS[model_spec.encoder_key]
-    return {
+    ident: dict[str, object] = {
         "schema": VAL_METRICS_SCHEMA,
         "campaign": campaign_id,
         "training_seed": int(cfg.training.seed),
         "model": model_spec.to_dict(),
-        "readout_revision": (
-            READOUT_REVISION if model_spec.head_type == "revised_seedra" else None
-        ),
+        "readout_revision": readout_revision_for(model_spec),
         "config": cfg.model_dump(),
         "training_policy": policy.to_dict(),
         "cam_epochs": int(policy.cam_epochs),
@@ -446,6 +448,9 @@ def _model_identity(
         "weights_revision": cfg.model.weights_revision,
         "validation_view": "cropped_rgb_with_original_fallback",
     }
+    if extra_train is not None:
+        ident["extra_train"] = extra_train
+    return ident
 
 
 def _batch_policy_path(root: Path, results_base: Path | None = None) -> Path:
@@ -1287,20 +1292,35 @@ def _run_epoch(
             if photo_gate_valid_rows
             else np.empty((0, len(cfg.model.attributes)), dtype=np.float32)
         )
+        inactive_attrs = model.readout.inactive_gate_attrs()
         stats["seedra_gates"] = {
             "residual_gates": {
-                a: round(v, 6) for a, v in model.readout.effective_residual_gates().items()
+                a: (round(v, 6) if v is not None else None)
+                for a, v in model.readout.effective_residual_gates().items()
             },
             "photo_valid_count": len(pg_arr),
             "photo_invalid_count": int(photo_gate_invalid_n),
             "photo_gate_mean": {
-                a: round(float(pg_arr[:, i].mean()), 6) if len(pg_arr) else None
+                a: (
+                    None
+                    if (a in inactive_attrs or not len(pg_arr))
+                    else round(float(pg_arr[:, i].mean()), 6)
+                )
                 for i, a in enumerate(cfg.model.attributes)
             },
             "photo_gate_std": {
-                a: round(float(pg_arr[:, i].std()), 6) if len(pg_arr) else None
+                a: (
+                    None
+                    if (a in inactive_attrs or not len(pg_arr))
+                    else round(float(pg_arr[:, i].std()), 6)
+                )
                 for i, a in enumerate(cfg.model.attributes)
             },
+            **(
+                {"disabled_quality_paths": list(model.readout.disabled_quality_paths())}
+                if model.readout.disabled_quality_paths()
+                else {}
+            ),
         }
     if training:
         stats["sampler_audit"] = {
@@ -1444,6 +1464,7 @@ def train_model(
     console=None,
     require_resume: bool = False,
     campaign_id: str = CAMPAIGN_ID,
+    extra_train: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Train or atomically resume one model, exporting HF bundle + structured results."""
     root = Path(root).resolve()
@@ -1489,8 +1510,41 @@ def train_model(
     if not train_rows or not val_rows:
         raise ValueError(f"empty train/val rows for model {model_spec.key}")
 
+    train_index = index
+    extra_ident: dict[str, object] | None = None
+    if extra_train is not None:
+        from seedra.data.extra_train import attach_extra_index
+
+        extra_rows = list(extra_train["rows"])
+        extra_cache = extra_train["cache"]
+        extra_ident = dict(extra_train["identity"])
+        if not extra_rows:
+            raise ValueError("extra_train bundle contains 0 rows")
+        bad_part = [str(r["sample_id"]) for r in extra_rows if r.get("partition") != "train"]
+        if bad_part:
+            raise ValueError(f"extra_train rows may enter training only (rejected: {bad_part[:3]})")
+        extra_ids = {str(r["sample_id"]) for r in extra_rows}
+        overlap = extra_ids & set(mapping)
+        if overlap:
+            raise ValueError(
+                f"extra_train sample_ids overlap existing split partitions: {sorted(overlap)[:3]}"
+            )
+        if not extra_ids.issubset(set(extra_cache["records"])):
+            raise ValueError("extra_train sample_ids missing from verified isolated extra cache")
+        train_ids = train_ids | extra_ids
+        train_rows = sorted(train_rows + extra_rows, key=lambda r: str(r["sample_id"]))
+        train_index = attach_extra_index(index, extra_cache)
+
     ident = _model_identity(
-        root, cfg, model_spec, pol, manifest_sha, split_fp, index_fp, campaign_id=campaign_id
+        root,
+        cfg,
+        model_spec,
+        pol,
+        manifest_sha,
+        split_fp,
+        index_fp,
+        campaign_id=campaign_id,
+        extra_train=extra_ident,
     )
     ident_fp = fingerprint(ident)
     hf_dir, ckpt_dir, res_dir = _model_dirs(
@@ -1580,6 +1634,17 @@ def train_model(
         ).to(cfg.training.device)
         opt = optimizer_for_rgb_model(model, cfg)
 
+        batches_per_epoch = math.ceil(len(train_rows) / cfg.training.batch)
+        if max_batches is not None:
+            batches_per_epoch = min(batches_per_epoch, max_batches)
+        steps_per_epoch = math.ceil(batches_per_epoch / cfg.training.accumulation)
+        sched, _, _ = make_cosine_lr_scheduler(opt, cfg, steps_per_epoch)
+        joint_w = (
+            compute_joint_class_weights(train_rows, cfg.model.attributes)
+            if pol.class_weights
+            else None
+        )
+
         # Write clean per-model config.yaml (matching pearl / bangla-gamba layout).
         cfg_yaml_doc = {
             "run_id": rid,
@@ -1591,23 +1656,19 @@ def train_model(
             "split_version": SPLIT_VERSION,
             "split_fingerprint": split_fp,
             "split_provenance": split_provenance_record(cfg, split_fp),
+            "train_sample_count": len(train_rows),
+            "val_sample_count": len(val_rows),
+            "steps_per_epoch": int(steps_per_epoch),
+            "joint_class_weights": (
+                [round(float(w), 6) for w in joint_w.tolist()] if joint_w is not None else None
+            ),
             "training_policy": pol.to_dict(),
             "view_cam_base": VIEW_CAM_BASE,
+            **({"extra_train": extra_ident} if extra_ident is not None else {}),
             "config": cfg.model_dump(),
         }
         with runs.atomic(res_dir / "config.yaml") as tmp:
             tmp.write_text(yaml.safe_dump(cfg_yaml_doc, sort_keys=False), encoding="utf-8")
-
-        batches_per_epoch = math.ceil(len(train_rows) / cfg.training.batch)
-        if max_batches is not None:
-            batches_per_epoch = min(batches_per_epoch, max_batches)
-        steps_per_epoch = math.ceil(batches_per_epoch / cfg.training.accumulation)
-        sched, _, _ = make_cosine_lr_scheduler(opt, cfg, steps_per_epoch)
-        joint_w = (
-            compute_joint_class_weights(train_rows, cfg.model.attributes)
-            if pol.class_weights
-            else None
-        )
         fg_chroma_donor_bank = (
             build_fg_chroma_donor_bank(
                 root,
@@ -1722,7 +1783,7 @@ def train_model(
                     "train",
                     policy=pol.augment,
                     epoch_index=index_ep,
-                    index=index,
+                    index=train_index,
                     allowed_ids=train_ids,
                     fg_chroma_donor_bank=fg_chroma_donor_bank,
                 )
@@ -1849,9 +1910,13 @@ def train_model(
                     gate_note = ""
                     if tr.get("seedra_gates"):
                         rg = tr["seedra_gates"]["residual_gates"]
+
+                        def _fmt_gate(val: float | None) -> str:
+                            return f"{val:.3f}" if val is not None else "off"
+
                         gate_note = (
-                            f" gates=({rg['license_status']:.3f},"
-                            f"{rg['crop_type']:.3f},{rg['quality']:.3f})"
+                            f" gates=({_fmt_gate(rg.get('license_status'))},"
+                            f"{_fmt_gate(rg.get('crop_type'))},{_fmt_gate(rg.get('quality'))})"
                         )
                     progress.log_plain(
                         f"[{queue_index}/{queue_total} {model_spec.key}] ep {epoch}/{cfg.training.epochs} "
@@ -2178,12 +2243,16 @@ def compute_bad_usta_recall(
 
 
 def _summarize_seedra_photo_gates(
-    residual_gates: dict[str, float],
+    residual_gates: dict[str, float | None],
     photo_gates_rows: list[list[float]],
     photo_valid_rows: list[bool],
     records: list[dict[str, object]],
     dev_waves: dict[str, str],
     attrs: list[str] | tuple[str, ...],
+    *,
+    readout_revision: str = READOUT_REVISION,
+    inactive_attrs: frozenset[str] = frozenset(),
+    disabled_paths: tuple[str, ...] = (),
 ) -> dict[str, object]:
     """Summarize SEEDRA residual gates and validation photometric gate distributions by attr/class/wave."""
     pg = np.asarray(photo_gates_rows, dtype=np.float64)
@@ -2194,7 +2263,7 @@ def _summarize_seedra_photo_gates(
     def _dist(arr: np.ndarray) -> dict[str, dict[str, float] | None]:
         out: dict[str, dict[str, float] | None] = {}
         for i, a in enumerate(attrs):
-            if len(arr) == 0:
+            if a in inactive_attrs or len(arr) == 0:
                 out[a] = None
             else:
                 col = arr[:, i]
@@ -2218,11 +2287,15 @@ def _summarize_seedra_photo_gates(
             "support": int(mc.sum()),
             "valid": int(mcv.sum()),
             "mean": {
-                a: round(float(pg[mcv, i].mean()), 6) if mcv.any() else None
+                a: round(float(pg[mcv, i].mean()), 6)
+                if (a not in inactive_attrs and mcv.any())
+                else None
                 for i, a in enumerate(attrs)
             },
             "std": {
-                a: round(float(pg[mcv, i].std()), 6) if mcv.any() else None
+                a: round(float(pg[mcv, i].std()), 6)
+                if (a not in inactive_attrs and mcv.any())
+                else None
                 for i, a in enumerate(attrs)
             },
         }
@@ -2235,18 +2308,25 @@ def _summarize_seedra_photo_gates(
             "support": int(mw.sum()),
             "valid": int(mwv.sum()),
             "mean": {
-                a: round(float(pg[mwv, i].mean()), 6) if mwv.any() else None
+                a: round(float(pg[mwv, i].mean()), 6)
+                if (a not in inactive_attrs and mwv.any())
+                else None
                 for i, a in enumerate(attrs)
             },
             "std": {
-                a: round(float(pg[mwv, i].std()), 6) if mwv.any() else None
+                a: round(float(pg[mwv, i].std()), 6)
+                if (a not in inactive_attrs and mwv.any())
+                else None
                 for i, a in enumerate(attrs)
             },
         }
 
     return {
-        "readout_revision": READOUT_REVISION,
-        "residual_gates": {a: round(float(v), 6) for a, v in residual_gates.items()},
+        "readout_revision": readout_revision,
+        "residual_gates": {
+            a: (round(float(v), 6) if v is not None else None) for a, v in residual_gates.items()
+        },
+        **({"disabled_quality_paths": list(disabled_paths)} if disabled_paths else {}),
         "photo_valid_count": int(pv.sum()),
         "photo_invalid_count": int((~pv).sum()),
         "photo_gates_overall": _dist(pg[pv]),
@@ -2575,6 +2655,9 @@ def evaluate_model_val(
             records,
             dev_waves,
             cfg.model.attributes,
+            readout_revision=readout_revision_for(model_spec) or READOUT_REVISION,
+            inactive_attrs=model.readout.inactive_gate_attrs(),
+            disabled_paths=disabled_quality_paths_for(model_spec),
         )
         if model_spec.head_type == "revised_seedra" and model.readout is not None
         else None

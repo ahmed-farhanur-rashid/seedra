@@ -1,0 +1,154 @@
+run_id: seedra_local_quality-ae13846b0496
+campaign: seedra_224_local_quality_v1
+training_seed: 42
+model_spec:
+  order: 10
+  key: seedra_local_quality
+  display_name: SEEDRA (Local Quality)
+  encoder_key: convnext_tiny
+  head_type: revised_seedra
+  include_p: true
+  mask_loss: true
+  needs_math_sdpa_for_cam: true
+  pretraining: Supervised ImageNet-12K -> ImageNet-1K (timm convnext_tiny.in12k_ft_in1k)
+  dropout_note: Readout MLP head dropout=0.1; quality logits driven exclusively by
+    8 local/regional tokens + FP32 stage-4 foreground std (no native quality head,
+    global concat, photometric addition, or quality residual gate)
+  cam_layer_note: Encoder stage-4 NCHW (7x7x768 at 224px); license and crop retain
+    direct native residual + deep context, while quality reaches stage-4 exclusively
+    via FP32 weighted within-foreground std of projected stage-4 maps
+  local_quality: true
+  timm_weights: convnext_tiny.in12k_ft_in1k
+  feature_dim: 768
+  interpolation: bicubic
+  mean:
+  - 0.485
+  - 0.456
+  - 0.406
+  std:
+  - 0.229
+  - 0.224
+  - 0.225
+  weights_revision: aa096f03029c7f0ec052013f64c819b34f8ad790
+  weights_sha256: a1aefa409b513cf209b085424eb3efffe4e4a9f511491bc2c12ea35209e6bb95
+bn_layer_count: 0
+cam_layout:
+  format: NCHW
+  num_prefix_tokens: 0
+  grid_size: null
+  tap: stage4
+split_version: classification_v4_burst_70_15_15
+split_fingerprint: 119b450c9954ee134bf4deac4e018d04b877adcd07e86789751c0545eb9e068f
+split_provenance:
+  active_training_split_version: classification_v4_burst_70_15_15
+  active_training_split_fingerprint: 119b450c9954ee134bf4deac4e018d04b877adcd07e86789751c0545eb9e068f
+  native_cache_parent_split_version: classification_v2
+  native_cache_parent_split_fingerprint: 23fb2b5abf290909bec218485938e75151d1e3679cdccb092dcc653f52e267e7
+  split_allocation_seed: 20261215
+  note: config.data.split_version retains the frozen parent protocol required by native_union_v1
+    cache ownership (src/data/offline.py:load_index); actual train/val partitions
+    come strictly from load_split_burst.
+train_sample_count: 3535
+val_sample_count: 757
+steps_per_epoch: 111
+joint_class_weights:
+- 1.127383
+- 0.915542
+- 0.887365
+- 1.349053
+- 0.882917
+- 0.874218
+- 1.019505
+- 2.207293
+training_policy:
+  augment:
+    mixed_views: true
+    rotation: true
+    brightness: true
+    contrast: true
+    soft_shadow: true
+    colour_jitter: true
+    partial_fg_color_norm: true
+    grayscale: true
+  class_weights: true
+  cosine_cam: true
+  mask_loss: true
+  epochs: 50
+  patience: 12
+  cam_epochs: 30
+  backbone_lr: 2.5e-05
+  head_lr: 0.0005
+  size: 224
+  seed: 42
+  workers: 8
+  effective_batch: 32
+  batch_override: 4
+  accum_override: 8
+view_cam_base:
+  original: 0.05
+  cropped: 0.025
+  segmented: 0.0
+config:
+  data:
+    raw: data/raw
+    catalog: data/dataset.csv
+    version: primary_v1
+    split_version: classification_v2
+    view: cropped
+    cache_version: native_union_v1
+    background_descriptors: false
+    translation: 0.0
+    scale: 0.0
+    size: 224
+    flip_h: 0.0
+    flip_v: 0.0
+    rotation: 0.0
+  split:
+    kind: frozen
+    holdout_wave: null
+    val: 0.1
+    test: 0.15
+    seed: 20261215
+  model:
+    name: convnext_tiny
+    pretrained: true
+    variant: A6
+    width: 192
+    tau: 4.0
+    dropout: 0.1
+    baseline_dropout: 0.0
+    remove: []
+    reference: local
+    tail: lse
+    regions: bands
+    photometry: both
+    weights_sha256: a1aefa409b513cf209b085424eb3efffe4e4a9f511491bc2c12ea35209e6bb95
+    weights_revision: aa096f03029c7f0ec052013f64c819b34f8ad790
+    mode: multi_task
+    attributes:
+    - license_status
+    - crop_type
+    - quality
+    task_weights: null
+    aux_scale: 1.0
+  training:
+    train_fraction: 1.0
+    seed: 42
+    epochs: 50
+    batch: 4
+    workers: 8
+    lr: 0.0005
+    weight_decay: 0.03
+    schedule: cosine
+    backbone_lr: 2.5e-05
+    accumulation: 8
+    warmup: 0.075
+    clip: 1.0
+    patience: 12
+    device: cuda
+    precision: bf16
+    deterministic: true
+    class_weights: false
+    balanced_sampler: false
+    label_smoothing: 0.0
+    calibration_fraction: 0.0

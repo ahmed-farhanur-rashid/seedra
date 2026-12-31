@@ -33,6 +33,33 @@ REGION_DERIVATION_NOTE = (
 )
 
 READOUT_REVISION = "gated_residual_adaptive_photometry_v2"
+LOCAL_QUALITY_READOUT_REVISION = "local_quality_variation_v1"
+PATCH_QUALITY_READOUT_REVISION = "patch_quality_lse_v1"
+PATCH_QUALITY_HIDDEN = 64
+LOCAL_QUALITY_TOKEN_NAMES: tuple[str, ...] = (
+    "d1+",
+    "d1-",
+    "d2+",
+    "d2-",
+    "m2b",
+    "m2i",
+    "m3b",
+    "m3i",
+)
+DISABLED_LOCAL_QUALITY_PATHS: tuple[str, ...] = (
+    "direct_native_quality_head",
+    "global_vector_concat",
+    "photometric_addition",
+    "residual_gate",
+)
+DISABLED_PATCH_QUALITY_PATHS: tuple[str, ...] = (
+    "direct_native_quality_head",
+    "global_vector_concat",
+    "quality_token_attention",
+    "quality_mlp_head",
+    "photometric_addition",
+    "residual_gate",
+)
 RESIDUAL_GATE_INIT = 0.15
 RESIDUAL_GATE_INIT_LOGIT = math.log(RESIDUAL_GATE_INIT / (1.0 - RESIDUAL_GATE_INIT))
 PHOTO_GATE_HIDDEN = 64
@@ -51,11 +78,13 @@ class ModelSpec:
     pretraining: str
     dropout_note: str
     cam_layer_note: str
+    local_quality: bool = False
+    patch_quality: bool = False
 
     def to_dict(self) -> dict[str, object]:
         spec = ALL_ENCODERS[self.encoder_key]
         pin = PINS[self.encoder_key]
-        return {
+        d: dict[str, object] = {
             **asdict(self),
             "timm_weights": spec.weights,
             "feature_dim": spec.features,
@@ -65,6 +94,30 @@ class ModelSpec:
             "weights_revision": pin.revision,
             "weights_sha256": pin.sha256,
         }
+        if not self.local_quality:
+            d.pop("local_quality", None)
+        if not self.patch_quality:
+            d.pop("patch_quality", None)
+        return d
+
+
+def readout_revision_for(model_spec: ModelSpec) -> str | None:
+    """Return canonical readout revision string for SEEDRA specs, or None for linear baselines."""
+    if model_spec.head_type != "revised_seedra":
+        return None
+    if model_spec.patch_quality:
+        return PATCH_QUALITY_READOUT_REVISION
+    if model_spec.local_quality:
+        return LOCAL_QUALITY_READOUT_REVISION
+    return READOUT_REVISION
+
+
+def disabled_quality_paths_for(model_spec: ModelSpec) -> tuple[str, ...]:
+    if model_spec.patch_quality:
+        return DISABLED_PATCH_QUALITY_PATHS
+    if model_spec.local_quality:
+        return DISABLED_LOCAL_QUALITY_PATHS
+    return ()
 
 
 # Authoritative 8-model 224x224 training lineup (7 distinct pinned encoders; SEEDRA first).
@@ -209,8 +262,60 @@ CONTROL_MODEL_SPECS: tuple[ModelSpec, ...] = (
         ),
     ),
 )
+# Opt-in experimental readout specs kept outside both the ordinary 8-model menu and verification controls.
+EXPERIMENTAL_MODEL_SPECS: tuple[ModelSpec, ...] = (
+    ModelSpec(
+        order=10,
+        key="seedra_local_quality",
+        display_name="SEEDRA (Local Quality)",
+        encoder_key="convnext_tiny",
+        head_type="revised_seedra",
+        include_p=True,
+        mask_loss=True,
+        needs_math_sdpa_for_cam=True,
+        pretraining="Supervised ImageNet-12K -> ImageNet-1K (timm convnext_tiny.in12k_ft_in1k)",
+        dropout_note=(
+            "Readout MLP head dropout=0.1; quality logits driven exclusively by 8 local/regional "
+            "tokens + FP32 stage-4 foreground std (no native quality head, global concat, "
+            "photometric addition, or quality residual gate)"
+        ),
+        cam_layer_note=(
+            "Encoder stage-4 NCHW (7x7x768 at 224px); license and crop retain direct native "
+            "residual + deep context, while quality reaches stage-4 exclusively via FP32 "
+            "weighted within-foreground std of projected stage-4 maps"
+        ),
+        local_quality=True,
+    ),
+    ModelSpec(
+        order=11,
+        key="seedra_patch_quality",
+        display_name="SEEDRA (Patch Quality)",
+        encoder_key="convnext_tiny",
+        head_type="revised_seedra",
+        include_p=True,
+        mask_loss=True,
+        needs_math_sdpa_for_cam=True,
+        pretraining="Supervised ImageNet-12K -> ImageNet-1K (timm convnext_tiny.in12k_ft_in1k)",
+        dropout_note=(
+            "Readout MLP head dropout=0.1 for license/crop; quality logits scored per 28x28 "
+            "location over foreground-centered 4-stage maps (1x1 Conv 4d->64->GELU->1) and "
+            "aggregated by FP32 normalized weighted LSE (tau=1), emitting [-margin/2, +margin/2]"
+        ),
+        cam_layer_note=(
+            "Encoder stage-4 NCHW (7x7x768 at 224px); license and crop retain direct native "
+            "residual + deep context, while quality reaches stage-4 exclusively through "
+            "foreground-centered stage-4 maps upsampled nearest-neighbour to 28x28"
+        ),
+        patch_quality=True,
+    ),
+)
 CONTROL_MODELS_BY_KEY: dict[str, ModelSpec] = {m.key: m for m in CONTROL_MODEL_SPECS}
-ALL_MODELS_BY_KEY: dict[str, ModelSpec] = {**MODELS_BY_KEY, **CONTROL_MODELS_BY_KEY}
+EXPERIMENTAL_MODELS_BY_KEY: dict[str, ModelSpec] = {m.key: m for m in EXPERIMENTAL_MODEL_SPECS}
+ALL_MODELS_BY_KEY: dict[str, ModelSpec] = {
+    **MODELS_BY_KEY,
+    **CONTROL_MODELS_BY_KEY,
+    **EXPERIMENTAL_MODELS_BY_KEY,
+}
 
 
 def get_model_spec(key: str, *, include_controls: bool = False) -> ModelSpec:
@@ -315,6 +420,78 @@ def soft_moments(
     out = torch.cat([mean, std], dim=1)
     out = torch.where(valid[:, None], out, torch.zeros_like(out))
     return out, valid
+
+
+def center_map_by_support(
+    x: torch.Tensor,
+    w_sup: torch.Tensor,
+    w_cnt: torch.Tensor,
+    *,
+    eps_mass: float = 1e-4,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Subtract FP32 per-channel spatial mean weighted by soft support (falling back to content).
+
+    Handles completely empty grids (`mass <= eps_mass`) safely with finite zero outputs and grads.
+    """
+    with torch.autocast(x.device.type, enabled=False):
+        x_f = x.float()
+        ws = w_sup.float().clamp_min(0.0)
+        wc = w_cnt.float().clamp_min(0.0)
+        has_sup = ws.sum(dim=(-2, -1)) > eps_mass
+        w = torch.where(has_sup[..., None, None], ws, wc)
+        mass = w.sum(dim=(-2, -1))
+        valid = mass[:, 0] > eps_mass
+        denom = torch.where(valid[:, None], mass, torch.ones_like(mass))
+        mean = (x_f * w).sum(dim=(-2, -1)) / denom
+        centered = x_f - mean[..., None, None]
+        centered = torch.where(valid[:, None, None, None], centered, torch.zeros_like(centered))
+        return centered, valid
+
+
+def weighted_lse_pool(
+    scores: torch.Tensor,
+    w_sup: torch.Tensor,
+    w_cnt: torch.Tensor,
+    *,
+    eps_mass: float = 1e-4,
+    eps_weight: float = 1e-12,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """FP32 normalized weighted log-sum-exp with fixed inverse temperature 1.
+
+    For positive weights w > 0:
+        margin = logsumexp(s + log(w)) - log(sum(w))
+    Excludes zero weights cleanly even with extreme masked-out scores, falls back to pooled
+    valid content if support is empty, and returns finite 0.0 when no valid content exists.
+    """
+    with torch.autocast(scores.device.type, enabled=False):
+        s_f = scores.float().flatten(1)
+        ws = w_sup.float().clamp_min(0.0).flatten(1)
+        wc = w_cnt.float().clamp_min(0.0).flatten(1)
+        has_sup = ws.sum(dim=-1) > eps_mass
+        w = torch.where(has_sup[:, None], ws, wc)
+        pos = w > eps_weight
+        w_pos = torch.where(pos, w, torch.zeros_like(w))
+        mass = w_pos.sum(dim=-1)
+        valid = mass > eps_mass
+
+        fallback_pos = torch.zeros_like(pos)
+        fallback_pos[:, 0] = True
+        safe_pos = torch.where(valid[:, None], pos, fallback_pos)
+        safe_w = torch.where(
+            valid[:, None],
+            torch.where(pos, w_pos, torch.ones_like(w_pos)),
+            torch.ones_like(w_pos),
+        )
+        safe_s = torch.where(pos & valid[:, None], s_f, torch.zeros_like(s_f))
+        log_terms = torch.where(
+            safe_pos,
+            safe_s + safe_w.log(),
+            torch.full_like(safe_s, float("-inf")),
+        )
+        log_mass = torch.where(valid, mass, torch.ones_like(mass)).log()
+        raw_margin = torch.logsumexp(log_terms, dim=-1) - log_mass
+        margin = torch.where(valid, raw_margin, torch.zeros_like(raw_margin))
+        return margin, valid
 
 
 def soft_local_deviation(
@@ -466,11 +643,17 @@ class RevisedSeedraReadout(nn.Module):
         native_dim: int,
         *,
         include_p: bool = True,
+        local_quality: bool = False,
+        patch_quality: bool = False,
     ):
         super().__init__()
+        if local_quality and patch_quality:
+            raise ValueError("cannot enable both local_quality and patch_quality simultaneously")
         self.config = model_cfg
         self.attrs = list(model_cfg.attributes)
         self.include_p = bool(include_p)
+        self.local_quality = bool(local_quality)
+        self.patch_quality = bool(patch_quality)
         self.native_dim = int(native_dim)
         d = int(model_cfg.width)
         self.tau = float(model_cfg.tau)
@@ -505,6 +688,7 @@ class RevisedSeedraReadout(nn.Module):
         self.out_norm = nn.LayerNorm(d)
 
         # Direct native backbone binary classifiers + learnable attribute-specific residual gates.
+        # Parameter creation order stays identical to original SEEDRA so shared RNG init matches.
         self.base_heads = nn.ModuleDict({a: nn.Linear(native_dim, 2) for a in self.attrs})
         self.residual_gate_logits = nn.ParameterDict(
             {a: nn.Parameter(torch.full((), RESIDUAL_GATE_INIT_LOGIT)) for a in self.attrs}
@@ -521,10 +705,52 @@ class RevisedSeedraReadout(nn.Module):
             }
         )
 
-    def effective_residual_gates(self) -> dict[str, float]:
+        # Resolve attribute and token indices strictly by name for opt-in quality modes.
+        self._quality_attr_idx: int | None = None
+        self._other_attr_indices: list[int] = list(range(len(self.attrs)))
+        self._local_token_indices: list[int] = [
+            self.ids.index(name) for name in LOCAL_QUALITY_TOKEN_NAMES
+        ]
+        self.patch_quality_head: nn.Sequential | None = None
+        if self.local_quality or self.patch_quality:
+            if "quality" not in self.attrs:
+                raise ValueError("custom quality readout mode requires 'quality' in attributes")
+            self._quality_attr_idx = self.attrs.index("quality")
+            self._other_attr_indices = [i for i, a in enumerate(self.attrs) if a != "quality"]
+            for p in self.base_heads["quality"].parameters():
+                p.requires_grad_(False)
+            self.residual_gate_logits["quality"].requires_grad_(False)
+        if self.patch_quality:
+            for p in self.heads["quality"].parameters():
+                p.requires_grad_(False)
+            # Construct patch scorer AFTER all shared modules so shared RNG init matches SEEDRA.
+            self.patch_quality_head = nn.Sequential(
+                nn.Conv2d(4 * d, PATCH_QUALITY_HIDDEN, kernel_size=1),
+                nn.GELU(),
+                nn.Conv2d(PATCH_QUALITY_HIDDEN, 1, kernel_size=1),
+            )
+
+    def disabled_quality_paths(self) -> tuple[str, ...]:
+        if self.patch_quality:
+            return DISABLED_PATCH_QUALITY_PATHS
+        if self.local_quality:
+            return DISABLED_LOCAL_QUALITY_PATHS
+        return ()
+
+    def inactive_gate_attrs(self) -> frozenset[str]:
+        return frozenset({"quality"}) if (self.local_quality or self.patch_quality) else frozenset()
+
+    def effective_residual_gates(self) -> dict[str, float | None]:
+        inactive = self.inactive_gate_attrs()
         with torch.no_grad():
             return {
-                a: float(torch.sigmoid(self.residual_gate_logits[a].float()).detach().cpu().item())
+                a: (
+                    None
+                    if a in inactive
+                    else float(
+                        torch.sigmoid(self.residual_gate_logits[a].float()).detach().cpu().item()
+                    )
+                )
                 for a in self.attrs
             }
 
@@ -609,11 +835,87 @@ class RevisedSeedraReadout(nn.Module):
                 if use_math_sdpa
                 else contextlib.nullcontext()
             )
-            with sdpa_ctx:
-                read, _ = self.attn(
-                    q, tokens, tokens, key_padding_mask=~valid_mask, need_weights=False
+            local_valid: torch.Tensor | None = None
+            has_local: torch.Tensor | None = None
+            z_q_local: torch.Tensor | None = None
+            deep_std: torch.Tensor | None = None
+            patch_scores: torch.Tensor | None = None
+            patch_margin: torch.Tensor | None = None
+            patch_valid: torch.Tensor | None = None
+            custom_quality = self.local_quality or self.patch_quality
+
+            if not custom_quality:
+                with sdpa_ctx:
+                    read, _ = self.attn(
+                        q, tokens, tokens, key_padding_mask=~valid_mask, need_weights=False
+                    )
+                z_spatial = self.out_norm(q + read)
+            elif self.local_quality:
+                # Non-quality tasks retain the exact 10-token cross-attention + out_norm.
+                q_other = q[:, self._other_attr_indices, :]
+                # Quality attends strictly to the 8 local/regional tokens with safe empty-row masking.
+                assert self._quality_attr_idx is not None
+                q_qual = q[:, [self._quality_attr_idx], :]
+                local_tokens = tokens[:, self._local_token_indices, :]
+                local_valid = valid_mask[:, self._local_token_indices]
+                has_local = local_valid.any(dim=1)
+                fallback_valid = torch.zeros_like(local_valid)
+                fallback_valid[:, 0] = True
+                safe_local_valid = torch.where(has_local[:, None], local_valid, fallback_valid)
+                with sdpa_ctx:
+                    read_other, _ = self.attn(
+                        q_other, tokens, tokens, key_padding_mask=~valid_mask, need_weights=False
+                    )
+                    read_q_raw, _ = self.attn(
+                        q_qual,
+                        local_tokens,
+                        local_tokens,
+                        key_padding_mask=~safe_local_valid,
+                        need_weights=False,
+                    )
+                z_other_spatial = self.out_norm(q_other + read_other)
+                read_q = torch.where(
+                    has_local[:, None, None], read_q_raw, torch.zeros_like(read_q_raw)
                 )
-            z_spatial = self.out_norm(q + read)
+                z_q_normed = self.out_norm(q_qual + read_q).squeeze(1)
+                z_q_local = torch.where(
+                    has_local[:, None], z_q_normed, torch.zeros_like(z_q_normed)
+                )
+                # Standard-deviation half (width d) of FP32 soft_moments(maps[3], w_deep).
+                deep_std = deep_stats[:, g_f.shape[-1] :]
+                z_spatial = None
+            else:
+                # Patch-quality mode: non-quality tasks retain exact 10-token cross-attention.
+                q_other = q[:, self._other_attr_indices, :]
+                with sdpa_ctx:
+                    read_other, _ = self.attn(
+                        q_other, tokens, tokens, key_padding_mask=~valid_mask, need_weights=False
+                    )
+                z_other_spatial = self.out_norm(q_other + read_other)
+
+                # Center each projected, layer-normalized map at its native grid in FP32.
+                centered_maps: dict[int, torch.Tensor] = {}
+                for stage_idx in range(4):
+                    w_s = _pool(support_s0, stage_idx)
+                    w_c = _pool(content_s0, stage_idx)
+                    c_map, _ = center_map_by_support(maps[stage_idx], w_s, w_c)
+                    centered_maps[stage_idx] = c_map
+
+                # Align all 4 centered maps at stage-1 grid (28x28 at 224px).
+                target_hw = centered_maps[1].shape[-2:]
+                aligned_maps = (
+                    _area_pool(centered_maps[0], target_hw),
+                    centered_maps[1],
+                    F.interpolate(centered_maps[2], size=target_hw, mode="nearest"),
+                    F.interpolate(centered_maps[3], size=target_hw, mode="nearest"),
+                )
+                patch_in = torch.cat(aligned_maps, dim=1)
+                assert self.patch_quality_head is not None
+                patch_scores = self.patch_quality_head(patch_in.to(dtype=g.dtype)).float()
+                w_sup_28 = _pool(support_s0, 1)
+                w_cnt_28 = _pool(content_s0, 1)
+                patch_margin, patch_valid = weighted_lse_pool(patch_scores, w_sup_28, w_cnt_28)
+                z_spatial = None
 
             if self.include_p and self.color_abs is not None and self.photo_gate is not None:
                 c_full = content_mask.float().clamp(0.0, 1.0)
@@ -635,28 +937,71 @@ class RevisedSeedraReadout(nn.Module):
                 gate_in = torch.cat((g_f, color_tok), dim=-1)
                 raw_rel = torch.sigmoid(self.photo_gate(gate_in.to(dtype=g.dtype)).float())
                 photo_rel = torch.where(color_valid[:, None], raw_rel, torch.zeros_like(raw_rel))
-                z_attr = z_spatial + photo_rel.unsqueeze(-1) * color_tok.unsqueeze(1)
+                if custom_quality:
+                    assert self._quality_attr_idx is not None
+                    active_mask = torch.ones(
+                        (1, len(self.attrs)), dtype=torch.float32, device=g.device
+                    )
+                    active_mask[0, self._quality_attr_idx] = 0.0
+                    photo_rel = photo_rel * active_mask
+                    z_other_attr = z_other_spatial + photo_rel[
+                        :, self._other_attr_indices
+                    ].unsqueeze(-1) * color_tok.unsqueeze(1)
+                else:
+                    assert z_spatial is not None
+                    z_attr = z_spatial + photo_rel.unsqueeze(-1) * color_tok.unsqueeze(1)
             else:
                 color_valid = torch.zeros(len(g), dtype=torch.bool, device=g.device)
                 photo_rel = torch.zeros(
                     (len(g), len(self.attrs)), dtype=torch.float32, device=g.device
                 )
-                z_attr = z_spatial
+                if custom_quality:
+                    z_other_attr = z_other_spatial
+                else:
+                    assert z_spatial is not None
+                    z_attr = z_spatial
 
-        base_logits: dict[str, torch.Tensor] = {}
-        correction_logits: dict[str, torch.Tensor] = {}
-        residual_gates: dict[str, torch.Tensor] = {}
+        base_logits: dict[str, torch.Tensor | None] = {}
+        correction_logits: dict[str, torch.Tensor | None] = {}
+        residual_gates: dict[str, torch.Tensor | None] = {}
         logits: dict[str, torch.Tensor] = {}
-        for i, a in enumerate(self.attrs):
-            base_a = self.base_heads[a](native)
-            corr_a = self.heads[a](torch.cat((g_f, z_attr[:, i]), dim=-1).to(dtype=g.dtype))
-            gate_a = torch.sigmoid(self.residual_gate_logits[a].float())
-            base_logits[a] = base_a
-            correction_logits[a] = corr_a
-            residual_gates[a] = gate_a
-            logits[a] = base_a.float() + gate_a * corr_a.float()
+        if not custom_quality:
+            for i, a in enumerate(self.attrs):
+                base_a = self.base_heads[a](native)
+                corr_a = self.heads[a](torch.cat((g_f, z_attr[:, i]), dim=-1).to(dtype=g.dtype))
+                gate_a = torch.sigmoid(self.residual_gate_logits[a].float())
+                base_logits[a] = base_a
+                correction_logits[a] = corr_a
+                residual_gates[a] = gate_a
+                logits[a] = base_a.float() + gate_a * corr_a.float()
+        else:
+            other_pos = {attr_i: pos for pos, attr_i in enumerate(self._other_attr_indices)}
+            for i, a in enumerate(self.attrs):
+                if a == "quality":
+                    if self.local_quality:
+                        assert deep_std is not None and z_q_local is not None
+                        qual_in = torch.cat((deep_std, z_q_local), dim=-1).to(dtype=g.dtype)
+                        logits[a] = self.heads[a](qual_in).float()
+                    else:
+                        assert patch_margin is not None
+                        # VOCAB['quality'] = ('good', 'bad') -> [-margin/2, +margin/2]
+                        logits[a] = torch.stack((-0.5 * patch_margin, 0.5 * patch_margin), dim=-1)
+                    base_logits[a] = None
+                    correction_logits[a] = None
+                    residual_gates[a] = None
+                else:
+                    pos = other_pos[i]
+                    base_a = self.base_heads[a](native)
+                    corr_a = self.heads[a](
+                        torch.cat((g_f, z_other_attr[:, pos]), dim=-1).to(dtype=g.dtype)
+                    )
+                    gate_a = torch.sigmoid(self.residual_gate_logits[a].float())
+                    base_logits[a] = base_a
+                    correction_logits[a] = corr_a
+                    residual_gates[a] = gate_a
+                    logits[a] = base_a.float() + gate_a * corr_a.float()
 
-        aux = {
+        aux: dict[str, object] = {
             "feats": stages[3],
             "mask_logits": mask_logits,
             "mask_probs": mask_probs,
@@ -668,6 +1013,25 @@ class RevisedSeedraReadout(nn.Module):
             "base_logits": base_logits,
             "correction_logits": correction_logits,
         }
+        if self.local_quality:
+            aux.update(
+                quality_path="local_tokens_plus_deep_std",
+                local_token_valid=local_valid,
+                local_has_valid=has_local,
+                active_residual_gates={a: (a != "quality") for a in self.attrs},
+                active_photo_gates={a: (a != "quality") for a in self.attrs},
+                disabled_quality_paths=list(DISABLED_LOCAL_QUALITY_PATHS),
+            )
+        elif self.patch_quality:
+            aux.update(
+                quality_path="patch_centered_4stage_lse_tau1",
+                patch_scores=patch_scores,
+                patch_margin=patch_margin,
+                patch_valid=patch_valid,
+                active_residual_gates={a: (a != "quality") for a in self.attrs},
+                active_photo_gates={a: (a != "quality") for a in self.attrs},
+                disabled_quality_paths=list(DISABLED_PATCH_QUALITY_PATHS),
+            )
         return logits, aux
 
 
@@ -789,7 +1153,12 @@ class RgbModel(nn.Module):
             self.mask_head = None
             stage_chs = [f["num_chs"] for f in self.encoder.feature_info]
             self.readout = RevisedSeedraReadout(
-                cfg.model, stage_chs, spec.features, include_p=self.include_p
+                cfg.model,
+                stage_chs,
+                spec.features,
+                include_p=self.include_p,
+                local_quality=bool(model_spec.local_quality),
+                patch_quality=bool(model_spec.patch_quality),
             )
 
     def _detect_cam_layout(self) -> dict[str, object]:
@@ -1261,8 +1630,23 @@ def save_hf_model(
         "model_key": model_spec.key,
         "display_name": model_spec.display_name,
         "head_type": model_spec.head_type,
-        "readout_revision": READOUT_REVISION if model_spec.head_type == "revised_seedra" else None,
+        "readout_revision": readout_revision_for(model_spec),
         "include_p": model_spec.include_p,
+        **(
+            {
+                "local_quality": True,
+                "disabled_quality_paths": list(DISABLED_LOCAL_QUALITY_PATHS),
+            }
+            if model_spec.local_quality
+            else (
+                {
+                    "patch_quality": True,
+                    "disabled_quality_paths": list(DISABLED_PATCH_QUALITY_PATHS),
+                }
+                if model_spec.patch_quality
+                else {}
+            )
+        ),
         "residual_gates": (
             model.readout.effective_residual_gates() if model.readout is not None else None
         ),
@@ -1439,14 +1823,20 @@ class RgbPredictor:
         }
         if aux.get("residual_gates") is not None:
             result["residual_gates"] = {
-                a: float(v.detach().cpu().item()) for a, v in aux["residual_gates"].items()
+                a: (float(v.detach().cpu().item()) if v is not None else None)
+                for a, v in aux["residual_gates"].items()
             }
         if aux.get("photo_gates") is not None:
             pg = aux["photo_gates"][0].detach().cpu().tolist()
+            active_pg = aux.get("active_photo_gates") or {}
             result["photo_gates"] = {
-                a: float(pg[i]) for i, a in enumerate(self.cfg.model.attributes)
+                a: (None if active_pg.get(a) is False else float(pg[i]))
+                for i, a in enumerate(self.cfg.model.attributes)
             }
             result["photo_valid"] = bool(aux["photo_valid"][0].detach().cpu().item())
+        if self.model_spec.local_quality or self.model_spec.patch_quality:
+            result["readout_revision"] = readout_revision_for(self.model_spec)
+            result["disabled_quality_paths"] = list(disabled_quality_paths_for(self.model_spec))
         return result
 
 
@@ -1486,9 +1876,17 @@ __all__ = [
     "ALL_MODELS_BY_KEY",
     "CONTROL_MODELS_BY_KEY",
     "CONTROL_MODEL_SPECS",
+    "DISABLED_LOCAL_QUALITY_PATHS",
+    "DISABLED_PATCH_QUALITY_PATHS",
+    "EXPERIMENTAL_MODELS_BY_KEY",
+    "EXPERIMENTAL_MODEL_SPECS",
+    "LOCAL_QUALITY_READOUT_REVISION",
+    "LOCAL_QUALITY_TOKEN_NAMES",
     "MODELS_BY_KEY",
     "MODEL_KEYS",
     "MODEL_SPECS",
+    "PATCH_QUALITY_HIDDEN",
+    "PATCH_QUALITY_READOUT_REVISION",
     "PHOTO_GATE_HIDDEN",
     "READOUT_REVISION",
     "REGION_DERIVATION_NOTE",
@@ -1500,15 +1898,19 @@ __all__ = [
     "RgbModel",
     "RgbPredictor",
     "build_model_config",
+    "center_map_by_support",
     "count_bn_layers",
+    "disabled_quality_paths_for",
     "get_model_spec",
     "gradcam_bg_penalty_per_sample",
     "load_rgb_predictor",
     "mask_supervision_loss",
     "optimizer_for_rgb_model",
+    "readout_revision_for",
     "rgb_to_lab_hsv_stats",
     "save_hf_model",
     "soft_local_deviation",
     "soft_moments",
     "soft_tail_mean",
+    "weighted_lse_pool",
 ]

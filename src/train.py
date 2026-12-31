@@ -61,6 +61,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "  python src/train.py --quality-study --dry-run         Preview 224x224 quality-CF study & estimates\n"
         "  python src/train.py --balanced-quality                Launch/resume 6-fit colour-balanced quality-CF study\n"
         "  python src/train.py --balanced-quality --dry-run      Preview 18-run colour-balanced study & estimates\n"
+        "  python src/train.py --local-quality                   Launch/resume 3-fit local-quality SEEDRA study\n"
+        "  python src/train.py --local-quality --dry-run         Preview 3-fit local-quality study & 6 references\n"
+        "  python src/train.py --patch-quality                   Launch/resume 3-fit patch-quality SEEDRA study\n"
+        "  python src/train.py --patch-quality --dry-run         Preview 3-fit patch-quality study & 9 references\n"
+        "  python src/train.py --extra-train-manifest CSV --dry-run  Validate extra training CSV & preview weights\n"
     )
     parser = argparse.ArgumentParser(
         prog="src/train.py",
@@ -176,6 +181,24 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     run.add_argument(
+        "--local-quality",
+        action="store_true",
+        help=(
+            "Opt-in 3-fit 224x224 local-quality SEEDRA readout study (seeds 42-44; reuses 6 "
+            "unchanged original 224 SEEDRA & ConvNeXt-Tiny references; writes isolated outputs "
+            "under models/local_quality_224/ and results/local_quality_224/)"
+        ),
+    )
+    run.add_argument(
+        "--patch-quality",
+        action="store_true",
+        help=(
+            "Opt-in 3-fit 224x224 patch-scoring SEEDRA quality readout study (seeds 42-44; "
+            "reuses 9 unchanged original SEEDRA, local SEEDRA & ConvNeXt-Tiny references; "
+            "writes isolated outputs under models/patch_quality_224/ and results/patch_quality_224/)"
+        ),
+    )
+    run.add_argument(
         "--dry-run", action="store_true", help="Preview plan & weights without writing"
     )
     run.add_argument(
@@ -234,6 +257,43 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument(
         "--results-dir", type=Path, default=None, help="Override results output directory"
+    )
+
+    extra = parser.add_argument_group(
+        "Optional additional training manifest (training-only expansion; defaults unchanged)"
+    )
+    extra.add_argument(
+        "--extra-train-manifest",
+        type=Path,
+        default=None,
+        metavar="CSV",
+        help=(
+            "Optional CSV of additional training-only specimens (filename, specimen_id, lot_id, "
+            "session_id, quality, defect_reason, reviewer). Runs 6-fit 224x224 SEEDRA & "
+            "ConvNeXt-Tiny comparison (seeds 42-44) vs the 6 unchanged original 224 references."
+        ),
+    )
+    extra.add_argument(
+        "--extra-images-root",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="Optional root directory for relative image paths in --extra-train-manifest (default: CSV parent)",
+    )
+    extra.add_argument(
+        "--extra-cache-dir",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="Optional isolated cache directory for new photos (default: data/preprocessed/extra/<tag>)",
+    )
+    extra.add_argument(
+        "--prepare-extra-cache",
+        action="store_true",
+        help=(
+            "With --extra-train-manifest: run frozen native_union_v1 preprocessing for new photos "
+            "only into the isolated cache and report lot/session/grade/redness without training"
+        ),
     )
     return parser
 
@@ -330,15 +390,157 @@ def main(argv: list[str] | None = None) -> int:
             args.resolution_study,
             args.quality_study,
             args.balanced_quality,
+            args.local_quality,
+            args.patch_quality,
+            args.extra_train_manifest is not None,
         )
     )
     if opt_in_modes > 1:
         print(
             "error: cannot combine --verify-224, --hue-224, --resolution-study, "
-            "--quality-study, and --balanced-quality",
+            "--quality-study, --balanced-quality, --local-quality, --patch-quality, "
+            "and --extra-train-manifest",
             file=sys.stderr,
         )
         return 2
+
+    if args.extra_train_manifest is None and (
+        args.extra_images_root is not None
+        or args.extra_cache_dir is not None
+        or args.prepare_extra_cache
+    ):
+        print(
+            "error: --extra-images-root, --extra-cache-dir, and --prepare-extra-cache require "
+            "--extra-train-manifest",
+            file=sys.stderr,
+        )
+        return 2
+
+    if args.extra_train_manifest is not None:
+        if args.model != ["all"]:
+            print(
+                "error: --extra-train-manifest executes the locked 6-fit 224x224 comparison "
+                "(SEEDRA & ConvNeXt-Tiny, seeds 42-44); do not combine with --model",
+                file=sys.stderr,
+            )
+            return 2
+        from seedra.training.hue_followup import run_extra_train_workflow
+
+        policy = _policy_from_args(args)
+        try:
+            result = run_extra_train_workflow(
+                root,
+                args.extra_train_manifest,
+                policy=policy,
+                images_root=args.extra_images_root,
+                cache_dir=args.extra_cache_dir,
+                prepare_only=args.prepare_extra_cache,
+                dry_run=args.dry_run,
+                status_only=args.status,
+                smoke=args.smoke,
+                resume_only=args.resume,
+                evaluate_only=args.evaluate_only,
+                models_base=args.models_dir,
+                results_base=args.results_dir,
+            )
+        except KeyboardInterrupt:
+            print("Extra-train study interrupted cleanly at epoch boundary.", file=sys.stderr)
+            return 130
+        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2))
+        return 0
+
+    if args.patch_quality:
+        if args.model != ["all"]:
+            print(
+                "error: --patch-quality executes the locked 3-fit patch-quality SEEDRA queue; "
+                "do not combine with --model",
+                file=sys.stderr,
+            )
+            return 2
+        from seedra.training.hue_followup import (
+            PATCH_QUALITY_224_SPEC,
+            paired_study_status,
+            run_paired_study_queue,
+        )
+
+        policy = _policy_from_args(args, default_size=PATCH_QUALITY_224_SPEC.size)
+        try:
+            if args.status:
+                result = paired_study_status(
+                    root,
+                    PATCH_QUALITY_224_SPEC,
+                    policy=policy,
+                    models_base=args.models_dir,
+                    results_base=args.results_dir,
+                )
+            else:
+                result = run_paired_study_queue(
+                    root,
+                    PATCH_QUALITY_224_SPEC,
+                    policy=policy,
+                    dry_run=args.dry_run,
+                    smoke=args.smoke,
+                    resume_only=args.resume,
+                    evaluate_only=args.evaluate_only,
+                    models_base=args.models_dir,
+                    results_base=args.results_dir,
+                )
+        except KeyboardInterrupt:
+            print("Patch-quality study interrupted cleanly at epoch boundary.", file=sys.stderr)
+            return 130
+        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2))
+        return 0
+
+    if args.local_quality:
+        if args.model != ["all"]:
+            print(
+                "error: --local-quality executes the locked 3-fit local-quality SEEDRA queue; "
+                "do not combine with --model",
+                file=sys.stderr,
+            )
+            return 2
+        from seedra.training.hue_followup import (
+            LOCAL_QUALITY_224_SPEC,
+            paired_study_status,
+            run_paired_study_queue,
+        )
+
+        policy = _policy_from_args(args, default_size=LOCAL_QUALITY_224_SPEC.size)
+        try:
+            if args.status:
+                result = paired_study_status(
+                    root,
+                    LOCAL_QUALITY_224_SPEC,
+                    policy=policy,
+                    models_base=args.models_dir,
+                    results_base=args.results_dir,
+                )
+            else:
+                result = run_paired_study_queue(
+                    root,
+                    LOCAL_QUALITY_224_SPEC,
+                    policy=policy,
+                    dry_run=args.dry_run,
+                    smoke=args.smoke,
+                    resume_only=args.resume,
+                    evaluate_only=args.evaluate_only,
+                    models_base=args.models_dir,
+                    results_base=args.results_dir,
+                )
+        except KeyboardInterrupt:
+            print("Local-quality study interrupted cleanly at epoch boundary.", file=sys.stderr)
+            return 130
+        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2))
+        return 0
 
     if args.balanced_quality:
         if args.model != ["all"]:

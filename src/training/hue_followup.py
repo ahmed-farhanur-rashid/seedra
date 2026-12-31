@@ -53,14 +53,21 @@ from seedra.data.split_burst import (
 )
 from seedra.models.pins import PINS
 from seedra.models.revised_seedra import (
+    DISABLED_LOCAL_QUALITY_PATHS,
+    DISABLED_PATCH_QUALITY_PATHS,
+    LOCAL_QUALITY_READOUT_REVISION,
+    PATCH_QUALITY_READOUT_REVISION,
     READOUT_REVISION,
     RgbModel,
     build_model_config,
+    disabled_quality_paths_for,
     get_model_spec,
     gradcam_bg_penalty_per_sample,
     load_rgb_predictor,
     mask_supervision_loss,
     optimizer_for_rgb_model,
+    readout_revision_for,
+    weighted_lse_pool,
 )
 from seedra.schema import ATTRS, canonical, confined, file_hash, fingerprint, joint_id
 from seedra.training import runs
@@ -110,10 +117,16 @@ HUE_CAMPAIGN_ID = "seedra_224_hue_followup_v1"
 RESOLUTION_384_CAMPAIGN_ID = "seedra_384_resolution_v1"
 QUALITY_224_CAMPAIGN_ID = "seedra_224_quality_cf_v1"
 BALANCED_QUALITY_224_CAMPAIGN_ID = "seedra_224_balanced_quality_cf_v1"
+EXTRA_TRAIN_224_CAMPAIGN_ID = "seedra_224_extra_train_v1"
+LOCAL_QUALITY_224_CAMPAIGN_ID = "seedra_224_local_quality_v1"
+PATCH_QUALITY_224_CAMPAIGN_ID = "seedra_224_patch_quality_v1"
 EXPECTED_VERIFICATION_CODE_DIGEST = (
     "58b68239b29d5e7b5eea2065dcf99bcad09ad41d4a9eba5615b76034255d1198"
 )
 EXPECTED_QUALITY_CF_CODE_DIGEST = "6acdb7123cc1e4007c40ce8db707c2522e052408321bae25d9e7fd94a5dfc01b"
+EXPECTED_LOCAL_QUALITY_CODE_DIGEST = (
+    "996d1a6b006737f2f841327e8dbe89d39ac7cd30c76bfb693e50b029cd2c4abd"
+)
 HUE_FOLLOWUP_DEG = 60.92
 HUE_FOLLOWUP_RULE = (
     "Label-independent training-only shortest signed angular distance between median CIE Lab hue "
@@ -195,6 +208,81 @@ QUALITY_CONTRASTS: tuple[tuple[str, str, str, str], ...] = (
     ),
 )
 
+PATCH_QUALITY_CONTRASTS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "patch_quality_minus_seedra_ref",
+        "seedra_patch_quality_224",
+        "seedra_ref",
+        "SEEDRA Patch-Quality − SEEDRA Orig",
+    ),
+    (
+        "patch_quality_minus_local_quality_ref",
+        "seedra_patch_quality_224",
+        "seedra_local_quality_ref",
+        "SEEDRA Patch-Quality − SEEDRA Local-Quality",
+    ),
+    (
+        "patch_quality_minus_convnext_tiny_ref",
+        "seedra_patch_quality_224",
+        "convnext_tiny_ref",
+        "SEEDRA Patch-Quality − ConvNeXt-Tiny Orig",
+    ),
+    (
+        "seedra_ref_minus_convnext_tiny_ref",
+        "seedra_ref",
+        "convnext_tiny_ref",
+        "SEEDRA Orig − ConvNeXt-Tiny Orig",
+    ),
+)
+
+LOCAL_QUALITY_CONTRASTS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "local_quality_minus_seedra_ref",
+        "seedra_local_quality_224",
+        "seedra_ref",
+        "SEEDRA Local-Quality − SEEDRA Orig",
+    ),
+    (
+        "local_quality_minus_convnext_tiny_ref",
+        "seedra_local_quality_224",
+        "convnext_tiny_ref",
+        "SEEDRA Local-Quality − ConvNeXt-Tiny Orig",
+    ),
+    (
+        "seedra_ref_minus_convnext_tiny_ref",
+        "seedra_ref",
+        "convnext_tiny_ref",
+        "SEEDRA Orig − ConvNeXt-Tiny Orig",
+    ),
+)
+
+PATCH_QUALITY_CONTRASTS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "patch_quality_minus_seedra_ref",
+        "seedra_patch_quality_224",
+        "seedra_ref",
+        "SEEDRA Patch-Quality − SEEDRA Orig",
+    ),
+    (
+        "patch_quality_minus_local_quality_ref",
+        "seedra_patch_quality_224",
+        "seedra_local_quality_ref",
+        "SEEDRA Patch-Quality − SEEDRA Local-Quality",
+    ),
+    (
+        "patch_quality_minus_convnext_tiny_ref",
+        "seedra_patch_quality_224",
+        "convnext_tiny_ref",
+        "SEEDRA Patch-Quality − ConvNeXt-Tiny Orig",
+    ),
+    (
+        "seedra_ref_minus_convnext_tiny_ref",
+        "seedra_ref",
+        "convnext_tiny_ref",
+        "SEEDRA Orig − ConvNeXt-Tiny Orig",
+    ),
+)
+
 BALANCED_QUALITY_CONTRASTS: tuple[tuple[str, str, str, str], ...] = (
     (
         "seedra_balanced_minus_seedra_prev_cf",
@@ -234,6 +322,108 @@ BALANCED_QUALITY_CONTRASTS: tuple[tuple[str, str, str, str], ...] = (
     ),
 )
 
+EXTRA_TRAIN_CONTRASTS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "seedra_extra_minus_seedra_ref",
+        "seedra_extra",
+        "seedra_ref",
+        "SEEDRA + Extra − SEEDRA Orig",
+    ),
+    (
+        "convnext_tiny_extra_minus_convnext_tiny_ref",
+        "convnext_tiny_extra",
+        "convnext_tiny_ref",
+        "ConvNeXt-Tiny + Extra − ConvNeXt-Tiny Orig",
+    ),
+    (
+        "seedra_extra_minus_convnext_tiny_extra",
+        "seedra_extra",
+        "convnext_tiny_extra",
+        "SEEDRA + Extra − ConvNeXt-Tiny + Extra",
+    ),
+    (
+        "seedra_ref_minus_convnext_tiny_ref",
+        "seedra_ref",
+        "convnext_tiny_ref",
+        "SEEDRA Orig − ConvNeXt-Tiny Orig",
+    ),
+)
+
+PATCH_QUALITY_CONTRASTS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "patch_quality_minus_seedra_ref",
+        "seedra_patch_quality_224",
+        "seedra_ref",
+        "SEEDRA Patch-Quality − SEEDRA Orig",
+    ),
+    (
+        "patch_quality_minus_local_quality_ref",
+        "seedra_patch_quality_224",
+        "seedra_local_quality_ref",
+        "SEEDRA Patch-Quality − SEEDRA Local-Quality",
+    ),
+    (
+        "patch_quality_minus_convnext_tiny_ref",
+        "seedra_patch_quality_224",
+        "convnext_tiny_ref",
+        "SEEDRA Patch-Quality − ConvNeXt-Tiny Orig",
+    ),
+    (
+        "seedra_ref_minus_convnext_tiny_ref",
+        "seedra_ref",
+        "convnext_tiny_ref",
+        "SEEDRA Orig − ConvNeXt-Tiny Orig",
+    ),
+)
+
+LOCAL_QUALITY_CONTRASTS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "local_quality_minus_seedra_ref",
+        "seedra_local_quality_224",
+        "seedra_ref",
+        "SEEDRA Local-Quality − SEEDRA Orig",
+    ),
+    (
+        "local_quality_minus_convnext_tiny_ref",
+        "seedra_local_quality_224",
+        "convnext_tiny_ref",
+        "SEEDRA Local-Quality − ConvNeXt-Tiny Orig",
+    ),
+    (
+        "seedra_ref_minus_convnext_tiny_ref",
+        "seedra_ref",
+        "convnext_tiny_ref",
+        "SEEDRA Orig − ConvNeXt-Tiny Orig",
+    ),
+)
+
+PATCH_QUALITY_CONTRASTS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "patch_quality_minus_seedra_ref",
+        "seedra_patch_quality_224",
+        "seedra_ref",
+        "SEEDRA Patch-Quality − SEEDRA Orig",
+    ),
+    (
+        "patch_quality_minus_local_quality_ref",
+        "seedra_patch_quality_224",
+        "seedra_local_quality_ref",
+        "SEEDRA Patch-Quality − SEEDRA Local-Quality",
+    ),
+    (
+        "patch_quality_minus_convnext_tiny_ref",
+        "seedra_patch_quality_224",
+        "convnext_tiny_ref",
+        "SEEDRA Patch-Quality − ConvNeXt-Tiny Orig",
+    ),
+    (
+        "seedra_ref_minus_convnext_tiny_ref",
+        "seedra_ref",
+        "convnext_tiny_ref",
+        "SEEDRA Orig − ConvNeXt-Tiny Orig",
+    ),
+)
+
 
 @dataclass(frozen=True)
 class PairedStudySpec:
@@ -256,12 +446,15 @@ class PairedStudySpec:
     quality_cf_chroma: bool = False
     quality_cf_donor_sampling: str = "uniform"
     include_prev_quality_cf_refs: bool = False
+    include_local_quality_refs: bool = False
     prev_cf_suffix: str = "prev_cf"
     figure_prefix: str = "resolution"
     study_short: str = "384"
     ref_short: str = "224"
     study_plot_title: str = "224 px vs 384 px"
     interaction_short: str = "(S384−S224) − (C384−C224)"
+    fit_arms: tuple[str, ...] = HUE_FOLLOWUP_ARMS
+    check_practical_target: bool = False
 
     def augment_policy(self) -> AugmentPolicy:
         return AugmentPolicy(
@@ -378,6 +571,105 @@ BALANCED_QUALITY_224_SPEC = PairedStudySpec(
 )
 
 
+def make_extra_train_study_spec(tag: str) -> PairedStudySpec:
+    """Build the locked 6-fit 224x224 study spec for an optional additional training manifest."""
+    return PairedStudySpec(
+        campaign_id=EXTRA_TRAIN_224_CAMPAIGN_ID,
+        cli_flag="--extra-train-manifest",
+        study_suffix="extra",
+        ref_suffix="ref",
+        study_label="+ Extra (224)",
+        ref_label="Orig (224)",
+        size=DEFAULT_SIZE,
+        fg_hue_lab_deg=None,
+        default_models_rel=f"models/extra_train_224/{tag}",
+        default_results_rel=f"results/extra_train_224/{tag}",
+        default_zip_rel=f"no-upload/seedra-224-extra-train-{tag}-review.zip",
+        lock_name=".extra_train_224.lock",
+        settings_name="extra_train_study_settings.json",
+        report_title=(
+            f"SEEDRA — 224×224 Expanded Training Pool Comparison Report ({tag}, "
+            "Development Validation)"
+        ),
+        include_interaction=True,
+        contrasts=EXTRA_TRAIN_CONTRASTS,
+        quality_cf_chroma=False,
+        quality_cf_donor_sampling="uniform",
+        include_prev_quality_cf_refs=False,
+        figure_prefix="extra_train",
+        study_short="+Extra",
+        ref_short="Orig 224",
+        study_plot_title="224 px Original vs Expanded Training Pool",
+        interaction_short="(S_Ext−S_Orig) − (C_Ext−C_Orig)",
+    )
+
+
+LOCAL_QUALITY_224_SPEC = PairedStudySpec(
+    campaign_id=LOCAL_QUALITY_224_CAMPAIGN_ID,
+    cli_flag="--local-quality",
+    study_suffix="224",
+    ref_suffix="ref",
+    study_label="Local-Quality (224)",
+    ref_label="Orig (224)",
+    size=DEFAULT_SIZE,
+    fg_hue_lab_deg=None,
+    default_models_rel="models/local_quality_224",
+    default_results_rel="results/local_quality_224",
+    default_zip_rel="no-upload/seedra-224-local-quality-review.zip",
+    lock_name=".local_quality_224.lock",
+    settings_name="local_quality_study_settings.json",
+    report_title=(
+        "SEEDRA — 224×224 Local-Quality Readout Comparison Report (Development Validation)"
+    ),
+    include_interaction=False,
+    contrasts=LOCAL_QUALITY_CONTRASTS,
+    quality_cf_chroma=False,
+    quality_cf_donor_sampling="uniform",
+    include_prev_quality_cf_refs=False,
+    figure_prefix="local_quality",
+    study_short="Local-Qual",
+    ref_short="Orig 224",
+    study_plot_title="224 px Original SEEDRA & ConvNeXt-Tiny vs Local-Quality SEEDRA",
+    interaction_short="",
+    fit_arms=("seedra_local_quality",),
+    check_practical_target=True,
+)
+
+PATCH_QUALITY_224_SPEC = PairedStudySpec(
+    campaign_id=PATCH_QUALITY_224_CAMPAIGN_ID,
+    cli_flag="--patch-quality",
+    study_suffix="224",
+    ref_suffix="ref",
+    study_label="Patch-Quality (224)",
+    ref_label="Orig (224)",
+    size=DEFAULT_SIZE,
+    fg_hue_lab_deg=None,
+    default_models_rel="models/patch_quality_224",
+    default_results_rel="results/patch_quality_224",
+    default_zip_rel="no-upload/seedra-224-patch-quality-review.zip",
+    lock_name=".patch_quality_224.lock",
+    settings_name="patch_quality_study_settings.json",
+    report_title=(
+        "SEEDRA — 224×224 Patch-Quality Readout Comparison Report (Development Validation)"
+    ),
+    include_interaction=False,
+    contrasts=PATCH_QUALITY_CONTRASTS,
+    quality_cf_chroma=False,
+    quality_cf_donor_sampling="uniform",
+    include_prev_quality_cf_refs=False,
+    include_local_quality_refs=True,
+    figure_prefix="patch_quality",
+    study_short="Patch-Qual",
+    ref_short="Orig 224",
+    study_plot_title=(
+        "224 px Original SEEDRA, ConvNeXt-Tiny & Local-Quality vs Patch-Quality SEEDRA"
+    ),
+    interaction_short="",
+    fit_arms=("seedra_patch_quality",),
+    check_practical_target=True,
+)
+
+
 @dataclass(frozen=True)
 class HueFollowupSlot:
     slot_order: int
@@ -400,6 +692,19 @@ HUE_FIT_SLOTS: tuple[HueFollowupSlot, ...] = (
     HueFollowupSlot(6, "convnext_tiny", 44),
 )
 
+
+def _study_slots(study: PairedStudySpec) -> tuple[HueFollowupSlot, ...]:
+    if study.fit_arms == HUE_FOLLOWUP_ARMS:
+        return HUE_FIT_SLOTS
+    slots: list[HueFollowupSlot] = []
+    order = 0
+    for sd in VERIFICATION_SEEDS:
+        for arm in study.fit_arms:
+            order += 1
+            slots.append(HueFollowupSlot(order, arm, sd))
+    return tuple(slots)
+
+
 _PROTECTED_ROOT_MODELS = (
     "models",
     "models/verification_224",
@@ -407,6 +712,8 @@ _PROTECTED_ROOT_MODELS = (
     "models/resolution_384",
     "models/quality_224",
     "models/balanced_quality_224",
+    "models/local_quality_224",
+    "models/patch_quality_224",
 )
 _PROTECTED_ROOT_RESULTS = (
     "results",
@@ -415,6 +722,8 @@ _PROTECTED_ROOT_RESULTS = (
     "results/resolution_384",
     "results/quality_224",
     "results/balanced_quality_224",
+    "results/local_quality_224",
+    "results/patch_quality_224",
 )
 _PROTECTED_ZIPS = (
     "no-upload/seedra-224-review.zip",
@@ -423,6 +732,8 @@ _PROTECTED_ZIPS = (
     "no-upload/seedra-384-resolution-review.zip",
     "no-upload/seedra-224-quality-review.zip",
     "no-upload/seedra-224-balanced-quality-review.zip",
+    "no-upload/seedra-224-local-quality-review.zip",
+    "no-upload/seedra-224-patch-quality-review.zip",
 )
 
 
@@ -763,6 +1074,119 @@ def verify_quality_cf_reference_slot(
     }
 
 
+def verify_local_quality_reference_slot(
+    root: Path,
+    seed: int,
+    *,
+    expected_val_ids: set[str] | None = None,
+    verify_ckpt_hash: bool = True,
+) -> dict[str, object]:
+    """Strictly read-only integrity check of one saved local-quality SEEDRA 224 reference."""
+    root = Path(root).resolve()
+    arm_key = "seedra_local_quality"
+    res_dir = confined(root, f"results/local_quality_224/seed_{seed}/{arm_key}")
+    hf_dir = confined(root, f"models/local_quality_224/seed_{seed}/{arm_key}")
+    best_pt = hf_dir / "checkpoints/best.pt"
+    errors: list[str] = []
+
+    for req in (
+        res_dir / "state.json",
+        res_dir / "metadata.json",
+        res_dir / "artifacts.json",
+        res_dir / "val_metrics.json",
+        res_dir / "history.json",
+        best_pt,
+    ):
+        if not req.is_file():
+            errors.append(f"missing local-quality reference file: {req.relative_to(root)}")
+    if errors:
+        return {
+            "ok": False,
+            "ref_tier": "local_quality_224",
+            "arm_key": arm_key,
+            "seed": seed,
+            "errors": errors,
+        }
+
+    state = json.loads((res_dir / "state.json").read_text())
+    meta = json.loads((res_dir / "metadata.json").read_text())
+    arts = json.loads((res_dir / "artifacts.json").read_text())
+    val_doc = json.loads((res_dir / "val_metrics.json").read_text())
+    ident = meta.get("identity", {})
+    tr_d = ident.get("config", {}).get("training", {})
+    dt_d = ident.get("config", {}).get("data", {})
+    tp_d = ident.get("training_policy", {})
+    aug_d = tp_d.get("augment", {})
+    pin = PINS["convnext_tiny"]
+
+    if state.get("status") != "completed":
+        errors.append(f"local-quality reference not completed: {state.get('status')!r}")
+    if ident.get("campaign") != LOCAL_QUALITY_224_CAMPAIGN_ID:
+        errors.append(
+            f"unexpected campaign {ident.get('campaign')!r} != {LOCAL_QUALITY_224_CAMPAIGN_ID!r}"
+        )
+    if ident.get("code_digest") != EXPECTED_LOCAL_QUALITY_CODE_DIGEST:
+        errors.append(
+            f"unexpected code_digest {ident.get('code_digest')!r} != "
+            f"{EXPECTED_LOCAL_QUALITY_CODE_DIGEST!r}"
+        )
+    if ident.get("readout_revision") != LOCAL_QUALITY_READOUT_REVISION:
+        errors.append(f"unexpected readout_revision: {ident.get('readout_revision')!r}")
+    if ident.get("model", {}).get("key") != arm_key or not ident.get("model", {}).get(
+        "local_quality"
+    ):
+        errors.append("local-quality model spec mismatch")
+    if ident.get("split_fingerprint") != SPLIT_FINGERPRINT:
+        errors.append("split_fingerprint mismatch")
+    if ident.get("native_cache") != NATIVE_INDEX_SHA256:
+        errors.append("native_cache mismatch")
+    if ident.get("weights_revision") != pin.revision or ident.get("weights_sha256") != pin.sha256:
+        errors.append("encoder weight pin mismatch")
+    if dt_d.get("size") != DEFAULT_SIZE or tr_d.get("seed") != seed:
+        errors.append(f"size/seed mismatch: size={dt_d.get('size')} seed={tr_d.get('seed')}")
+    if not tp_d.get("class_weights"):
+        errors.append("local-quality reference missing class_weights=True")
+    if aug_d.get("fg_hue_lab_deg") is not None or aug_d.get("quality_cf_chroma"):
+        errors.append("local-quality reference unexpectedly used colour-transfer augmentation")
+
+    best_sha = arts.get("best")
+    if verify_ckpt_hash and file_hash(best_pt) != best_sha:
+        errors.append("best.pt SHA-256 mismatch")
+    if (
+        val_doc.get("best_sha256") != best_sha
+        or val_doc.get("split_fingerprint") != SPLIT_FINGERPRINT
+    ):
+        errors.append("val_metrics.json digest/split mismatch")
+    recs = val_doc.get("records") or []
+    if len(recs) != TARGET_VAL:
+        errors.append(f"val_metrics.json has {len(recs)} records != {TARGET_VAL}")
+    elif expected_val_ids is not None and {str(r["sample_id"]) for r in recs} != expected_val_ids:
+        errors.append("val_metrics.json sample_id mismatch")
+
+    return {
+        "ok": not errors,
+        "ref_tier": "local_quality_224",
+        "arm_key": arm_key,
+        "seed": seed,
+        "size": DEFAULT_SIZE,
+        "mode": "reuse_local_quality_reference",
+        "run_id": meta.get("id"),
+        "campaign": ident.get("campaign"),
+        "code_digest": ident.get("code_digest"),
+        "best_epoch": state.get("best_epoch"),
+        "epochs_completed": state.get("epochs_completed"),
+        "best_sha256": best_sha,
+        "val_macro_f1": round(float(val_doc["metrics"]["joint"]["macro_f1_all"]), 6),
+        "val_accuracy": round(float(val_doc["metrics"]["joint"]["accuracy"]), 6),
+        "val_nll": round(float(val_doc["metrics"]["joint"]["calibration"]["nll"]), 6),
+        "val_correct": int(val_doc["correct"]),
+        "results_dir": str(res_dir.relative_to(root)),
+        "hf_model_dir": str(hf_dir.relative_to(root)),
+        "results_dir_abs": str(res_dir),
+        "errors": errors,
+    }
+
+
 def _verify_study_references(
     root: Path,
     study: PairedStudySpec,
@@ -770,7 +1194,7 @@ def _verify_study_references(
     expected_val_ids: set[str] | None = None,
     verify_ckpt_hash: bool = True,
 ) -> list[dict[str, object]]:
-    """Verify all read-only historical references for a study (6 orig, or 12 orig + prev CF)."""
+    """Verify all read-only historical references (6 orig, 9 with local-quality, or 12 with prev CF)."""
     refs: list[dict[str, object]] = []
     for sd in VERIFICATION_SEEDS:
         for arm in HUE_FOLLOWUP_ARMS:
@@ -790,6 +1214,16 @@ def _verify_study_references(
                         verify_ckpt_hash=verify_ckpt_hash,
                     )
                 )
+    if study.include_local_quality_refs:
+        for sd in VERIFICATION_SEEDS:
+            refs.append(
+                verify_local_quality_reference_slot(
+                    root,
+                    sd,
+                    expected_val_ids=expected_val_ids,
+                    verify_ckpt_hash=verify_ckpt_hash,
+                )
+            )
     return refs
 
 
@@ -804,8 +1238,9 @@ def _check_study_slot_status(
     manifest_sha: str,
     split_fp: str,
     index_fp: str,
+    extra_train_identity: dict[str, object] | None = None,
 ) -> dict[str, object]:
-    spec = get_model_spec(slot.arm_key)
+    spec = get_model_spec(slot.arm_key, include_controls=True)
     pol = _slot_policy(base_policy, study, slot.seed)
     m_base = s_models_root / f"seed_{slot.seed}"
     r_base = s_results_root / f"seed_{slot.seed}"
@@ -834,7 +1269,15 @@ def _check_study_slot_status(
         pretrained=True,
     )
     expected_ident = _model_identity(
-        root, cfg, spec, pol, manifest_sha, split_fp, index_fp, campaign_id=study.campaign_id
+        root,
+        cfg,
+        spec,
+        pol,
+        manifest_sha,
+        split_fp,
+        index_fp,
+        campaign_id=study.campaign_id,
+        extra_train=extra_train_identity,
     )
 
     guard_error: str | None = None
@@ -906,6 +1349,7 @@ def estimate_paired_study_runtime(
     study: PairedStudySpec,
     *,
     measured_sec_per_epoch: dict[str, float] | None = None,
+    extra_train_count: int = 0,
 ) -> dict[str, object]:
     """Estimate wall-clock runtime for the 6 fits from measured reference logs or 384 throughput."""
     root = Path(root).resolve()
@@ -941,16 +1385,20 @@ def estimate_paired_study_runtime(
     # native-PNG decode + CPU aug): ~1.10-1.13x (81.5-82.2 s/ep SEEDRA, 59.7-60.9 s/ep ConvNeXt).
     # Paired quality-CF runs ~35% extra forward/backward images per epoch (~1.15x fallback until smoke).
     area_scale = (study.size / 224.0) ** 2
+    data_scale = (TARGET_TRAIN + max(0, int(extra_train_count))) / float(TARGET_TRAIN)
     if study.size != 224:
-        default_scale = min(area_scale, 1.12)
+        default_scale = min(area_scale, 1.12) * data_scale
     elif study.quality_cf_chroma:
-        default_scale = 1.15
+        default_scale = 1.15 * data_scale
     else:
-        default_scale = 1.0
-    s_spe = (
-        float(measured_sec_per_epoch["seedra"])
-        if measured_sec_per_epoch and "seedra" in measured_sec_per_epoch
-        else round(s_ref["mean_sec_per_epoch"] * default_scale, 2)
+        default_scale = data_scale
+    s_spe = next(
+        (
+            float(measured_sec_per_epoch[k])
+            for k in ("seedra_patch_quality", "seedra_local_quality", "seedra")
+            if measured_sec_per_epoch and k in measured_sec_per_epoch
+        ),
+        round(s_ref["mean_sec_per_epoch"] * default_scale, 2),
     )
     b_spe = (
         float(measured_sec_per_epoch["convnext_tiny"])
@@ -958,22 +1406,29 @@ def estimate_paired_study_runtime(
         else round(b_ref["mean_sec_per_epoch"] * default_scale, 2)
     )
     eval_diag_per_fit = 150.0 if study.size == 224 else 300.0
+    slots = _study_slots(study)
+    n_s = sum(1 for sl in slots if sl.arm_key.startswith("seedra"))
+    n_b = sum(1 for sl in slots if sl.arm_key == "convnext_tiny")
 
-    low_s = 3 * (16 * s_spe + 15 * b_spe) + 6 * (0.8 * eval_diag_per_fit)
+    low_s = n_s * 16 * s_spe + n_b * 15 * b_spe + len(slots) * (0.8 * eval_diag_per_fit)
     mid_s = (
-        3 * (s_ref["mean_epochs_observed"] * s_spe + b_ref["mean_epochs_observed"] * b_spe)
-        + 6 * eval_diag_per_fit
+        n_s * s_ref["mean_epochs_observed"] * s_spe
+        + n_b * b_ref["mean_epochs_observed"] * b_spe
+        + len(slots) * eval_diag_per_fit
     )
-    high_s = 3 * (42 * s_spe + 45 * b_spe) + 6 * (1.3 * eval_diag_per_fit)
+    high_s = n_s * 42 * s_spe + n_b * 45 * b_spe + len(slots) * (1.3 * eval_diag_per_fit)
+    proj_map = {
+        arm: round(s_spe if arm.startswith("seedra") else b_spe, 2) for arm in study.fit_arms
+    }
     return {
         "basis": (
             "measured_end_to_end_smoke_throughput"
             if measured_sec_per_epoch
             else "measured_224_reference_logs_scaled"
         ),
-        "projected_sec_per_epoch": {"seedra": round(s_spe, 2), "convnext_tiny": round(b_spe, 2)},
+        "projected_sec_per_epoch": proj_map,
         "measured_reference_3seed": {"seedra": s_ref, "convnext_tiny": b_ref},
-        "new_fits_count": len(HUE_FIT_SLOTS),
+        "new_fits_count": len(slots),
         "estimated_total_hours_central": round(mid_s / 3600.0, 2),
         "estimated_total_hours_range": [round(low_s / 3600.0, 2), round(high_s / 3600.0, 2)],
         "estimated_total_minutes_central": round(mid_s / 60.0, 1),
@@ -993,6 +1448,8 @@ def _check_active_writers(root: Path, study: PairedStudySpec) -> None:
         "results/resolution_384/.resolution_384.lock",
         "results/quality_224/.quality_224.lock",
         "results/balanced_quality_224/.balanced_quality_224.lock",
+        "results/local_quality_224/.local_quality_224.lock",
+        "results/patch_quality_224/.patch_quality_224.lock",
     ]
     own_rel = f"{study.default_results_rel}/{study.lock_name}"
     for rel in locks:
@@ -1179,16 +1636,29 @@ def _extract_quality_cf_summary(
     }
 
 
-def _extract_run_compute(res_dir: Path, arm_key: str) -> dict[str, object]:
+def _extract_run_compute(
+    res_dir: Path, arm_key: str, *, best_epoch: int | None = None
+) -> dict[str, object]:
     hp = res_dir / "history.json"
+    if arm_key == "seedra_patch_quality":
+        total_p, trainable_p = 28_972_884, 28_897_039
+    elif arm_key == "seedra_local_quality":
+        total_p, trainable_p = 28_923_603, 28_922_064
+    elif arm_key.startswith("seedra"):
+        total_p, trainable_p = 28_923_603, 28_923_603
+    else:
+        total_p, trainable_p = 27_824_742, 27_824_742
     out: dict[str, object] = {
         "epochs_completed": None,
+        "steps_per_epoch": None,
+        "total_optimizer_steps": None,
+        "best_epoch_optimizer_steps": None,
         "train_seconds": None,
         "peak_alloc_vram_gib": None,
         "peak_reserved_vram_gib": None,
         "mean_train_samples_per_sec": None,
-        "total_params": 28_923_603 if arm_key == "seedra" else 27_824_742,
-        "trainable_params": 28_923_603 if arm_key == "seedra" else 27_824_742,
+        "total_params": total_p,
+        "trainable_params": trainable_p,
     }
     if not hp.is_file():
         return out
@@ -1196,6 +1666,16 @@ def _extract_run_compute(res_dir: Path, arm_key: str) -> dict[str, object]:
     if not hist:
         return out
     out["epochs_completed"] = len(hist)
+    ep_steps = [
+        int(h["train"]["optimizer_steps"])
+        for h in hist
+        if h.get("train", {}).get("optimizer_steps") is not None
+    ]
+    if ep_steps:
+        out["steps_per_epoch"] = ep_steps[0]
+        out["total_optimizer_steps"] = sum(ep_steps)
+        if best_epoch is not None and best_epoch > 0:
+            out["best_epoch_optimizer_steps"] = sum(ep_steps[: min(best_epoch, len(ep_steps))])
     out["train_seconds"] = round(sum(float(h.get("seconds", 0.0)) for h in hist), 1)
     allocs = [h["train"].get("peak_cuda_bytes") for h in hist if h["train"].get("peak_cuda_bytes")]
     resvs = [
@@ -1230,6 +1710,7 @@ def build_paired_study_report_and_zip(
     s_results_root: Path,
     out_zip: Path,
     donor_exposure_audit: dict[str, object] | None = None,
+    extra_train_report: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Generate consolidated REPORT.md, summary.{json,csv}, grayscale figures, and review ZIP."""
     root = Path(root).resolve()
@@ -1244,15 +1725,20 @@ def build_paired_study_report_and_zip(
             study.arm_tag_ref("convnext_tiny"),
             study.arm_tag_prev_cf("seedra"),
             study.arm_tag_prev_cf("convnext_tiny"),
-            study.arm_tag_study("seedra"),
-            study.arm_tag_study("convnext_tiny"),
+            *(study.arm_tag_study(a) for a in study.fit_arms),
+        )
+    elif study.include_local_quality_refs:
+        arm_tags = (
+            study.arm_tag_ref("seedra"),
+            study.arm_tag_ref("convnext_tiny"),
+            study.arm_tag_ref("seedra_local_quality"),
+            *(study.arm_tag_study(a) for a in study.fit_arms),
         )
     else:
         arm_tags = (
             study.arm_tag_ref("seedra"),
             study.arm_tag_ref("convnext_tiny"),
-            study.arm_tag_study("seedra"),
-            study.arm_tag_study("convnext_tiny"),
+            *(study.arm_tag_study(a) for a in study.fit_arms),
         )
     ordered_keys = [(a, s) for a in arm_tags for s in VERIFICATION_SEEDS if (a, s) in evals_by_tag]
     ref_recs = sorted(evals_by_tag[ordered_keys[0]]["records"], key=lambda x: str(x["sample_id"]))
@@ -1272,13 +1758,26 @@ def build_paired_study_report_and_zip(
     }
     per_run_details: dict[str, dict[str, object]] = {}
     run_rows: list[dict[str, object]] = []
+    unrounded_by_arm: dict[str, list[dict[str, float]]] = {a: [] for a in arm_tags}
 
     for arm_tag, sd in ordered_keys:
         ev = evals_by_tag[(arm_tag, sd)]
         prov = prov_by_tag.get((arm_tag, sd), {})
         res_dir_abs = Path(prov["results_dir_abs"]) if prov.get("results_dir_abs") else None
-        arm_base = "seedra" if arm_tag.startswith("seedra") else "convnext_tiny"
-        comp = _extract_run_compute(res_dir_abs, arm_base) if res_dir_abs else {}
+        arm_base = (
+            "seedra_patch_quality"
+            if arm_tag.startswith("seedra_patch_quality")
+            else (
+                "seedra_local_quality"
+                if arm_tag.startswith("seedra_local_quality")
+                else ("seedra" if arm_tag.startswith("seedra") else "convnext_tiny")
+            )
+        )
+        comp = (
+            _extract_run_compute(res_dir_abs, arm_base, best_epoch=int(ev["best_epoch"]))
+            if res_dir_abs
+            else {}
+        )
 
         recs = sorted(ev["records"], key=lambda x: str(x["sample_id"]))
         if [str(x["sample_id"]) for x in recs] != sids_ref:
@@ -1347,7 +1846,20 @@ def build_paired_study_report_and_zip(
         red_s = strata_by_arm_seed["c2_red_a_gt_20"][arm_tag][-1]
         nonred_s = strata_by_arm_seed["c2_nonred_a_le_20"][arm_tag][-1]
         c3_red_s = strata_by_arm_seed["c3_red_a_gt_20"][arm_tag][-1]
+        bg11_s = strata_by_arm_seed["bg11_c4_n104"][arm_tag][-1]
         rem_s = strata_by_arm_seed["remaining_non_red_usta"][arm_tag][-1]
+        unrounded_by_arm[arm_tag].append(
+            {
+                "seed": float(sd),
+                "accuracy": float(j["accuracy"]),
+                "macro_f1": float(j["macro_f1_all"]),
+                "false_good_rate": float(fg_rate),
+                "false_good": float(fg_n),
+                "false_bad_rate": float(fb_rate),
+                "false_bad": float(fb_n),
+                "quality_auc": float(qual_auc) if qual_auc is not None else float("nan"),
+            }
+        )
 
         ref_res_abs = None
         if study.quality_cf_chroma and arm_tag in (
@@ -1397,6 +1909,9 @@ def build_paired_study_report_and_zip(
                 "mode": prov.get("mode", "fit"),
                 "best_epoch": int(ev["best_epoch"]),
                 "epochs_completed": comp.get("epochs_completed"),
+                "steps_per_epoch": comp.get("steps_per_epoch"),
+                "total_optimizer_steps": comp.get("total_optimizer_steps"),
+                "best_epoch_optimizer_steps": comp.get("best_epoch_optimizer_steps"),
                 "macro_f1": round(float(j["macro_f1_all"]), 6),
                 "accuracy": round(float(j["accuracy"]), 6),
                 "balanced_accuracy": round(float(j["balanced_accuracy"]), 6),
@@ -1429,6 +1944,7 @@ def build_paired_study_report_and_zip(
                 "bg13_red_p_bad": round(float(red_s["mean_p_bad"]), 6),
                 "c2_nonred_correct_of_49": int(nonred_s["correct"]),
                 "c3_red_correct_of_81": int(c3_red_s["correct"]),
+                "bg11_correct_of_104": int(bg11_s["correct"]),
                 "remaining_non_red_usta_acc": round(float(rem_s["accuracy"]), 6),
                 "train_seconds": comp.get("train_seconds"),
                 "peak_alloc_vram_gib": comp.get("peak_alloc_vram_gib"),
@@ -1483,6 +1999,7 @@ def build_paired_study_report_and_zip(
                     "bg13_red_correct_of_48",
                     "c2_nonred_correct_of_49",
                     "c3_red_correct_of_81",
+                    "bg11_correct_of_104",
                     "remaining_non_red_usta_acc",
                     "train_seconds",
                     "peak_alloc_vram_gib",
@@ -1711,6 +2228,82 @@ def build_paired_study_report_and_zip(
         else None
     )
 
+    practical_target_doc: dict[str, object] | None = None
+    if study.check_practical_target and len(study.fit_arms) == 1:
+        new_tag = study.arm_tag_study(study.fit_arms[0])
+        ref_tag = study.arm_tag_ref("seedra")
+        new_u = unrounded_by_arm.get(new_tag) or []
+        ref_u = unrounded_by_arm.get(ref_tag) or []
+        if new_u and ref_u:
+            mean_acc_new = float(np.mean([x["accuracy"] for x in new_u]))
+            mean_acc_ref = float(np.mean([x["accuracy"] for x in ref_u]))
+            mean_f1_new = float(np.mean([x["macro_f1"] for x in new_u]))
+            mean_f1_ref = float(np.mean([x["macro_f1"] for x in ref_u]))
+            mean_fg_new = float(np.mean([x["false_good_rate"] for x in new_u]))
+            mean_fg_ref = float(np.mean([x["false_good_rate"] for x in ref_u]))
+            delta_acc = mean_acc_new - mean_acc_ref
+            delta_f1 = mean_f1_new - mean_f1_ref
+            delta_fg_rate = mean_fg_new - mean_fg_ref
+            acc_ok = bool(delta_acc >= 0.02)
+            f1_ok = bool(delta_f1 >= 0.0)
+            fg_ok = bool(delta_fg_rate <= 0.0)
+            primary_contrast_key = f"{study.fit_arms[0].removeprefix('seedra_')}_minus_seedra_ref"
+            cv_ref = contrasts.get(primary_contrast_key) or next(
+                (
+                    v
+                    for v in contrasts.values()
+                    if v.get("right") == new_tag and v.get("left") == ref_tag
+                ),
+                None,
+            )
+            lg_ref = logo_by_contrast.get(primary_contrast_key)
+            practical_target_doc = {
+                "exploratory_development_only": True,
+                "no_test_claims": True,
+                "unrounded_evaluation": True,
+                "study_arm": new_tag,
+                "reference_arm": ref_tag,
+                "target_met": bool(acc_ok and f1_ok and fg_ok),
+                "criteria": {
+                    "accuracy_gain_ge_2pp": {
+                        "passed": acc_ok,
+                        "threshold": 0.02,
+                        "study_mean": mean_acc_new,
+                        "reference_mean": mean_acc_ref,
+                        "delta": delta_acc,
+                        "delta_pp": delta_acc * 100.0,
+                    },
+                    "macro_f1_holds_or_improves": {
+                        "passed": f1_ok,
+                        "threshold": 0.0,
+                        "study_mean": mean_f1_new,
+                        "reference_mean": mean_f1_ref,
+                        "delta": delta_f1,
+                    },
+                    "false_good_rate_does_not_increase": {
+                        "passed": fg_ok,
+                        "threshold": 0.0,
+                        "study_mean": mean_fg_new,
+                        "reference_mean": mean_fg_ref,
+                        "delta": delta_fg_rate,
+                    },
+                },
+                "uncertainty": {
+                    "coupled_bootstrap_accuracy_ci95": cv_ref["accuracy_ci95"] if cv_ref else None,
+                    "coupled_bootstrap_macro_f1_ci95": cv_ref["macro_f1_ci95"] if cv_ref else None,
+                    "logo_accuracy_delta_range": (
+                        [lg_ref["accuracy_delta_min"], lg_ref["accuracy_delta_max"]]
+                        if lg_ref
+                        else None
+                    ),
+                    "logo_macro_f1_delta_range": (
+                        [lg_ref["macro_f1_delta_min"], lg_ref["macro_f1_delta_max"]]
+                        if lg_ref
+                        else None
+                    ),
+                },
+            }
+
     summary_doc = {
         "schema": 2,
         "campaign": study.campaign_id,
@@ -1721,6 +2314,7 @@ def build_paired_study_report_and_zip(
         "quality_cf_chroma": bool(study.quality_cf_chroma),
         "quality_cf_donor_sampling": study.quality_cf_donor_sampling,
         "methodological_disclosure": methodological_disclosure,
+        "practical_target_assessment": practical_target_doc,
         "cam_dilation_px": {
             "reference_224": scale_dilation_px(DEFAULT_SIZE, 4),
             "study": scale_dilation_px(study.size, 4),
@@ -1743,14 +2337,15 @@ def build_paired_study_report_and_zip(
         "failure_strata_summary": failure_strata_summary,
         "quality_cf_summary": quality_cf_summary_by_run,
         "donor_exposure_audit": donor_exposure_audit,
+        "extra_train_report": extra_train_report,
         "per_run_details": per_run_details,
     }
     runs.put_json(s_results_root / "summary.json", summary_doc)
 
-    # Grayscale publication figures for paired comparison studies with interaction
+    # Grayscale publication figures for paired comparison studies
     fig_dir = s_results_root / "figures"
-    fig_arm_series = (
-        [
+    if study.include_prev_quality_cf_refs:
+        fig_arm_series = [
             (study.arm_tag_ref("seedra"), "SEEDRA\nOrig 224"),
             (study.arm_tag_prev_cf("seedra"), "SEEDRA\nPrev-CF"),
             (study.arm_tag_study("seedra"), f"SEEDRA\n{study.study_short}"),
@@ -1758,9 +2353,21 @@ def build_paired_study_report_and_zip(
             (study.arm_tag_prev_cf("convnext_tiny"), "ConvNeXt\nPrev-CF"),
             (study.arm_tag_study("convnext_tiny"), f"ConvNeXt\n{study.study_short}"),
         ]
-        if study.include_prev_quality_cf_refs
-        else None
-    )
+    elif study.include_local_quality_refs and study.fit_arms == ("seedra_patch_quality",):
+        fig_arm_series = [
+            (study.arm_tag_ref("seedra"), "SEEDRA\nOrig 224"),
+            (study.arm_tag_ref("convnext_tiny"), "ConvNeXt\nOrig 224"),
+            (study.arm_tag_ref("seedra_local_quality"), "SEEDRA\nLocal-Qual"),
+            (study.arm_tag_study("seedra_patch_quality"), f"SEEDRA\n{study.study_short}"),
+        ]
+    elif study.fit_arms == ("seedra_local_quality",):
+        fig_arm_series = [
+            (study.arm_tag_ref("seedra"), "SEEDRA\nOrig 224"),
+            (study.arm_tag_ref("convnext_tiny"), "ConvNeXt\nOrig 224"),
+            (study.arm_tag_study("seedra_local_quality"), f"SEEDRA\n{study.study_short}"),
+        ]
+    else:
+        fig_arm_series = None
     fig_extra_int = (
         [("Interaction (S_Bal−S_Prev)−(C_Bal−C_Prev)", interaction_vs_prev_cf_doc)]
         if interaction_vs_prev_cf_doc
@@ -1777,7 +2384,7 @@ def build_paired_study_report_and_zip(
             ("bg16_c1_n051", "bg16\n(n=51)"),
             ("bg11_c4_n104", "bg11\n(n=104)"),
         ]
-        if study.include_prev_quality_cf_refs
+        if (study.include_prev_quality_cf_refs or study.check_practical_target)
         else None
     )
     fig_files = (
@@ -1795,7 +2402,7 @@ def build_paired_study_report_and_zip(
             extra_interactions=fig_extra_int,
             stratum_specs=fig_strata,
         )
-        if study.include_interaction
+        if (study.include_interaction or study.check_practical_target)
         else []
     )
 
@@ -1808,15 +2415,33 @@ def build_paired_study_report_and_zip(
             else f"{d['mean']:.{dig}f} ± {d['sd']:.{dig}f}"
         )
 
+    n_slots = len(_study_slots(study))
+    n_refs_in_report = (
+        12 if study.include_prev_quality_cf_refs else (9 if study.include_local_quality_refs else 6)
+    )
+    fit_arms_desc = " and ".join(study.fit_arms)
     lines = [
         f"# {study.report_title}",
         "",
-        f"> **Campaign:** `{study.campaign_id}` (reuses the 6 unchanged original 224×224 reference runs read-only; runs 6 isolated `{study.size}×{study.size}` fits for SEEDRA and ConvNeXt-Tiny at seeds 42, 43, 44; `fg_hue_lab_deg={study.fg_hue_lab_deg}`, `quality_cf_chroma={study.quality_cf_chroma}`).",
-        f"> **Cohort:** **INTERNAL DEVELOPMENT VALIDATION ONLY** (`{SPLIT_VERSION}`, `n={TARGET_VAL}`, 32 whole groups). Complete 757-image cohort is primary; failure strata are secondary diagnostics. Internal test (`758`) and external collection remain untouched.",
+        f"> **Campaign:** `{study.campaign_id}` (reuses the {n_refs_in_report} unchanged reference runs read-only; runs {n_slots} isolated `{study.size}×{study.size}` fits for `{fit_arms_desc}` at seeds 42, 43, 44; `fg_hue_lab_deg={study.fg_hue_lab_deg}`, `quality_cf_chroma={study.quality_cf_chroma}`).",
+        f"> **Cohort:** **INTERNAL DEVELOPMENT VALIDATION ONLY** (`{SPLIT_VERSION}`, `n={TARGET_VAL}`, 32 whole groups). Complete 757-image cohort is primary; failure strata are secondary diagnostics. Internal test (`758`) and external collection remain untouched. Exploratory development comparison — no test claims.",
         f"> **CAM & Evaluation Path:** `scale_dilation_px({study.size}, 4) = {scale_dilation_px(study.size, 4)} px` (vs `{scale_dilation_px(224, 4)} px` at 224). All new study runs use schema-4 unified batched `inference_mode` BG-swap evaluation (`0` clean mismatch vs official val); immutable 224 references retain their original schema-3 records.",
     ]
     if methodological_disclosure:
         lines.append(f"> **Methodological Disclosure:** {methodological_disclosure}")
+    if practical_target_doc is not None:
+        crit = practical_target_doc["criteria"]
+        unc = practical_target_doc["uncertainty"]
+        verdict = "MET" if practical_target_doc["target_met"] else "NOT MET"
+        lines.extend(
+            [
+                "",
+                f"## Practical Target Assessment (Unrounded Metrics): **{verdict}**",
+                f"- **Joint accuracy gain >= +2.00 pp vs original SEEDRA:** `{'PASS' if crit['accuracy_gain_ge_2pp']['passed'] else 'FAIL'}` (`{crit['accuracy_gain_ge_2pp']['reference_mean'] * 100:.4f}%` → `{crit['accuracy_gain_ge_2pp']['study_mean'] * 100:.4f}%`, Δ = `{crit['accuracy_gain_ge_2pp']['delta_pp']:+.4f} pp`; 95% cond. CI `{unc['coupled_bootstrap_accuracy_ci95']}`; LOGO `{unc['logo_accuracy_delta_range']}`)",
+                f"- **Mean macro-F1 holds or improves:** `{'PASS' if crit['macro_f1_holds_or_improves']['passed'] else 'FAIL'}` (`{crit['macro_f1_holds_or_improves']['reference_mean']:.6f}` → `{crit['macro_f1_holds_or_improves']['study_mean']:.6f}`, Δ = `{crit['macro_f1_holds_or_improves']['delta']:+.6f}`; 95% cond. CI `{unc['coupled_bootstrap_macro_f1_ci95']}`; LOGO `{unc['logo_macro_f1_delta_range']}`)",
+                f"- **Mean defective-as-good rate does not increase:** `{'PASS' if crit['false_good_rate_does_not_increase']['passed'] else 'FAIL'}` (`{crit['false_good_rate_does_not_increase']['reference_mean']:.6f}` → `{crit['false_good_rate_does_not_increase']['study_mean']:.6f}`, Δ = `{crit['false_good_rate_does_not_increase']['delta']:+.6f}`)",
+            ]
+        )
     lines.extend(
         [
             "",
@@ -1982,35 +2607,121 @@ def build_paired_study_report_and_zip(
     lines.extend(
         [
             "",
-            "## 5. Per-Seed Results, Compute, Gates & Robustness Diagnostics",
-            "| Run | Best/End Ep | Macro-F1 | Acc | NLL | ECE | AURC | Time (s) | Alloc/Res VRAM (GiB) | Img/s | Mask IoU (Ent) | Swap Acc (Flip) | Gray Acc | Sat70 Acc |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---|---|---:|---:|",
+            "## 5. Per-Seed Results, Compute, Optimizer Updates & Robustness Diagnostics",
+            "| Run | Best/End Ep | Opt Steps (Best/Total, /ep) | Macro-F1 | Acc | FG / FB | Red Good (/48) | Red Bad (/81) | NLL | Time (s) | Alloc/Res VRAM (GiB) | Mask IoU | Swap Acc (Flip) |",
+            "|---|---:|---|---:|---:|---|---:|---:|---:|---:|---|---|---|",
         ]
     )
+    run_by_key = {(r["arm_tag"], int(r["seed"])): r for r in run_rows}
     for r in run_rows:
         rk = f"{r['arm_tag']}@s{r['seed']}"
         det = per_run_details[rk]
         bgb = det.get("bg_swap_behavioral") or {}
-        phs = det.get("photometric_summary") or {}
         vram_s = (
             f"{r['peak_alloc_vram_gib']}/{r['peak_reserved_vram_gib'] or '—'}"
             if r["peak_alloc_vram_gib"] is not None
             else "—"
         )
-        mask_s = (
-            f"{r['mask_iou']:.4f} ({r['mask_entropy']:.4f})"
-            if r["mask_iou"] != "" and r["mask_entropy"] != ""
-            else (f"{r['mask_iou']:.4f}" if r["mask_iou"] != "" else "—")
-        )
+        mask_s = f"{r['mask_iou']:.4f}" if r["mask_iou"] != "" else "—"
         sw_s = f"{bgb['swap_mean_accuracy']:.4f} ({bgb['swap_mean_flip_rate']:.4f})" if bgb else "—"
-        gr_s = f"{phs['grayscale_acc']:.4f}" if phs else "—"
-        sa_s = f"{phs['sat_070_acc']:.4f}" if phs else "—"
-        lines.append(
-            f"| `{rk}` | {r['best_epoch']}/{r['epochs_completed'] or '—'} | {r['macro_f1']:.4f} | "
-            f"{r['accuracy']:.4f} | {r['nll']:.4f} | {r['ece']:.4f} | {r['aurc']:.4f} | "
-            f"{r['train_seconds'] or '—'} | {vram_s} | {r['mean_train_samples_per_sec'] or '—'} | "
-            f"{mask_s} | {sw_s} | {gr_s} | {sa_s} |"
+        opt_s = (
+            f"{r['best_epoch_optimizer_steps'] or '—'}/{r['total_optimizer_steps']} ({r['steps_per_epoch']}/ep)"
+            if r.get("total_optimizer_steps") is not None
+            else "—"
         )
+        lines.append(
+            f"| `{rk}` | {r['best_epoch']}/{r['epochs_completed'] or '—'} | {opt_s} | {r['macro_f1']:.4f} | "
+            f"{r['accuracy']:.4f} | {r['false_good']} / {r['false_bad']} | "
+            f"{r['bg13_red_correct_of_48']}/48 | {r['c3_red_correct_of_81']}/81 | "
+            f"{r['nll']:.4f} | {r['train_seconds'] or '—'} | {vram_s} | {mask_s} | {sw_s} |"
+        )
+
+    per_seed_deltas: list[str] = []
+    if len(study.fit_arms) == 1:
+        delta_pairs: list[tuple[str, str, str]] = [
+            ("vs SEEDRA Orig", study.arm_tag_study(study.fit_arms[0]), study.arm_tag_ref("seedra")),
+            *(
+                [
+                    (
+                        "vs Local-Quality",
+                        study.arm_tag_study(study.fit_arms[0]),
+                        study.arm_tag_ref("seedra_local_quality"),
+                    )
+                ]
+                if study.include_local_quality_refs
+                else []
+            ),
+            (
+                "vs ConvNeXt Orig",
+                study.arm_tag_study(study.fit_arms[0]),
+                study.arm_tag_ref("convnext_tiny"),
+            ),
+        ]
+    else:
+        delta_pairs = [
+            (arm, study.arm_tag_study(arm), study.arm_tag_ref(arm)) for arm in study.fit_arms
+        ]
+    for pair_label, new_tag, ref_tag in delta_pairs:
+        for sd in VERIFICATION_SEEDS:
+            r_new = run_by_key.get((new_tag, sd))
+            r_ref = run_by_key.get((ref_tag, sd))
+            if not (r_new and r_ref):
+                continue
+            df1 = float(r_new["macro_f1"]) - float(r_ref["macro_f1"])
+            dacc = float(r_new["accuracy"]) - float(r_ref["accuracy"])
+            dfg = int(r_new["false_good"]) - int(r_ref["false_good"])
+            dfb = int(r_new["false_bad"]) - int(r_ref["false_bad"])
+            opt_pair = (
+                f"{r_ref['total_optimizer_steps']} → {r_new['total_optimizer_steps']}"
+                if r_ref.get("total_optimizer_steps") is not None
+                and r_new.get("total_optimizer_steps") is not None
+                else "—"
+            )
+            per_seed_deltas.append(
+                f"| `{pair_label}` @ s{sd} | {df1:+.4f} | {dacc:+.4f} | "
+                f"{r_ref['false_good']} → {r_new['false_good']} ({dfg:+d}) | "
+                f"{r_ref['false_bad']} → {r_new['false_bad']} ({dfb:+d}) | "
+                f"{r_ref['bg13_red_correct_of_48']} → {r_new['bg13_red_correct_of_48']}/48 | "
+                f"{r_ref['c3_red_correct_of_81']} → {r_new['c3_red_correct_of_81']}/81 | "
+                f"{r_ref['c2_nonred_correct_of_49']} → {r_new['c2_nonred_correct_of_49']}/49 | "
+                f"{r_ref['bg11_correct_of_104']} → {r_new['bg11_correct_of_104']}/104 | {opt_pair} |"
+            )
+    if per_seed_deltas:
+        lines.extend(
+            [
+                "",
+                "### Per-Seed Changes vs Original 224 Reference",
+                "| Comparison / Seed | Δ Macro-F1 | Δ Joint Acc | False-Good (Orig → New) | False-Bad (Orig → New) | Red Good Usta (/48) | Red Bad Usta (/81) | Non-Red Good Usta (/49) | `bg11` (/104) | Total Opt Steps (Orig → New) |",
+                "|---|---:|---:|---|---|---|---|---|---|---|",
+                *per_seed_deltas,
+            ]
+        )
+
+    if extra_train_report:
+        inv = extra_train_report.get("inventory_summary") or {}
+        exp = extra_train_report.get("expanded_summary") or {}
+        red = inv.get("foreground_redness_diagnostic") or {}
+        ov_red = red.get("overall") or {}
+        sched = exp.get("optimizer_schedule_impact") or {}
+        lines.extend(
+            [
+                "",
+                "## 6. Expanded Training Pool, Recalculated Class Weights & Diagnostic Redness",
+                f"- **Training pool:** `{exp.get('original_train_count')}` original + `{exp.get('extra_train_count')}` extra = `{exp.get('expanded_train_count')}` (validation unchanged at `{TARGET_VAL}` identical IDs).",
+                f"- **Lots / Sessions / Grades:** `{inv.get('lot_count')}` lots (`{inv.get('single_grade_lot_count')}` single-grade), `{inv.get('session_count')}` sessions, grades `{inv.get('by_grade')}`.",
+                f"- **Diagnostic Foreground Redness (`a* > 20`, diagnostic only):** `{ov_red.get('red_a_gt_20', '—')}/{ov_red.get('valid_mask', '—')}` valid extra specimens (fallbacks `{ov_red.get('fallback_count', '—')}`, mean `a*={ov_red.get('mean_a_star', '—')}`).",
+                f"- **Optimizer steps per epoch:** `{sched.get('original_optimizer_steps_per_epoch')}` → `{sched.get('expanded_optimizer_steps_per_epoch')}` (`{sched.get('delta_optimizer_steps_per_epoch'):+d}` steps/ep; 50-ep max `{sched.get('original_50ep_max_optimizer_steps')}` → `{sched.get('expanded_50ep_max_optimizer_steps')}`).",
+                "",
+                "| Class | Orig Count | Added | Expanded Count | Orig Weight | Recalculated Weight | Δ Weight |",
+                "|---|---:|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for pc in exp.get("per_class") or []:
+            lines.append(
+                f"| `{pc['class_id']}` ({pc['class_name']}) | {pc['original_count']} | +{pc['added_count']} | "
+                f"{pc['expanded_count']} | {pc['original_weight']:.6f} | "
+                f"{pc['recalculated_weight']:.6f} | {pc['weight_delta']:+.6f} |"
+            )
 
     if quality_cf_summary_by_run:
         lines.extend(
@@ -2101,6 +2812,12 @@ def build_paired_study_report_and_zip(
         entries["donor_exposure_audit.json"] = _scrub(canonical(donor_exposure_audit), root).encode(
             "utf-8"
         )
+    if extra_train_report is not None:
+        et_p = s_results_root / "extra_train_summary.json"
+        runs.put_json(et_p, extra_train_report)
+        entries["extra_train_summary.json"] = _scrub(canonical(extra_train_report), root).encode(
+            "utf-8"
+        )
     sp = s_results_root / study.settings_name
     if sp.is_file():
         entries[study.settings_name] = _scrub(sp.read_text(), root).encode("utf-8")
@@ -2134,6 +2851,7 @@ def build_paired_study_report_and_zip(
     for rel in (
         "src/train.py",
         "src/data/augment.py",
+        "src/data/extra_train.py",
         "src/models/revised_seedra.py",
         "src/training/campaign.py",
         "src/training/plots.py",
@@ -2217,6 +2935,7 @@ def paired_study_status(
     models_base: Path | None = None,
     results_base: Path | None = None,
     zip_path: Path | None = None,
+    extra_train_identity: dict[str, object] | None = None,
 ) -> dict[str, object]:
     root = Path(root).resolve()
     pol = policy if policy is not None else TrainingPolicy(size=study.size)
@@ -2239,8 +2958,9 @@ def paired_study_status(
             manifest_sha=manifest_sha,
             split_fp=split_fp,
             index_fp=index_fp,
+            extra_train_identity=extra_train_identity,
         )
-        for slot in HUE_FIT_SLOTS
+        for slot in _study_slots(study)
     ]
     return {
         "campaign": study.campaign_id,
@@ -2293,7 +3013,7 @@ def run_paired_study_dry_run(
     s_models_root, s_results_root, out_zip = _study_roots(
         root, study, models_base=models_base, results_base=results_base, zip_path=zip_path
     )
-    specs = [get_model_spec(a) for a in HUE_FOLLOWUP_ARMS]
+    specs = [get_model_spec(a, include_controls=True) for a in study.fit_arms]
     pf = preflight(root, selected_specs=specs, require_gpu=False, verify_weight_hashes=True)
     st = paired_study_status(
         root,
@@ -2311,6 +3031,7 @@ def run_paired_study_dry_run(
         ],
         *[f"fit {f['label']}: {f['guard_error']}" for f in st["fits"] if not f["guard_ok"]],
     ]
+    primary_spec = get_model_spec(study.fit_arms[0], include_controls=True)
     cmd = f"python src/train.py {study.cli_flag}"
     out: dict[str, object] = {
         "mode": f"{study.campaign_id}_dry_run"
@@ -2327,6 +3048,12 @@ def run_paired_study_dry_run(
         "split_counts": pf["split_counts"],
         "native_index_sha256": pf["native_index_sha256"],
         "code_digest": code_digest(root),
+        "readout_revision": readout_revision_for(primary_spec),
+        **(
+            {"disabled_quality_paths": list(disabled_quality_paths_for(primary_spec))}
+            if disabled_quality_paths_for(primary_spec)
+            else {}
+        ),
         "augment_policy": study.augment_policy().to_dict(),
         "fg_hue_lab_deg": study.fg_hue_lab_deg,
         "quality_cf_chroma": bool(study.quality_cf_chroma),
@@ -2425,7 +3152,7 @@ def run_paired_study_smoke(
     root = Path(root).resolve()
     pol = policy if policy is not None else TrainingPolicy(size=study.size)
     validate_paired_study_policy(pol, study)
-    specs = [get_model_spec(a) for a in HUE_FOLLOWUP_ARMS]
+    specs = [get_model_spec(a, include_controls=True) for a in study.fit_arms]
     pf = preflight(root, selected_specs=specs, require_gpu=True, verify_weight_hashes=True)
     if not pf["ok"] or pf["missing_selected_encoders"]:
         raise RuntimeError(
@@ -2481,7 +3208,9 @@ def run_paired_study_smoke(
         assert leak_rejected
         donor_isolation_ok = True
 
-    spec_s, spec_b = get_model_spec("seedra"), get_model_spec("convnext_tiny")
+    spec_primary = get_model_spec(study.fit_arms[0], include_controls=True)
+    spec_s = spec_primary
+    spec_b = get_model_spec("convnext_tiny")
     cfg_s42 = build_model_config(
         root,
         spec_s,
@@ -2618,8 +3347,11 @@ def run_paired_study_smoke(
     profile_by_arm: dict[str, dict[str, object]] = {}
     stage_shapes: dict[str, list[int]] = {}
     seedra_branch_grads: dict[str, bool] = {}
+    local_quality_audit: dict[str, object] | None = None
+    patch_quality_audit: dict[str, object] | None = None
 
-    for arm_name, spec_a in (("seedra", spec_s), ("convnext_tiny", spec_b)):
+    smoke_arms = tuple((arm, get_model_spec(arm, include_controls=True)) for arm in study.fit_arms)
+    for arm_name, spec_a in smoke_arms:
         cfg_ref224 = build_model_config(
             root,
             spec_a,
@@ -2632,6 +3364,7 @@ def run_paired_study_smoke(
         )
         m_ref224 = RgbModel(cfg_ref224, spec_a, allow_weights=False, restore=False)
         params_224 = sum(p.numel() for p in m_ref224.parameters())
+        trainable_224 = sum(p.numel() for p in m_ref224.parameters() if p.requires_grad)
         del m_ref224
 
         cfg_p = build_model_config(
@@ -2657,12 +3390,26 @@ def run_paired_study_smoke(
         opt = optimizer_for_rgb_model(model, cfg_p)
         total_p = sum(p.numel() for p in model.parameters())
         trainable_p = sum(p.numel() for p in model.parameters() if p.requires_grad)
-        assert total_p == params_224 and trainable_p == params_224
+        assert total_p == params_224 and trainable_p == trainable_224
 
-        # Inspect stage shapes & active branch gradients on SEEDRA
-        if arm_name == "seedra":
-            x_chk = b_s42["image"].to("cuda")
-            c_chk = b_s42["content"].to("cuda")
+        # Inspect stage shapes & active branch gradients on SEEDRA / SEEDRA local-quality
+        if spec_a.head_type == "revised_seedra":
+            # Pick a cropped valid-mask batch so Grad-CAM foreground/background mass is tested cleanly.
+            cam_loader = make_rgb_loader(
+                root,
+                cfg_s42,
+                train_rows[:64],
+                "train",
+                policy=AugmentPolicy(mixed_views=False),
+                epoch_index=0,
+                index=index,
+                allowed_ids=train_ids,
+            )
+            cam_batch = next(iter(cam_loader))
+            x_chk = cam_batch["image"].to("cuda")
+            c_chk = cam_batch["content"].to("cuda")
+            sup_chk = cam_batch["support"].to("cuda")
+            mv_chk = cam_batch["mask_valid"].to("cuda")
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 _, stgs = model.encoder.forward_intermediates(x_chk)
                 out_chk, aux_chk = model(x_chk, c_chk, return_aux=True, use_math_sdpa=True)
@@ -2670,18 +3417,17 @@ def run_paired_study_smoke(
                 stage_shapes[f"stage_{si}"] = list(stg.shape)
             stage_shapes["predicted_mask"] = list(aux_chk["mask_logits"].shape)
             cls_l = sum(
-                F.cross_entropy(out_chk[a].float(), b_s42["attributes"][a].cuda()) for a in ATTRS
+                F.cross_entropy(out_chk[a].float(), cam_batch["attributes"][a].cuda())
+                for a in ATTRS
             ) / len(ATTRS)
-            m_l, _ = mask_supervision_loss(
-                aux_chk["mask_logits"], b_s42["support"].cuda(), c_chk, b_s42["mask_valid"].cuda()
-            )
+            m_l, _ = mask_supervision_loss(aux_chk["mask_logits"], sup_chk, c_chk, mv_chk)
             cam_p, elig_c, cam_tel = gradcam_bg_penalty_per_sample(
                 out_chk,
                 aux_chk["feats"],
-                b_s42["attributes"],
+                cam_batch["attributes"],
                 c_chk,
-                b_s42["support"].cuda(),
-                b_s42["mask_valid"].cuda(),
+                sup_chk,
+                mv_chk,
                 ATTRS,
                 cam_layout=aux_chk["cam_layout"],
                 create_graph=True,
@@ -2692,21 +3438,35 @@ def run_paired_study_smoke(
             model.zero_grad(set_to_none=True)
             (cls_l + 0.1 * m_l + 0.025 * cam_p.mean()).backward()
             ro = model.readout
+            active_res_attrs = [a for a in ATTRS if a not in ro.inactive_gate_attrs()]
+            active_mlp_attrs = (
+                [a for a in ATTRS if a != "quality"] if spec_a.patch_quality else list(ATTRS)
+            )
             seedra_branch_grads = {
                 "base_heads_nz": all(
                     ro.base_heads[a].weight.grad is not None
                     and ro.base_heads[a].weight.grad.abs().max().item() > 0
-                    for a in ATTRS
+                    for a in active_res_attrs
                 ),
                 "evidence_heads_nz": all(
                     ro.heads[a][0].weight.grad is not None
                     and ro.heads[a][0].weight.grad.abs().max().item() > 0
-                    for a in ATTRS
+                    for a in active_mlp_attrs
+                ),
+                **(
+                    {
+                        "patch_quality_head_nz": all(
+                            p.grad is not None and p.grad.abs().max().item() > 0
+                            for p in ro.patch_quality_head.parameters()
+                        )
+                    }
+                    if spec_a.patch_quality and ro.patch_quality_head is not None
+                    else {}
                 ),
                 "residual_gates_nz": all(
                     ro.residual_gate_logits[a].grad is not None
                     and ro.residual_gate_logits[a].grad.abs().max().item() > 0
-                    for a in ATTRS
+                    for a in active_res_attrs
                 ),
                 "photo_gate_nz": ro.photo_gate[0].weight.grad is not None
                 and ro.photo_gate[0].weight.grad.abs().max().item() > 0,
@@ -2721,8 +3481,439 @@ def run_paired_study_smoke(
                 ),
             }
             assert all(seedra_branch_grads.values())
+
+            if spec_a.local_quality:
+                # 1. Quality-only CE gradients to local pathway AND live stage-4 tensor
+                model.zero_grad(set_to_none=True)
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    out_q, aux_q = model(x_chk, c_chk, return_aux=True, use_math_sdpa=True)
+                aux_q["feats"].retain_grad()
+                q_ce_only = F.cross_entropy(
+                    out_q["quality"].float(), cam_batch["attributes"]["quality"].cuda()
+                )
+                q_ce_only.backward()
+                q_stage4_gn = float(aux_q["feats"].grad.float().norm().item())
+                q_proj3_gn = float(ro.proj["3"].weight.grad.float().norm().item())
+                q_local_gn = float(ro.proj["0"].weight.grad.float().norm().item())
+                q_reg_gn = float(ro.regional["2"].weight.grad.float().norm().item())
+                q_attn_gn = float(ro.attn.in_proj_weight.grad.float().norm().item())
+                q_head_gn = float(ro.heads["quality"][0].weight.grad.float().norm().item())
+                q_bypassed_inactive = (
+                    ro.base_heads["quality"].weight.grad is None
+                    and ro.residual_gate_logits["quality"].grad is None
+                    and ro.photo_gate[0].weight.grad is None
+                    and (
+                        ro.global_proj[0].weight.grad is None
+                        or float(ro.global_proj[0].weight.grad.abs().max().item()) == 0.0
+                    )
+                )
+                assert q_stage4_gn > 0.0 and q_proj3_gn > 0.0 and q_local_gn > 0.0
+                assert q_reg_gn > 0.0 and q_attn_gn > 0.0 and q_head_gn > 0.0
+                assert q_bypassed_inactive
+
+                # 2. Quality-specific Grad-CAM map mass & 2nd-order CAM backward across 4 cropped batches
+                q_cm_vals, q_bm_vals, q_sbg_vals, q_tiny_tot = [], [], [], 0
+                q_cam_2nd_ok = True
+                q_cam_head_gn = 0.0
+                q_cam_proj3_gn = 0.0
+                q_cam_enc4_gn = 0.0
+                for b_i, cb in enumerate(cam_loader):
+                    if b_i >= 4:
+                        break
+                    xb, cb_c = cb["image"].cuda(), cb["content"].cuda()
+                    sb, mvb = cb["support"].cuda(), cb["mask_valid"].cuda()
+                    model.zero_grad(set_to_none=True)
+                    with torch.autocast("cuda", dtype=torch.bfloat16):
+                        ob, axb = model(xb, cb_c, return_aux=True, use_math_sdpa=True)
+                    cp_q, el_q, tel_q = gradcam_bg_penalty_per_sample(
+                        ob,
+                        axb["feats"],
+                        cb["attributes"],
+                        cb_c,
+                        sb,
+                        mvb,
+                        ("quality",),
+                        cam_layout=axb["cam_layout"],
+                        create_graph=True,
+                        use_math_sdpa=True,
+                    )
+                    if int(el_q.sum().item()) > 0:
+                        qh = tel_q["per_head"]["quality"]
+                        q_cm_vals.append(float(qh["content_mass"]))
+                        q_bm_vals.append(float(qh["bg_mass"]))
+                        q_sbg_vals.append(float(qh["signed_bg_frac"]))
+                        q_tiny_tot += int(qh["tiny_mass"])
+                        if b_i == 0:
+                            (0.025 * cp_q.mean()).backward()
+                            q_cam_2nd_ok = all(
+                                torch.isfinite(p.grad).all().item()
+                                for p in model.parameters()
+                                if p.grad is not None
+                            )
+                            q_cam_head_gn = (
+                                float(ro.heads["quality"][0].weight.grad.float().norm().item())
+                                if ro.heads["quality"][0].weight.grad is not None
+                                else 0.0
+                            )
+                            q_cam_proj3_gn = (
+                                float(ro.proj["3"].weight.grad.float().norm().item())
+                                if ro.proj["3"].weight.grad is not None
+                                else 0.0
+                            )
+                            q_cam_enc4_gn = float(
+                                model.encoder.stages[3]
+                                .blocks[-1]
+                                .mlp.fc2.weight.grad.float()
+                                .norm()
+                                .item()
+                            )
+                assert q_cam_2nd_ok and q_cam_head_gn > 0.0 and q_cam_proj3_gn > 0.0
+                assert q_cm_vals and float(np.mean(q_cm_vals)) > 1e-4
+
+                # 3. Empty predicted support forward & backward (no NaNs!)
+                model.zero_grad(set_to_none=True)
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    o_emp, ax_emp = model(
+                        x_chk,
+                        c_chk,
+                        return_aux=True,
+                        use_math_sdpa=True,
+                        override_support_s0=torch.zeros(
+                            (len(x_chk), 1, stgs[0].shape[-2], stgs[0].shape[-1]), device="cuda"
+                        ),
+                    )
+                l_emp = sum(
+                    F.cross_entropy(o_emp[a].float(), cam_batch["attributes"][a].cuda())
+                    for a in ATTRS
+                ) / len(ATTRS)
+                l_emp.backward()
+                empty_support_ok = (
+                    all(torch.isfinite(o_emp[a]).all().item() for a in ATTRS)
+                    and not any(ax_emp["local_has_valid"].tolist())
+                    and all(
+                        torch.isfinite(p.grad).all().item()
+                        for p in model.parameters()
+                        if p.grad is not None
+                    )
+                )
+                assert empty_support_ok
+
+                # 4. Eval-mode weight-sharing parity vs original SEEDRA & bypassed-input independence
+                spec_orig = get_model_spec("seedra")
+                cfg_orig = build_model_config(
+                    root,
+                    spec_orig,
+                    size=study.size,
+                    seed=42,
+                    workers=0,
+                    device="cuda",
+                    precision="bf16",
+                    pretrained=True,
+                )
+                initialize(cfg_orig)
+                m_orig = RgbModel(
+                    cfg_orig, spec_orig, allow_weights=True, restore=False, root=root
+                ).to("cuda")
+                m_orig.load_state_dict(model.state_dict(), strict=True)
+                model.eval()
+                m_orig.eval()
+                with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+                    olq_ev, _ = model(x_chk, c_chk, return_aux=True)
+                    oor_ev, _ = m_orig(x_chk, c_chk, return_aux=True)
+                    lic_diff = float(
+                        (olq_ev["license_status"].float() - oor_ev["license_status"].float())
+                        .abs()
+                        .max()
+                        .item()
+                    )
+                    crp_diff = float(
+                        (olq_ev["crop_type"].float() - oor_ev["crop_type"].float())
+                        .abs()
+                        .max()
+                        .item()
+                    )
+                    # Hold stage maps fixed; perturb native and rgb_01 -> quality must not move!
+                    final_f, stgs_f = model.encoder.forward_intermediates(x_chk)
+                    nat_f = model.encoder.forward_head(final_f, pre_logits=True)
+                    rgb_f = model.unnormalize_rgb(x_chk)
+                    q_base_out, _ = model.readout(stgs_f, nat_f, rgb_f, c_chk)
+                    q_pert_out, _ = model.readout(
+                        stgs_f,
+                        nat_f + 5.0 * torch.randn_like(nat_f),
+                        (1.0 - rgb_f).clamp(0.0, 1.0),
+                        c_chk,
+                    )
+                    q_bypass_diff = float(
+                        (q_base_out["quality"].float() - q_pert_out["quality"].float())
+                        .abs()
+                        .max()
+                        .item()
+                    )
+                assert lic_diff < 1e-5 and crp_diff < 1e-5 and q_bypass_diff == 0.0
+                del m_orig
+                model.train()
+
+                local_quality_audit = {
+                    "readout_revision": LOCAL_QUALITY_READOUT_REVISION,
+                    "disabled_quality_paths": list(DISABLED_LOCAL_QUALITY_PATHS),
+                    "quality_ce_stage4_grad_norm": round(q_stage4_gn, 6),
+                    "quality_ce_proj3_grad_norm": round(q_proj3_gn, 6),
+                    "quality_ce_local_proj0_grad_norm": round(q_local_gn, 6),
+                    "quality_ce_regional2_grad_norm": round(q_reg_gn, 6),
+                    "quality_ce_attn_grad_norm": round(q_attn_gn, 6),
+                    "quality_ce_head_quality_grad_norm": round(q_head_gn, 6),
+                    "quality_bypassed_paths_inactive": q_bypassed_inactive,
+                    "quality_cam_batches_checked": len(q_cm_vals),
+                    "quality_cam_content_mass_mean": round(float(np.mean(q_cm_vals)), 6),
+                    "quality_cam_content_mass_min": round(float(min(q_cm_vals)), 6),
+                    "quality_cam_bg_mass_mean": round(float(np.mean(q_bm_vals)), 6),
+                    "quality_cam_signed_bg_frac_mean": round(float(np.mean(q_sbg_vals)), 6),
+                    "quality_cam_tiny_mass_count": q_tiny_tot,
+                    "quality_cam_collapsed": bool(
+                        q_tiny_tot > 0 or float(np.mean(q_cm_vals)) < 1e-4
+                    ),
+                    "quality_cam_2nd_order_finite": q_cam_2nd_ok,
+                    "quality_cam_2nd_order_head_q_grad_norm": round(q_cam_head_gn, 6),
+                    "quality_cam_2nd_order_proj3_grad_norm": round(q_cam_proj3_gn, 6),
+                    "quality_cam_2nd_order_enc_s4_grad_norm": round(q_cam_enc4_gn, 6),
+                    "empty_support_finite_fwd_and_bwd": empty_support_ok,
+                    "eval_parity_license_max_abs_diff": lic_diff,
+                    "eval_parity_crop_max_abs_diff": crp_diff,
+                    "eval_quality_bypassed_input_max_abs_diff": q_bypass_diff,
+                }
+                del out_q, aux_q, o_emp, ax_emp
+
+            if spec_a.patch_quality:
+                # 1. Pooling edge cases (constant scores, masked-out extremes, empty grid)
+                s_c = torch.full((2, 1, 28, 28), 1.5, device="cuda")
+                w_s = torch.zeros((2, 1, 28, 28), device="cuda")
+                w_s[0, :, 8:20, 8:20] = 0.7
+                w_s[1, :, 4:10, 4:10] = 0.3
+                w_c = torch.ones((2, 1, 28, 28), device="cuda")
+                m_const, _ = weighted_lse_pool(s_c, w_s, w_c)
+                assert float((m_const - 1.5).abs().max().item()) < 1e-5
+                s_ext = torch.full((2, 1, 28, 28), 2.25, device="cuda")
+                s_ext[0, :, 0, 0] = 1e6
+                s_ext[0, :, 0, 1] = -1e6
+                s_ext.requires_grad_(True)
+                m_ext, _ = weighted_lse_pool(s_ext, w_s, w_c)
+                g1_ext = torch.autograd.grad(m_ext.sum(), s_ext, create_graph=True)[0]
+                g2_ext = torch.autograd.grad(g1_ext.square().sum(), s_ext)[0]
+                assert float((m_ext - 2.25).abs().max().item()) < 1e-5
+                assert bool(torch.isfinite(g1_ext).all()) and bool(torch.isfinite(g2_ext).all())
+                assert float(g1_ext[0, 0, 0, 0].abs().item()) == 0.0
+                m_zero, v_zero = weighted_lse_pool(
+                    s_c, torch.zeros_like(w_s), torch.zeros_like(w_c)
+                )
+                assert float(m_zero.abs().max().item()) == 0.0 and not any(v_zero.tolist())
+
+                # 2. Quality-only CE gradients to live stage-4 + all 4 stage projections + patch scorer
+                model.zero_grad(set_to_none=True)
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    out_q, aux_q = model(x_chk, c_chk, return_aux=True, use_math_sdpa=True)
+                aux_q["feats"].retain_grad()
+                q_ce_only = F.cross_entropy(
+                    out_q["quality"].float(), cam_batch["attributes"]["quality"].cuda()
+                )
+                q_ce_only.backward()
+                q_stage4_gn = float(aux_q["feats"].grad.float().norm().item())
+                q_proj_gns = {
+                    f"proj_{si}": round(
+                        float(ro.proj[str(si)].weight.grad.float().norm().item()), 6
+                    )
+                    for si in range(4)
+                }
+                q_patch0_gn = float(ro.patch_quality_head[0].weight.grad.float().norm().item())
+                q_patch2_gn = float(ro.patch_quality_head[2].weight.grad.float().norm().item())
+                q_bypassed_inactive = (
+                    ro.base_heads["quality"].weight.grad is None
+                    and ro.residual_gate_logits["quality"].grad is None
+                    and ro.heads["quality"][0].weight.grad is None
+                    and ro.photo_gate[0].weight.grad is None
+                )
+                assert q_stage4_gn > 0.0 and all(v > 0.0 for v in q_proj_gns.values())
+                assert q_patch0_gn > 0.0 and q_patch2_gn > 0.0 and q_bypassed_inactive
+
+                # 3. Quality-specific Grad-CAM map mass & differentiable 2nd-order CAM backward
+                #    across 8 eligible cropped batches (32 real cropped images).
+                q_cm_vals, q_bm_vals, q_sbg_vals, q_tiny_tot = [], [], [], 0
+                q_cam_2nd_ok = True
+                q_cam_p0_gn = q_cam_p2_gn = q_cam_proj3_gn = q_cam_enc4_gn = 0.0
+                for b_i, cb in enumerate(cam_loader):
+                    if b_i >= 8:
+                        break
+                    xb, cb_c = cb["image"].cuda(), cb["content"].cuda()
+                    sb, mvb = cb["support"].cuda(), cb["mask_valid"].cuda()
+                    model.zero_grad(set_to_none=True)
+                    with torch.autocast("cuda", dtype=torch.bfloat16):
+                        ob, axb = model(xb, cb_c, return_aux=True, use_math_sdpa=True)
+                    cp_q, el_q, tel_q = gradcam_bg_penalty_per_sample(
+                        ob,
+                        axb["feats"],
+                        cb["attributes"],
+                        cb_c,
+                        sb,
+                        mvb,
+                        ("quality",),
+                        cam_layout=axb["cam_layout"],
+                        create_graph=True,
+                        use_math_sdpa=True,
+                    )
+                    if int(el_q.sum().item()) > 0:
+                        qh = tel_q["per_head"]["quality"]
+                        q_cm_vals.append(float(qh["content_mass"]))
+                        q_bm_vals.append(float(qh["bg_mass"]))
+                        q_sbg_vals.append(float(qh["signed_bg_frac"]))
+                        q_tiny_tot += int(qh["tiny_mass"])
+                        (0.025 * cp_q.mean()).backward()
+                        if not all(
+                            torch.isfinite(p.grad).all().item()
+                            for p in model.parameters()
+                            if p.grad is not None
+                        ):
+                            q_cam_2nd_ok = False
+                        if b_i == 0:
+                            q_cam_p0_gn = float(
+                                ro.patch_quality_head[0].weight.grad.float().norm().item()
+                            )
+                            q_cam_p2_gn = float(
+                                ro.patch_quality_head[2].weight.grad.float().norm().item()
+                            )
+                            q_cam_proj3_gn = float(ro.proj["3"].weight.grad.float().norm().item())
+                            q_cam_enc4_gn = float(
+                                model.encoder.stages[3]
+                                .blocks[-1]
+                                .mlp.fc2.weight.grad.float()
+                                .norm()
+                                .item()
+                            )
+                cam_collapsed = bool(
+                    (not q_cm_vals)
+                    or q_tiny_tot > 0
+                    or float(np.mean(q_cm_vals)) < 1e-4
+                    or not q_cam_2nd_ok
+                    or q_cam_proj3_gn <= 0.0
+                    or q_cam_p0_gn <= 0.0
+                )
+                if cam_collapsed:
+                    raise RuntimeError(
+                        f"patch-quality Grad-CAM collapsed: content_mass={q_cm_vals}, "
+                        f"tiny_mass={q_tiny_tot}, 2nd_order_ok={q_cam_2nd_ok}"
+                    )
+
+                # 4. Empty predicted support & empty content forward/backward (no NaNs!)
+                model.zero_grad(set_to_none=True)
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    o_emp, ax_emp = model(
+                        x_chk,
+                        c_chk,
+                        return_aux=True,
+                        use_math_sdpa=True,
+                        override_support_s0=torch.zeros(
+                            (len(x_chk), 1, stgs[0].shape[-2], stgs[0].shape[-1]), device="cuda"
+                        ),
+                    )
+                l_emp = sum(
+                    F.cross_entropy(o_emp[a].float(), cam_batch["attributes"][a].cuda())
+                    for a in ATTRS
+                ) / len(ATTRS)
+                l_emp.backward()
+                empty_support_ok = all(
+                    torch.isfinite(o_emp[a]).all().item() for a in ATTRS
+                ) and all(
+                    torch.isfinite(p.grad).all().item()
+                    for p in model.parameters()
+                    if p.grad is not None
+                )
+                assert empty_support_ok
+
+                # 5. Eval-mode fixed-weight parity of unaffected license & crop heads + bypass check
+                spec_orig = get_model_spec("seedra")
+                cfg_orig = build_model_config(
+                    root,
+                    spec_orig,
+                    size=study.size,
+                    seed=42,
+                    workers=0,
+                    device="cuda",
+                    precision="bf16",
+                    pretrained=True,
+                )
+                initialize(cfg_orig)
+                m_orig = RgbModel(
+                    cfg_orig, spec_orig, allow_weights=True, restore=False, root=root
+                ).to("cuda")
+                shared_sd = {
+                    k: v for k, v in model.state_dict().items() if k in m_orig.state_dict()
+                }
+                m_orig.load_state_dict(shared_sd, strict=True)
+                model.eval()
+                m_orig.eval()
+                with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+                    opq_ev, _ = model(x_chk, c_chk, return_aux=True)
+                    oor_ev, _ = m_orig(x_chk, c_chk, return_aux=True)
+                    lic_diff = float(
+                        (opq_ev["license_status"].float() - oor_ev["license_status"].float())
+                        .abs()
+                        .max()
+                        .item()
+                    )
+                    crp_diff = float(
+                        (opq_ev["crop_type"].float() - oor_ev["crop_type"].float())
+                        .abs()
+                        .max()
+                        .item()
+                    )
+                    final_f, stgs_f = model.encoder.forward_intermediates(x_chk)
+                    nat_f = model.encoder.forward_head(final_f, pre_logits=True)
+                    rgb_f = model.unnormalize_rgb(x_chk)
+                    q_base_out, _ = model.readout(stgs_f, nat_f, rgb_f, c_chk)
+                    q_pert_out, _ = model.readout(
+                        stgs_f,
+                        nat_f + 5.0 * torch.randn_like(nat_f),
+                        (1.0 - rgb_f).clamp(0.0, 1.0),
+                        c_chk,
+                    )
+                    q_bypass_diff = float(
+                        (q_base_out["quality"].float() - q_pert_out["quality"].float())
+                        .abs()
+                        .max()
+                        .item()
+                    )
+                assert lic_diff < 1e-5 and crp_diff < 1e-5 and q_bypass_diff == 0.0
+                del m_orig
+                model.train()
+
+                patch_quality_audit = {
+                    "readout_revision": PATCH_QUALITY_READOUT_REVISION,
+                    "disabled_quality_paths": list(DISABLED_PATCH_QUALITY_PATHS),
+                    "pooling_constant_masked_empty_ok": True,
+                    "quality_ce_stage4_grad_norm": round(q_stage4_gn, 6),
+                    "quality_ce_stage_proj_grad_norms": q_proj_gns,
+                    "quality_ce_patch_head0_grad_norm": round(q_patch0_gn, 6),
+                    "quality_ce_patch_head2_grad_norm": round(q_patch2_gn, 6),
+                    "quality_bypassed_paths_inactive": q_bypassed_inactive,
+                    "quality_cam_batches_checked": len(q_cm_vals),
+                    "quality_cam_content_mass_mean": round(float(np.mean(q_cm_vals)), 6),
+                    "quality_cam_content_mass_min": round(float(min(q_cm_vals)), 6),
+                    "quality_cam_bg_mass_mean": round(float(np.mean(q_bm_vals)), 6),
+                    "quality_cam_signed_bg_frac_mean": round(float(np.mean(q_sbg_vals)), 6),
+                    "quality_cam_tiny_mass_count": q_tiny_tot,
+                    "quality_cam_collapsed": cam_collapsed,
+                    "quality_cam_2nd_order_finite": q_cam_2nd_ok,
+                    "quality_cam_2nd_order_patch_head0_grad_norm": round(q_cam_p0_gn, 6),
+                    "quality_cam_2nd_order_patch_head2_grad_norm": round(q_cam_p2_gn, 6),
+                    "quality_cam_2nd_order_proj3_grad_norm": round(q_cam_proj3_gn, 6),
+                    "quality_cam_2nd_order_enc_s4_grad_norm": round(q_cam_enc4_gn, 6),
+                    "empty_support_finite_fwd_and_bwd": empty_support_ok,
+                    "eval_parity_license_max_abs_diff": lic_diff,
+                    "eval_parity_crop_max_abs_diff": crp_diff,
+                    "eval_quality_bypassed_input_max_abs_diff": q_bypass_diff,
+                }
+                del out_q, aux_q, o_emp, ax_emp
+
             model.zero_grad(set_to_none=True)
-            del x_chk, c_chk, stgs, out_chk, aux_chk, cls_l, m_l, cam_p
+            del x_chk, c_chk, sup_chk, mv_chk, stgs, out_chk, aux_chk, cls_l, m_l, cam_p
             torch.cuda.empty_cache()
 
         # Real DataLoader(workers=8) steady-state end-to-end throughput & full optimizer-step VRAM!
@@ -2912,9 +4103,13 @@ def run_paired_study_smoke(
         )
         assert r1["status"] == "interrupted" and r1["epoch"] == 1
 
-        # Verify mismatched resolution or intervention policy cannot accidentally resume!
+        # Verify mismatched resolution, architecture, or intervention policy cannot accidentally resume!
         other_size = 224 if study.size != 224 else 384
-        if study.quality_cf_donor_sampling == "color_balanced":
+        alt_spec = spec_s
+        if spec_s.local_quality or spec_s.patch_quality:
+            alt_aug = s_aug
+            alt_size = other_size
+        elif study.quality_cf_donor_sampling == "color_balanced":
             alt_aug = AugmentPolicy(quality_cf_chroma=True, quality_cf_donor_sampling="uniform")
             alt_size = study.size
         elif study.quality_cf_chroma:
@@ -2926,11 +4121,11 @@ def run_paired_study_smoke(
         try:
             train_model(
                 root,
-                spec_s,
+                alt_spec,
                 policy=TrainingPolicy(size=alt_size, augment=alt_aug, workers=0),
                 cfg=build_model_config(
                     root,
-                    spec_s,
+                    alt_spec,
                     size=alt_size,
                     epochs=2,
                     seed=42,
@@ -2977,12 +4172,28 @@ def run_paired_study_smoke(
         )
         assert r2["status"] == "completed" and r2["epochs_completed"] == 2
 
-        # Standalone HF export RGB inference & schema-4 BG-swap diagnostic at target resolution!
+        # Standalone HF export RGB inference & .pt checkpoint reload parity + schema-4 BG-swap
         pred = load_rgb_predictor(m_dir / spec_s.key, device="cuda")
+        pred_pt = load_rgb_predictor(m_dir / spec_s.key / "checkpoints/best.pt", device="cuda")
         s_img, _, _ = read_native_view_and_fg(root, "native_union_v1", sub_va[0], index, "cropped")
         p_out = pred(s_img)
+        p_out_pt = pred_pt(s_img)
         assert abs(sum(p_out["joint_probabilities"]) - 1.0) < 1e-5
-        del pred
+        assert p_out["prediction"] == p_out_pt["prediction"]
+        assert (
+            max(
+                abs(a - b)
+                for a, b in zip(
+                    p_out["joint_probabilities"], p_out_pt["joint_probabilities"], strict=True
+                )
+            )
+            < 1e-5
+        )
+        if spec_s.local_quality or spec_s.patch_quality:
+            assert p_out["residual_gates"]["quality"] is None
+            assert p_out["photo_gates"]["quality"] is None
+            assert p_out["readout_revision"] == readout_revision_for(spec_s)
+        del pred, pred_pt
         bg_smoke = run_bg_swap_diagnostic(
             root,
             [spec_s],
@@ -3000,7 +4211,7 @@ def run_paired_study_smoke(
         torch.cuda.empty_cache()
 
     measured_spe = {
-        arm: float(profile_by_arm[arm]["projected_sec_per_epoch"]) for arm in HUE_FOLLOWUP_ARMS
+        arm: float(profile_by_arm[arm]["projected_sec_per_epoch"]) for arm in study.fit_arms
     }
     rt_est = estimate_paired_study_runtime(root, study, measured_sec_per_epoch=measured_spe)
 
@@ -3036,6 +4247,8 @@ def run_paired_study_smoke(
         "references_verified": len(refs),
         "stage_shapes_at_resolution": stage_shapes,
         "seedra_all_branch_gradients": seedra_branch_grads,
+        **({"local_quality_audit": local_quality_audit} if local_quality_audit is not None else {}),
+        **({"patch_quality_audit": patch_quality_audit} if patch_quality_audit is not None else {}),
         "same_seed_arm_input_parity": True,
         "cross_seed_order_distinct": True,
         "cross_resolution_view_and_gate_parity": cross_res_parity,
@@ -3067,6 +4280,7 @@ def run_paired_study_queue(
     models_base: Path | None = None,
     results_base: Path | None = None,
     zip_path: Path | None = None,
+    extra_train_bundle: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Execute or resume a 6-fit paired 3-seed study (`--hue-224` or `--resolution-study`)."""
     root = Path(root).resolve()
@@ -3094,7 +4308,7 @@ def run_paired_study_queue(
     _check_active_writers(root, study)
 
     with FileLock(str(s_results_root / study.lock_name), timeout=0):
-        specs = [get_model_spec(a) for a in HUE_FOLLOWUP_ARMS]
+        specs = [get_model_spec(a, include_controls=True) for a in study.fit_arms]
         pf = preflight(
             root,
             selected_specs=specs,
@@ -3113,6 +4327,7 @@ def run_paired_study_queue(
 
         refs_info: dict[tuple[str, int], dict[str, object]] = {}
         prev_cf_refs_info: dict[tuple[str, int], dict[str, object]] = {}
+        local_refs_info: dict[tuple[str, int], dict[str, object]] = {}
         for sd in VERIFICATION_SEEDS:
             for arm in HUE_FOLLOWUP_ARMS:
                 rchk = verify_reference_slot(
@@ -3130,8 +4345,19 @@ def run_paired_study_queue(
                             f"prev quality-CF reference {arm}@s{sd} integrity failed: {pchk['errors']}"
                         )
                     prev_cf_refs_info[(arm, sd)] = pchk
+            if study.include_local_quality_refs:
+                lchk = verify_local_quality_reference_slot(
+                    root, sd, expected_val_ids=val_ids, verify_ckpt_hash=True
+                )
+                if not lchk["ok"]:
+                    raise RuntimeError(
+                        f"local-quality reference seed {sd} integrity failed: {lchk['errors']}"
+                    )
+                local_refs_info[("seedra_local_quality", sd)] = lchk
 
-        for slot in HUE_FIT_SLOTS:
+        slots = _study_slots(study)
+        extra_ident = extra_train_bundle["identity"] if extra_train_bundle is not None else None
+        for slot in slots:
             chk = _check_study_slot_status(
                 root,
                 slot,
@@ -3142,11 +4368,13 @@ def run_paired_study_queue(
                 manifest_sha=manifest_sha,
                 split_fp=split_fp,
                 index_fp=index_fp,
+                extra_train_identity=extra_ident,
             )
             if not chk["guard_ok"]:
                 raise ValueError(f"{study.campaign_id} guard failed: {chk['guard_error']}")
 
         if not evaluate_only:
+            primary_spec = get_model_spec(study.fit_arms[0], include_controls=True)
             runs.put_json(
                 s_results_root / study.settings_name,
                 {
@@ -3174,14 +4402,34 @@ def run_paired_study_queue(
                         if study.quality_cf_donor_sampling == "color_balanced"
                         else None
                     ),
+                    **({"extra_train": extra_ident} if extra_ident is not None else {}),
                     "training_seeds": list(VERIFICATION_SEEDS),
                     "diagnostic_seed": DIAGNOSTIC_SEED,
                     "bootstrap_seed": VERIFICATION_BOOTSTRAP_SEED,
                     "bootstrap_replicates": VERIFICATION_BOOTSTRAP_REPS,
                     "view_cam_base": VIEW_CAM_BASE,
                     "transform_spec": TRANSFORM_SPEC,
-                    "readout_revision": READOUT_REVISION,
-                    "slots": [s.to_dict() for s in HUE_FIT_SLOTS],
+                    "readout_revision": readout_revision_for(primary_spec) or READOUT_REVISION,
+                    **(
+                        {
+                            "local_quality": True,
+                            "disabled_quality_paths": list(
+                                disabled_quality_paths_for(primary_spec)
+                            ),
+                        }
+                        if primary_spec.local_quality
+                        else (
+                            {
+                                "patch_quality": True,
+                                "disabled_quality_paths": list(
+                                    disabled_quality_paths_for(primary_spec)
+                                ),
+                            }
+                            if primary_spec.patch_quality
+                            else {}
+                        )
+                    ),
+                    "slots": [s.to_dict() for s in slots],
                     "split_audit": audit,
                 },
             )
@@ -3194,8 +4442,8 @@ def run_paired_study_queue(
         }
         train_results: list[dict[str, object]] = []
         if not evaluate_only:
-            for slot in HUE_FIT_SLOTS:
-                spec = get_model_spec(slot.arm_key)
+            for slot in slots:
+                spec = get_model_spec(slot.arm_key, include_controls=True)
                 spol = _slot_policy(pol, study, slot.seed)
                 m_base = s_models_root / f"seed_{slot.seed}"
                 r_base = s_results_root / f"seed_{slot.seed}"
@@ -3219,12 +4467,13 @@ def run_paired_study_queue(
                     index=index,
                     batch_entry=bp_locked,
                     queue_index=slot.slot_order,
-                    queue_total=len(HUE_FIT_SLOTS),
+                    queue_total=len(slots),
                     allow_weights=True,
                     models_base=m_base,
                     results_base=r_base,
                     require_resume=resume_only,
                     campaign_id=study.campaign_id,
+                    extra_train=extra_train_bundle,
                 )
                 train_results.append({"slot": slot.label(study.study_suffix), **res})
 
@@ -3238,13 +4487,17 @@ def run_paired_study_queue(
             vm = json.loads((Path(pinfo["results_dir_abs"]) / "val_metrics.json").read_text())
             evals_by_tag[(study.arm_tag_prev_cf(arm), sd)] = vm
             prov_by_tag[(study.arm_tag_prev_cf(arm), sd)] = pinfo
+        for (arm, sd), linfo in local_refs_info.items():
+            vm = json.loads((Path(linfo["results_dir_abs"]) / "val_metrics.json").read_text())
+            evals_by_tag[(study.arm_tag_ref(arm), sd)] = vm
+            prov_by_tag[(study.arm_tag_ref(arm), sd)] = linfo
 
         shared_donor_root = confined(root, "outputs/matched_baselines/donor_banks")
         if not shared_donor_root.is_dir():
             shared_donor_root = s_results_root / "_diagnostics/donor_banks"
 
-        for slot in HUE_FIT_SLOTS:
-            spec = get_model_spec(slot.arm_key)
+        for slot in slots:
+            spec = get_model_spec(slot.arm_key, include_controls=True)
             m_base = s_models_root / f"seed_{slot.seed}"
             r_base = s_results_root / f"seed_{slot.seed}"
             res_dir = r_base / spec.key
@@ -3323,6 +4576,15 @@ def run_paired_study_queue(
                 transfer_sample_cap_per_stratum=200,
             )
 
+        extra_train_report = (
+            {
+                "identity": extra_train_bundle["identity"],
+                "expanded_summary": extra_train_bundle["expanded_summary"],
+                "inventory_summary": extra_train_bundle["inventory_summary"],
+            }
+            if extra_train_bundle is not None
+            else None
+        )
         pkg = build_paired_study_report_and_zip(
             root,
             study,
@@ -3335,15 +4597,231 @@ def run_paired_study_queue(
             s_results_root=s_results_root,
             out_zip=out_zip,
             donor_exposure_audit=donor_exposure_audit,
+            extra_train_report=extra_train_report,
         )
         return {
             "status": "completed",
             "campaign": study.campaign_id,
-            "reused_references": len(refs_info) + len(prev_cf_refs_info),
+            "reused_references": len(refs_info) + len(prev_cf_refs_info) + len(local_refs_info),
             "trained": train_results,
             "runs_in_report": len(evals_by_tag),
             **pkg,
         }
+
+
+def run_extra_train_workflow(
+    root: Path,
+    manifest_csv: Path,
+    *,
+    policy: TrainingPolicy | None = None,
+    images_root: Path | None = None,
+    cache_dir: Path | None = None,
+    prepare_only: bool = False,
+    dry_run: bool = False,
+    status_only: bool = False,
+    smoke: bool = False,
+    resume_only: bool = False,
+    evaluate_only: bool = False,
+    models_base: Path | None = None,
+    results_base: Path | None = None,
+    zip_path: Path | None = None,
+    preprocess_fn=None,
+) -> dict[str, object]:
+    """Validate, optionally preprocess, dry-run, or run the 6-fit expanded-train 224 study."""
+    from seedra.data.extra_train import (
+        build_extra_train_bundle,
+        compute_expanded_training_summary,
+        load_extra_train_cache,
+        preprocess_extra_train_manifest,
+        summarize_extra_train_inventory,
+        validate_extra_train_manifest,
+    )
+
+    root = Path(root).resolve()
+    pol = policy if policy is not None else TrainingPolicy(size=DEFAULT_SIZE)
+    rows, mapping, _, _, _, _, split_fp, _ = load_split_burst(root)
+    base_train_rows = sorted(
+        (r for r in rows if mapping.get(str(r["sample_id"])) == "train"),
+        key=lambda r: str(r["sample_id"]),
+    )
+
+    validated = validate_extra_train_manifest(
+        root,
+        manifest_csv,
+        existing_rows=rows,
+        existing_mapping=mapping,
+        images_root=images_root,
+    )
+    study = make_extra_train_study_spec(str(validated["tag"]))
+    validate_paired_study_policy(pol, study)
+    expanded_summary = compute_expanded_training_summary(
+        base_train_rows,
+        validated["rows"],
+        batch_size=DEFAULT_BATCH,
+        accumulation=DEFAULT_ACCUM,
+        max_epochs=DEFAULT_EPOCHS,
+    )
+
+    if prepare_only:
+        if dry_run:
+            raise ValueError("cannot combine --prepare-extra-cache with --dry-run")
+        extra_cache = preprocess_extra_train_manifest(
+            root,
+            validated,
+            cache_dir=cache_dir,
+            device="cuda",
+            dry_run=False,
+            preprocess_fn=preprocess_fn,
+        )
+        inv = summarize_extra_train_inventory(validated, extra_cache)
+        return {
+            "mode": "extra_train_prepare_cache",
+            "campaign": study.campaign_id,
+            "training_launched": False,
+            "split_version": SPLIT_VERSION,
+            "split_fingerprint": split_fp,
+            "extra_cache": {k: v for k, v in extra_cache.items() if k != "records"},
+            "inventory_summary": inv,
+            "expanded_training_summary": expanded_summary,
+            "next_dry_run_command": (
+                f"python src/train.py --extra-train-manifest {manifest_csv} --dry-run"
+            ),
+            "next_train_command": f"python src/train.py --extra-train-manifest {manifest_csv}",
+        }
+
+    if dry_run or status_only:
+        cache_status = preprocess_extra_train_manifest(
+            root, validated, cache_dir=cache_dir, dry_run=True
+        )
+        extra_cache = (
+            load_extra_train_cache(root, validated, cache_dir=cache_dir, deep=False)
+            if cache_status["cache_ready"]
+            else None
+        )
+        extra_ident = (
+            build_extra_train_bundle(validated, extra_cache, base_train_rows)["identity"]
+            if extra_cache is not None
+            else {
+                "schema": validated["schema"],
+                "tag": validated["tag"],
+                "manifest_csv_sha256": validated["manifest_csv_sha256"],
+                "inventory_sha256": validated["inventory_sha256"],
+                "sample_ids_sha256": validated["sample_ids_sha256"],
+                "cache_index_sha256": None,
+                "extra_sample_count": validated["sample_count"],
+                "expanded_train_count": expanded_summary["expanded_train_count"],
+            }
+        )
+        inv = summarize_extra_train_inventory(validated, extra_cache)
+        st = paired_study_status(
+            root,
+            study,
+            policy=pol,
+            models_base=models_base,
+            results_base=results_base,
+            zip_path=zip_path,
+            extra_train_identity=extra_ident,
+        )
+        if status_only:
+            return {
+                **st,
+                "extra_cache_status": cache_status,
+                "inventory_summary": inv,
+                "expanded_training_summary": expanded_summary,
+            }
+        specs = [get_model_spec(a) for a in HUE_FOLLOWUP_ARMS]
+        pf = preflight(root, selected_specs=specs, require_gpu=False, verify_weight_hashes=True)
+        guard_errors = [
+            *[
+                f"ref {r['arm_key']}@s{r['seed']}: {r['errors']}"
+                for r in st["references"]
+                if not r["ok"]
+            ],
+            *[f"fit {f['label']}: {f['guard_error']}" for f in st["fits"] if not f["guard_ok"]],
+        ]
+        rel_csv = (
+            str(Path(manifest_csv).resolve().relative_to(root))
+            if Path(manifest_csv).resolve().is_relative_to(root)
+            else str(manifest_csv)
+        )
+        return {
+            "mode": "extra_train_224_dry_run",
+            "campaign": study.campaign_id,
+            "writes": False,
+            "ready": bool(pf["ok"] and not guard_errors and not pf["missing_selected_encoders"]),
+            "guard_errors": guard_errors,
+            "prepare_cache_command": (
+                f"python src/train.py --extra-train-manifest {rel_csv} --prepare-extra-cache"
+            ),
+            "launch_command": f"python src/train.py --extra-train-manifest {rel_csv}",
+            "split_version": SPLIT_VERSION,
+            "split_fingerprint": pf["split_fingerprint"],
+            "original_split_counts": pf["split_counts"],
+            "validation_unchanged_count": TARGET_VAL,
+            "validation_view": "cropped_rgb_with_original_fallback",
+            "native_index_sha256": pf["native_index_sha256"],
+            "code_digest": code_digest(root),
+            "recipe": {
+                "size": DEFAULT_SIZE,
+                "epochs": DEFAULT_EPOCHS,
+                "patience": DEFAULT_PATIENCE,
+                "cam_epochs": DEFAULT_CAM_EPOCHS,
+                "batch": f"{DEFAULT_BATCH}x{DEFAULT_ACCUM}={DEFAULT_EFFECTIVE_BATCH}",
+                "workers": int(pol.workers),
+                "precision": "bf16",
+                "backbone_lr": DEFAULT_BACKBONE_LR,
+                "head_lr": DEFAULT_HEAD_LR,
+                "weight_decay": 0.03,
+                "warmup": 0.075,
+                "class_weights_enabled": True,
+                "view_cam_base": dict(VIEW_CAM_BASE),
+                "mask_loss_seedra": 0.1,
+                "fg_hue_lab_deg": None,
+                "quality_cf_chroma": False,
+            },
+            "extra_cache_status": cache_status,
+            "inventory_summary": inv,
+            "expanded_training_summary": expanded_summary,
+            "reused_references_count": len(st["references"]),
+            "reused_references": [
+                {k: v for k, v in r.items() if k != "results_dir_abs"} for r in st["references"]
+            ],
+            "new_fits_count": len(st["fits"]),
+            "new_fits_execution_order": st["fits"],
+            "runtime_estimate": estimate_paired_study_runtime(
+                root, study, extra_train_count=int(validated["sample_count"])
+            ),
+            "expected_report": st["expected_report"],
+            "expected_review_zip": st["expected_review_zip"],
+        }
+
+    if smoke:
+        raise ValueError(
+            "use --dry-run (or --prepare-extra-cache) to validate an extra manifest without training"
+        )
+
+    extra_cache = preprocess_extra_train_manifest(
+        root,
+        validated,
+        cache_dir=cache_dir,
+        device="cuda",
+        dry_run=False,
+        preprocess_fn=preprocess_fn,
+    )
+    extra_bundle = build_extra_train_bundle(validated, extra_cache, base_train_rows)
+    return run_paired_study_queue(
+        root,
+        study,
+        policy=pol,
+        dry_run=False,
+        smoke=False,
+        resume_only=resume_only,
+        evaluate_only=evaluate_only,
+        models_base=models_base,
+        results_base=results_base,
+        zip_path=zip_path,
+        extra_train_bundle=extra_bundle,
+    )
 
 
 def run_hue_followup_queue(
@@ -3376,8 +4854,11 @@ __all__ = [
     "BALANCED_QUALITY_224_CAMPAIGN_ID",
     "BALANCED_QUALITY_224_SPEC",
     "BALANCED_QUALITY_CONTRASTS",
+    "EXPECTED_LOCAL_QUALITY_CODE_DIGEST",
     "EXPECTED_QUALITY_CF_CODE_DIGEST",
     "EXPECTED_VERIFICATION_CODE_DIGEST",
+    "EXTRA_TRAIN_224_CAMPAIGN_ID",
+    "EXTRA_TRAIN_CONTRASTS",
     "HUE_CAMPAIGN_ID",
     "HUE_CONTRASTS",
     "HUE_FIT_SLOTS",
@@ -3385,6 +4866,12 @@ __all__ = [
     "HUE_FOLLOWUP_DEG",
     "HUE_FOLLOWUP_RULE",
     "HUE_STUDY_SPEC",
+    "LOCAL_QUALITY_224_CAMPAIGN_ID",
+    "LOCAL_QUALITY_224_SPEC",
+    "LOCAL_QUALITY_CONTRASTS",
+    "PATCH_QUALITY_224_CAMPAIGN_ID",
+    "PATCH_QUALITY_224_SPEC",
+    "PATCH_QUALITY_CONTRASTS",
     "QUALITY_224_CAMPAIGN_ID",
     "QUALITY_224_SPEC",
     "QUALITY_CONTRASTS",
@@ -3399,7 +4886,9 @@ __all__ = [
     "estimate_paired_study_runtime",
     "hue_augment_policy",
     "hue_followup_status",
+    "make_extra_train_study_spec",
     "paired_study_status",
+    "run_extra_train_workflow",
     "run_hue_followup_dry_run",
     "run_hue_followup_queue",
     "run_hue_followup_smoke",
@@ -3408,6 +4897,7 @@ __all__ = [
     "run_paired_study_smoke",
     "validate_hue_policy",
     "validate_paired_study_policy",
+    "verify_local_quality_reference_slot",
     "verify_quality_cf_reference_slot",
     "verify_reference_slot",
 ]

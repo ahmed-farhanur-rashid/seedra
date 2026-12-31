@@ -746,6 +746,23 @@ def project_aligned_planes(
     return rgb_out, sup_out, cnt_out
 
 
+def _resolve_sample_cache(
+    root: Path, cache_version: str, index: dict[str, object], sid: str
+) -> tuple[Path, Path, str, str | None]:
+    """Resolve (base_dir, record_dir, cache_version, expected_digest) for one sample ID."""
+    extra = (index.get("_extra_sources") or {}).get(sid)
+    if extra is not None:
+        c_base = Path(str(extra["base_dir"]))
+        c_ver = str(extra["cache_version"])
+        return c_base, c_base / "records" / c_ver, c_ver, str(extra["record_digest"])
+    return (
+        base_dir(root),
+        record_dir(root, cache_version),
+        cache_version,
+        index["records"].get(sid),
+    )
+
+
 def read_native_view_and_fg(
     root: Path,
     cache_version: str,
@@ -753,17 +770,15 @@ def read_native_view_and_fg(
     index: dict[str, object],
     view_key: str,
 ) -> tuple[Image.Image, np.ndarray, dict[str, object]]:
-    """Read one verified native view PNG and aligned binary foreground from native_union_v1 by ID."""
+    """Read one verified native view PNG and aligned binary foreground by ID."""
     sid = str(row["sample_id"])
-    rdir = record_dir(root, cache_version)
+    bdir, rdir, eff_ver, expected_digest = _resolve_sample_cache(root, cache_version, index, sid)
     record = json.loads((rdir / f"{sid}.json").read_text())
-    if record["raw_sha256"] != row["sha256"] or fingerprint(record) != index["records"].get(sid):
+    if record["raw_sha256"] != row["sha256"] or fingerprint(record) != expected_digest:
         raise ValueError(f"native sample identity mismatch: {sid}")
 
-    bdir = base_dir(root)
-
     def _read_png(key: str) -> Image.Image:
-        blob = payload(bdir, cache_version, sid, key).read_bytes()
+        blob = payload(bdir, eff_ver, sid, key).read_bytes()
         if hashlib.sha256(blob).hexdigest() != record["files"][key]:
             raise ValueError(f"native PNG digest differs: {sid}/{key}")
         with Image.open(io.BytesIO(blob)) as src:
@@ -972,7 +987,8 @@ def apply_rgb_transforms(
     spec = ALL_ENCODERS[cfg.model.name]
     cache_ver = cfg.data.cache_version
 
-    rec_path = record_dir(root, cache_ver) / f"{sid}.json"
+    _, rdir, _, _ = _resolve_sample_cache(root, cache_ver, index, sid)
+    rec_path = rdir / f"{sid}.json"
     rec_meta = json.loads(rec_path.read_text())
     mask_valid = bool(rec_meta["color_valid"][0]) and not bool(rec_meta["reason"])
     fallback_reason = str(rec_meta["reason"])
