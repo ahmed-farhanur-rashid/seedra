@@ -1,0 +1,1612 @@
+{
+  "seedra_minus_convnext_tiny": {
+    "baseline_key": "convnext_tiny",
+    "baseline_name": "ConvNeXt-Tiny",
+    "tier": "primary",
+    "both_correct": 645,
+    "both_incorrect": 72,
+    "seedra_correct_baseline_incorrect": 28,
+    "seedra_incorrect_baseline_correct": 12,
+    "delta_correct": 16,
+    "per_attribute_acc_delta": {
+      "license_status": -0.006605,
+      "crop_type": 0.001321,
+      "quality": 0.025099
+    },
+    "per_class_delta": [
+      {
+        "class": 0,
+        "support": 179,
+        "seedra_correct": 177,
+        "baseline_correct": 179,
+        "delta_correct": -2,
+        "delta_recall": -0.011173
+      },
+      {
+        "class": 1,
+        "support": 52,
+        "seedra_correct": 47,
+        "baseline_correct": 47,
+        "delta_correct": 0,
+        "delta_recall": 0.0
+      },
+      {
+        "class": 2,
+        "support": 97,
+        "seedra_correct": 47,
+        "baseline_correct": 42,
+        "delta_correct": 5,
+        "delta_recall": 0.051546
+      },
+      {
+        "class": 3,
+        "support": 128,
+        "seedra_correct": 123,
+        "baseline_correct": 126,
+        "delta_correct": -3,
+        "delta_recall": -0.023438
+      },
+      {
+        "class": 4,
+        "support": 116,
+        "seedra_correct": 109,
+        "baseline_correct": 101,
+        "delta_correct": 8,
+        "delta_recall": 0.068966
+      },
+      {
+        "class": 5,
+        "support": 42,
+        "seedra_correct": 28,
+        "baseline_correct": 23,
+        "delta_correct": 5,
+        "delta_recall": 0.119048
+      },
+      {
+        "class": 6,
+        "support": 115,
+        "seedra_correct": 114,
+        "baseline_correct": 111,
+        "delta_correct": 3,
+        "delta_recall": 0.026087
+      },
+      {
+        "class": 7,
+        "support": 28,
+        "seedra_correct": 28,
+        "baseline_correct": 28,
+        "delta_correct": 0,
+        "delta_recall": 0.0
+      }
+    ],
+    "top_group_deltas": [
+      {
+        "group_id": "bg11_c4_n104",
+        "class": 4,
+        "wave": "late",
+        "size": 104,
+        "seedra_correct": 97,
+        "baseline_correct": 89,
+        "delta": 8
+      },
+      {
+        "group_id": "bg13_c2_n093",
+        "class": 2,
+        "wave": "late",
+        "size": 93,
+        "seedra_correct": 43,
+        "baseline_correct": 38,
+        "delta": 5
+      },
+      {
+        "group_id": "bg44_c5_n007",
+        "class": 5,
+        "wave": "early",
+        "size": 7,
+        "seedra_correct": 4,
+        "baseline_correct": 1,
+        "delta": 3
+      },
+      {
+        "group_id": "bg22_c6_n035",
+        "class": 6,
+        "wave": "early",
+        "size": 35,
+        "seedra_correct": 34,
+        "baseline_correct": 32,
+        "delta": 2
+      },
+      {
+        "group_id": "bg43_c5_n007",
+        "class": 5,
+        "wave": "early",
+        "size": 7,
+        "seedra_correct": 6,
+        "baseline_correct": 4,
+        "delta": 2
+      },
+      {
+        "group_id": "bg30_c6_n025",
+        "class": 6,
+        "wave": "early",
+        "size": 25,
+        "seedra_correct": 25,
+        "baseline_correct": 24,
+        "delta": 1
+      },
+      {
+        "group_id": "bg48_c0_n005",
+        "class": 0,
+        "wave": "early",
+        "size": 5,
+        "seedra_correct": 4,
+        "baseline_correct": 5,
+        "delta": -1
+      },
+      {
+        "group_id": "bg51_c0_n004",
+        "class": 0,
+        "wave": "early",
+        "size": 4,
+        "seedra_correct": 3,
+        "baseline_correct": 4,
+        "delta": -1
+      },
+      {
+        "group_id": "bg55_c3_n003",
+        "class": 3,
+        "wave": "early",
+        "size": 3,
+        "seedra_correct": 2,
+        "baseline_correct": 3,
+        "delta": -1
+      },
+      {
+        "group_id": "bg62_c3_n001",
+        "class": 3,
+        "wave": "late",
+        "size": 1,
+        "seedra_correct": 0,
+        "baseline_correct": 1,
+        "delta": -1
+      }
+    ],
+    "bootstrap_10k": {
+      "replicates": 10000,
+      "obs_acc_delta": 0.021136063408190187,
+      "obs_macro_f1_delta": 0.03132414833702846,
+      "obs_nll_delta": -0.5616550597980062,
+      "obs_brier_delta": -0.042394535986518794,
+      "class_stratified_whole_group": {
+        "absent_class_replicates": 0,
+        "acc_ci95": [
+          0.001944688306760601,
+          0.03888932702418504
+        ],
+        "acc_prob_positive": 0.9806,
+        "acc_p_two_sided": 0.0388,
+        "macro_f1_ci95": [
+          -0.003930550735981385,
+          0.05730707516946252
+        ],
+        "macro_f1_prob_positive": 0.9594,
+        "macro_f1_p_two_sided": 0.0812,
+        "nll_ci95": [
+          -1.0015583384980822,
+          -0.18829980312902825
+        ],
+        "brier_ci95": [
+          -0.07928073549908574,
+          -0.005396909075187172
+        ]
+      },
+      "unstratified_whole_group": {
+        "replicates_with_missing_classes": 4493,
+        "replicates_with_missing_classes_frac": 0.4493,
+        "missing_counts_by_class": {
+          "c0": 136,
+          "c1": 1240,
+          "c2": 1250,
+          "c4": 1288,
+          "c5": 54,
+          "c6": 139,
+          "c7": 1236
+        },
+        "replicates_with_all_8_classes": 5507,
+        "acc_ci95": [
+          -0.002028604123719818,
+          0.04500232095490706
+        ],
+        "macro_f1_present_classes_ci95": [
+          -0.01296382542865313,
+          0.0646239102691803
+        ],
+        "macro_f1_complete_8class_replicates_ci95": [
+          -0.0105601358622185,
+          0.06261863563586957
+        ],
+        "note": "Unstratified whole-group draws frequently omit 2-group classes (c1,c2,c4,c7); absent classes are excluded from present-class macro-F1 rather than scored as 0."
+      }
+    }
+  },
+  "seedra_minus_densenet201": {
+    "baseline_key": "densenet201",
+    "baseline_name": "DenseNet-201",
+    "tier": "exploratory",
+    "both_correct": 627,
+    "both_incorrect": 67,
+    "seedra_correct_baseline_incorrect": 46,
+    "seedra_incorrect_baseline_correct": 17,
+    "delta_correct": 29,
+    "per_attribute_acc_delta": {
+      "license_status": -0.006605,
+      "crop_type": 0.002642,
+      "quality": 0.046235
+    },
+    "per_class_delta": [
+      {
+        "class": 0,
+        "support": 179,
+        "seedra_correct": 177,
+        "baseline_correct": 175,
+        "delta_correct": 2,
+        "delta_recall": 0.011173
+      },
+      {
+        "class": 1,
+        "support": 52,
+        "seedra_correct": 47,
+        "baseline_correct": 49,
+        "delta_correct": -2,
+        "delta_recall": -0.038462
+      },
+      {
+        "class": 2,
+        "support": 97,
+        "seedra_correct": 47,
+        "baseline_correct": 45,
+        "delta_correct": 2,
+        "delta_recall": 0.020619
+      },
+      {
+        "class": 3,
+        "support": 128,
+        "seedra_correct": 123,
+        "baseline_correct": 127,
+        "delta_correct": -4,
+        "delta_recall": -0.03125
+      },
+      {
+        "class": 4,
+        "support": 116,
+        "seedra_correct": 109,
+        "baseline_correct": 82,
+        "delta_correct": 27,
+        "delta_recall": 0.232759
+      },
+      {
+        "class": 5,
+        "support": 42,
+        "seedra_correct": 28,
+        "baseline_correct": 31,
+        "delta_correct": -3,
+        "delta_recall": -0.071429
+      },
+      {
+        "class": 6,
+        "support": 115,
+        "seedra_correct": 114,
+        "baseline_correct": 107,
+        "delta_correct": 7,
+        "delta_recall": 0.06087
+      },
+      {
+        "class": 7,
+        "support": 28,
+        "seedra_correct": 28,
+        "baseline_correct": 28,
+        "delta_correct": 0,
+        "delta_recall": 0.0
+      }
+    ],
+    "top_group_deltas": [
+      {
+        "group_id": "bg11_c4_n104",
+        "class": 4,
+        "wave": "late",
+        "size": 104,
+        "seedra_correct": 97,
+        "baseline_correct": 70,
+        "delta": 27
+      },
+      {
+        "group_id": "bg30_c6_n025",
+        "class": 6,
+        "wave": "early",
+        "size": 25,
+        "seedra_correct": 25,
+        "baseline_correct": 21,
+        "delta": 4
+      },
+      {
+        "group_id": "bg22_c6_n035",
+        "class": 6,
+        "wave": "early",
+        "size": 35,
+        "seedra_correct": 34,
+        "baseline_correct": 31,
+        "delta": 3
+      },
+      {
+        "group_id": "bg47_c5_n006",
+        "class": 5,
+        "wave": "early",
+        "size": 6,
+        "seedra_correct": 0,
+        "baseline_correct": 3,
+        "delta": -3
+      },
+      {
+        "group_id": "bg13_c2_n093",
+        "class": 2,
+        "wave": "late",
+        "size": 93,
+        "seedra_correct": 43,
+        "baseline_correct": 41,
+        "delta": 2
+      },
+      {
+        "group_id": "bg16_c1_n051",
+        "class": 1,
+        "wave": "early",
+        "size": 51,
+        "seedra_correct": 46,
+        "baseline_correct": 48,
+        "delta": -2
+      },
+      {
+        "group_id": "bg48_c0_n005",
+        "class": 0,
+        "wave": "early",
+        "size": 5,
+        "seedra_correct": 4,
+        "baseline_correct": 2,
+        "delta": 2
+      },
+      {
+        "group_id": "bg43_c5_n007",
+        "class": 5,
+        "wave": "early",
+        "size": 7,
+        "seedra_correct": 6,
+        "baseline_correct": 5,
+        "delta": 1
+      },
+      {
+        "group_id": "bg44_c5_n007",
+        "class": 5,
+        "wave": "early",
+        "size": 7,
+        "seedra_correct": 4,
+        "baseline_correct": 5,
+        "delta": -1
+      },
+      {
+        "group_id": "bg55_c3_n003",
+        "class": 3,
+        "wave": "early",
+        "size": 3,
+        "seedra_correct": 2,
+        "baseline_correct": 3,
+        "delta": -1
+      }
+    ],
+    "bootstrap_10k": {
+      "replicates": 10000,
+      "obs_acc_delta": 0.03830911492734479,
+      "obs_macro_f1_delta": 0.04761784317427531,
+      "obs_nll_delta": 0.20988673434696126,
+      "obs_brier_delta": -0.029186961756789725,
+      "class_stratified_whole_group": {
+        "absent_class_replicates": 0,
+        "acc_ci95": [
+          -0.008585736494075525,
+          0.08839964155051616
+        ],
+        "acc_prob_positive": 0.899,
+        "acc_p_two_sided": 0.202,
+        "macro_f1_ci95": [
+          -0.02550835406819624,
+          0.10630438767208346
+        ],
+        "macro_f1_prob_positive": 0.8782,
+        "macro_f1_p_two_sided": 0.2436,
+        "nll_ci95": [
+          -0.13499427824599183,
+          0.618077459824878
+        ],
+        "brier_ci95": [
+          -0.10335298940740027,
+          0.047369285757383604
+        ]
+      },
+      "unstratified_whole_group": {
+        "replicates_with_missing_classes": 4493,
+        "replicates_with_missing_classes_frac": 0.4493,
+        "missing_counts_by_class": {
+          "c0": 136,
+          "c1": 1240,
+          "c2": 1250,
+          "c4": 1288,
+          "c5": 54,
+          "c6": 139,
+          "c7": 1236
+        },
+        "replicates_with_all_8_classes": 5507,
+        "acc_ci95": [
+          -0.014799545846057421,
+          0.1086433172302737
+        ],
+        "macro_f1_present_classes_ci95": [
+          -0.040567505701142065,
+          0.12634612438586534
+        ],
+        "macro_f1_complete_8class_replicates_ci95": [
+          -0.03513909351025471,
+          0.12836753615387506
+        ],
+        "note": "Unstratified whole-group draws frequently omit 2-group classes (c1,c2,c4,c7); absent classes are excluded from present-class macro-F1 rather than scored as 0."
+      }
+    }
+  },
+  "seedra_minus_resnet50": {
+    "baseline_key": "resnet50",
+    "baseline_name": "ResNet-50",
+    "tier": "exploratory",
+    "both_correct": 591,
+    "both_incorrect": 66,
+    "seedra_correct_baseline_incorrect": 82,
+    "seedra_incorrect_baseline_correct": 18,
+    "delta_correct": 64,
+    "per_attribute_acc_delta": {
+      "license_status": -0.007926,
+      "crop_type": 0.007926,
+      "quality": 0.085865
+    },
+    "per_class_delta": [
+      {
+        "class": 0,
+        "support": 179,
+        "seedra_correct": 177,
+        "baseline_correct": 176,
+        "delta_correct": 1,
+        "delta_recall": 0.005587
+      },
+      {
+        "class": 1,
+        "support": 52,
+        "seedra_correct": 47,
+        "baseline_correct": 27,
+        "delta_correct": 20,
+        "delta_recall": 0.384615
+      },
+      {
+        "class": 2,
+        "support": 97,
+        "seedra_correct": 47,
+        "baseline_correct": 35,
+        "delta_correct": 12,
+        "delta_recall": 0.123711
+      },
+      {
+        "class": 3,
+        "support": 128,
+        "seedra_correct": 123,
+        "baseline_correct": 125,
+        "delta_correct": -2,
+        "delta_recall": -0.015625
+      },
+      {
+        "class": 4,
+        "support": 116,
+        "seedra_correct": 109,
+        "baseline_correct": 81,
+        "delta_correct": 28,
+        "delta_recall": 0.241379
+      },
+      {
+        "class": 5,
+        "support": 42,
+        "seedra_correct": 28,
+        "baseline_correct": 31,
+        "delta_correct": -3,
+        "delta_recall": -0.071429
+      },
+      {
+        "class": 6,
+        "support": 115,
+        "seedra_correct": 114,
+        "baseline_correct": 106,
+        "delta_correct": 8,
+        "delta_recall": 0.069565
+      },
+      {
+        "class": 7,
+        "support": 28,
+        "seedra_correct": 28,
+        "baseline_correct": 28,
+        "delta_correct": 0,
+        "delta_recall": 0.0
+      }
+    ],
+    "top_group_deltas": [
+      {
+        "group_id": "bg11_c4_n104",
+        "class": 4,
+        "wave": "late",
+        "size": 104,
+        "seedra_correct": 97,
+        "baseline_correct": 69,
+        "delta": 28
+      },
+      {
+        "group_id": "bg16_c1_n051",
+        "class": 1,
+        "wave": "early",
+        "size": 51,
+        "seedra_correct": 46,
+        "baseline_correct": 27,
+        "delta": 19
+      },
+      {
+        "group_id": "bg13_c2_n093",
+        "class": 2,
+        "wave": "late",
+        "size": 93,
+        "seedra_correct": 43,
+        "baseline_correct": 31,
+        "delta": 12
+      },
+      {
+        "group_id": "bg30_c6_n025",
+        "class": 6,
+        "wave": "early",
+        "size": 25,
+        "seedra_correct": 25,
+        "baseline_correct": 20,
+        "delta": 5
+      },
+      {
+        "group_id": "bg46_c5_n006",
+        "class": 5,
+        "wave": "early",
+        "size": 6,
+        "seedra_correct": 2,
+        "baseline_correct": 6,
+        "delta": -4
+      },
+      {
+        "group_id": "bg22_c6_n035",
+        "class": 6,
+        "wave": "early",
+        "size": 35,
+        "seedra_correct": 34,
+        "baseline_correct": 31,
+        "delta": 3
+      },
+      {
+        "group_id": "bg43_c5_n007",
+        "class": 5,
+        "wave": "early",
+        "size": 7,
+        "seedra_correct": 6,
+        "baseline_correct": 3,
+        "delta": 3
+      },
+      {
+        "group_id": "bg47_c5_n006",
+        "class": 5,
+        "wave": "early",
+        "size": 6,
+        "seedra_correct": 0,
+        "baseline_correct": 3,
+        "delta": -3
+      },
+      {
+        "group_id": "bg17_c3_n044",
+        "class": 3,
+        "wave": "early",
+        "size": 44,
+        "seedra_correct": 44,
+        "baseline_correct": 42,
+        "delta": 2
+      },
+      {
+        "group_id": "bg34_c5_n016",
+        "class": 5,
+        "wave": "late",
+        "size": 16,
+        "seedra_correct": 16,
+        "baseline_correct": 15,
+        "delta": 1
+      }
+    ],
+    "bootstrap_10k": {
+      "replicates": 10000,
+      "obs_acc_delta": 0.08454425363276086,
+      "obs_macro_f1_delta": 0.11088566923961474,
+      "obs_nll_delta": 0.1749632711148481,
+      "obs_brier_delta": -0.0886567518311337,
+      "class_stratified_whole_group": {
+        "absent_class_replicates": 0,
+        "acc_ci95": [
+          0.022507709808717836,
+          0.14647901078345074
+        ],
+        "acc_prob_positive": 0.9961,
+        "acc_p_two_sided": 0.0078,
+        "macro_f1_ci95": [
+          0.0267899020923945,
+          0.2154236144299085
+        ],
+        "macro_f1_prob_positive": 0.9956,
+        "macro_f1_p_two_sided": 0.0088,
+        "nll_ci95": [
+          -0.2773108387039301,
+          0.6955332720223185
+        ],
+        "brier_ci95": [
+          -0.178564043796969,
+          -0.002019616348737573
+        ]
+      },
+      "unstratified_whole_group": {
+        "replicates_with_missing_classes": 4493,
+        "replicates_with_missing_classes_frac": 0.4493,
+        "missing_counts_by_class": {
+          "c0": 136,
+          "c1": 1240,
+          "c2": 1250,
+          "c4": 1288,
+          "c5": 54,
+          "c6": 139,
+          "c7": 1236
+        },
+        "replicates_with_all_8_classes": 5507,
+        "acc_ci95": [
+          0.007894529304333415,
+          0.16340822881116449
+        ],
+        "macro_f1_present_classes_ci95": [
+          0.00033110406825404297,
+          0.22557211017087891
+        ],
+        "macro_f1_complete_8class_replicates_ci95": [
+          0.016825135620709503,
+          0.2234749731107397
+        ],
+        "note": "Unstratified whole-group draws frequently omit 2-group classes (c1,c2,c4,c7); absent classes are excluded from present-class macro-F1 rather than scored as 0."
+      }
+    }
+  },
+  "seedra_minus_tf_efficientnetv2_s": {
+    "baseline_key": "tf_efficientnetv2_s",
+    "baseline_name": "EfficientNetV2-S",
+    "tier": "exploratory",
+    "both_correct": 605,
+    "both_incorrect": 66,
+    "seedra_correct_baseline_incorrect": 68,
+    "seedra_incorrect_baseline_correct": 18,
+    "delta_correct": 50,
+    "per_attribute_acc_delta": {
+      "license_status": 0.002642,
+      "crop_type": 0.017173,
+      "quality": 0.048877
+    },
+    "per_class_delta": [
+      {
+        "class": 0,
+        "support": 179,
+        "seedra_correct": 177,
+        "baseline_correct": 176,
+        "delta_correct": 1,
+        "delta_recall": 0.005587
+      },
+      {
+        "class": 1,
+        "support": 52,
+        "seedra_correct": 47,
+        "baseline_correct": 36,
+        "delta_correct": 11,
+        "delta_recall": 0.211538
+      },
+      {
+        "class": 2,
+        "support": 97,
+        "seedra_correct": 47,
+        "baseline_correct": 51,
+        "delta_correct": -4,
+        "delta_recall": -0.041237
+      },
+      {
+        "class": 3,
+        "support": 128,
+        "seedra_correct": 123,
+        "baseline_correct": 124,
+        "delta_correct": -1,
+        "delta_recall": -0.007812
+      },
+      {
+        "class": 4,
+        "support": 116,
+        "seedra_correct": 109,
+        "baseline_correct": 82,
+        "delta_correct": 27,
+        "delta_recall": 0.232759
+      },
+      {
+        "class": 5,
+        "support": 42,
+        "seedra_correct": 28,
+        "baseline_correct": 30,
+        "delta_correct": -2,
+        "delta_recall": -0.047619
+      },
+      {
+        "class": 6,
+        "support": 115,
+        "seedra_correct": 114,
+        "baseline_correct": 96,
+        "delta_correct": 18,
+        "delta_recall": 0.156522
+      },
+      {
+        "class": 7,
+        "support": 28,
+        "seedra_correct": 28,
+        "baseline_correct": 28,
+        "delta_correct": 0,
+        "delta_recall": 0.0
+      }
+    ],
+    "top_group_deltas": [
+      {
+        "group_id": "bg11_c4_n104",
+        "class": 4,
+        "wave": "late",
+        "size": 104,
+        "seedra_correct": 97,
+        "baseline_correct": 70,
+        "delta": 27
+      },
+      {
+        "group_id": "bg30_c6_n025",
+        "class": 6,
+        "wave": "early",
+        "size": 25,
+        "seedra_correct": 25,
+        "baseline_correct": 13,
+        "delta": 12
+      },
+      {
+        "group_id": "bg16_c1_n051",
+        "class": 1,
+        "wave": "early",
+        "size": 51,
+        "seedra_correct": 46,
+        "baseline_correct": 35,
+        "delta": 11
+      },
+      {
+        "group_id": "bg22_c6_n035",
+        "class": 6,
+        "wave": "early",
+        "size": 35,
+        "seedra_correct": 34,
+        "baseline_correct": 28,
+        "delta": 6
+      },
+      {
+        "group_id": "bg13_c2_n093",
+        "class": 2,
+        "wave": "late",
+        "size": 93,
+        "seedra_correct": 43,
+        "baseline_correct": 47,
+        "delta": -4
+      },
+      {
+        "group_id": "bg55_c3_n003",
+        "class": 3,
+        "wave": "early",
+        "size": 3,
+        "seedra_correct": 2,
+        "baseline_correct": 0,
+        "delta": 2
+      },
+      {
+        "group_id": "bg09_c0_n167",
+        "class": 0,
+        "wave": "early",
+        "size": 167,
+        "seedra_correct": 167,
+        "baseline_correct": 166,
+        "delta": 1
+      },
+      {
+        "group_id": "bg18_c3_n041",
+        "class": 3,
+        "wave": "early",
+        "size": 41,
+        "seedra_correct": 41,
+        "baseline_correct": 40,
+        "delta": 1
+      },
+      {
+        "group_id": "bg43_c5_n007",
+        "class": 5,
+        "wave": "early",
+        "size": 7,
+        "seedra_correct": 6,
+        "baseline_correct": 7,
+        "delta": -1
+      },
+      {
+        "group_id": "bg47_c5_n006",
+        "class": 5,
+        "wave": "early",
+        "size": 6,
+        "seedra_correct": 0,
+        "baseline_correct": 1,
+        "delta": -1
+      }
+    ],
+    "bootstrap_10k": {
+      "replicates": 10000,
+      "obs_acc_delta": 0.06605019815059443,
+      "obs_macro_f1_delta": 0.08749359767367115,
+      "obs_nll_delta": -0.11607931207453626,
+      "obs_brier_delta": -0.08840711841042193,
+      "class_stratified_whole_group": {
+        "absent_class_replicates": 0,
+        "acc_ci95": [
+          0.007998019801980207,
+          0.13292631866054808
+        ],
+        "acc_prob_positive": 0.9875,
+        "acc_p_two_sided": 0.025,
+        "macro_f1_ci95": [
+          0.006149188213752988,
+          0.17342715670882666
+        ],
+        "macro_f1_prob_positive": 0.9851,
+        "macro_f1_p_two_sided": 0.0298,
+        "nll_ci95": [
+          -0.47607280237992927,
+          0.22128602983183981
+        ],
+        "brier_ci95": [
+          -0.20319027021774622,
+          0.01296194432697204
+        ]
+      },
+      "unstratified_whole_group": {
+        "replicates_with_missing_classes": 4493,
+        "replicates_with_missing_classes_frac": 0.4493,
+        "missing_counts_by_class": {
+          "c0": 136,
+          "c1": 1240,
+          "c2": 1250,
+          "c4": 1288,
+          "c5": 54,
+          "c6": 139,
+          "c7": 1236
+        },
+        "replicates_with_all_8_classes": 5507,
+        "acc_ci95": [
+          -0.001852814534761634,
+          0.14683772038031614
+        ],
+        "macro_f1_present_classes_ci95": [
+          -0.006910407041751002,
+          0.20455505192158138
+        ],
+        "macro_f1_complete_8class_replicates_ci95": [
+          -0.0012220830132740658,
+          0.2107999085315179
+        ],
+        "note": "Unstratified whole-group draws frequently omit 2-group classes (c1,c2,c4,c7); absent classes are excluded from present-class macro-F1 rather than scored as 0."
+      }
+    }
+  },
+  "seedra_minus_deit_small_patch16_224": {
+    "baseline_key": "deit_small_patch16_224",
+    "baseline_name": "DeiT-Small",
+    "tier": "exploratory",
+    "both_correct": 621,
+    "both_incorrect": 72,
+    "seedra_correct_baseline_incorrect": 52,
+    "seedra_incorrect_baseline_correct": 12,
+    "delta_correct": 40,
+    "per_attribute_acc_delta": {
+      "license_status": -0.006605,
+      "crop_type": 0.0,
+      "quality": 0.059445
+    },
+    "per_class_delta": [
+      {
+        "class": 0,
+        "support": 179,
+        "seedra_correct": 177,
+        "baseline_correct": 178,
+        "delta_correct": -1,
+        "delta_recall": -0.005587
+      },
+      {
+        "class": 1,
+        "support": 52,
+        "seedra_correct": 47,
+        "baseline_correct": 32,
+        "delta_correct": 15,
+        "delta_recall": 0.288462
+      },
+      {
+        "class": 2,
+        "support": 97,
+        "seedra_correct": 47,
+        "baseline_correct": 47,
+        "delta_correct": 0,
+        "delta_recall": 0.0
+      },
+      {
+        "class": 3,
+        "support": 128,
+        "seedra_correct": 123,
+        "baseline_correct": 123,
+        "delta_correct": 0,
+        "delta_recall": 0.0
+      },
+      {
+        "class": 4,
+        "support": 116,
+        "seedra_correct": 109,
+        "baseline_correct": 88,
+        "delta_correct": 21,
+        "delta_recall": 0.181034
+      },
+      {
+        "class": 5,
+        "support": 42,
+        "seedra_correct": 28,
+        "baseline_correct": 32,
+        "delta_correct": -4,
+        "delta_recall": -0.095238
+      },
+      {
+        "class": 6,
+        "support": 115,
+        "seedra_correct": 114,
+        "baseline_correct": 106,
+        "delta_correct": 8,
+        "delta_recall": 0.069565
+      },
+      {
+        "class": 7,
+        "support": 28,
+        "seedra_correct": 28,
+        "baseline_correct": 27,
+        "delta_correct": 1,
+        "delta_recall": 0.035714
+      }
+    ],
+    "top_group_deltas": [
+      {
+        "group_id": "bg11_c4_n104",
+        "class": 4,
+        "wave": "late",
+        "size": 104,
+        "seedra_correct": 97,
+        "baseline_correct": 76,
+        "delta": 21
+      },
+      {
+        "group_id": "bg16_c1_n051",
+        "class": 1,
+        "wave": "early",
+        "size": 51,
+        "seedra_correct": 46,
+        "baseline_correct": 31,
+        "delta": 15
+      },
+      {
+        "group_id": "bg30_c6_n025",
+        "class": 6,
+        "wave": "early",
+        "size": 25,
+        "seedra_correct": 25,
+        "baseline_correct": 21,
+        "delta": 4
+      },
+      {
+        "group_id": "bg22_c6_n035",
+        "class": 6,
+        "wave": "early",
+        "size": 35,
+        "seedra_correct": 34,
+        "baseline_correct": 31,
+        "delta": 3
+      },
+      {
+        "group_id": "bg46_c5_n006",
+        "class": 5,
+        "wave": "early",
+        "size": 6,
+        "seedra_correct": 2,
+        "baseline_correct": 5,
+        "delta": -3
+      },
+      {
+        "group_id": "bg09_c0_n167",
+        "class": 0,
+        "wave": "early",
+        "size": 167,
+        "seedra_correct": 167,
+        "baseline_correct": 166,
+        "delta": 1
+      },
+      {
+        "group_id": "bg23_c3_n032",
+        "class": 3,
+        "wave": "early",
+        "size": 32,
+        "seedra_correct": 32,
+        "baseline_correct": 31,
+        "delta": 1
+      },
+      {
+        "group_id": "bg26_c6_n030",
+        "class": 6,
+        "wave": "early",
+        "size": 30,
+        "seedra_correct": 30,
+        "baseline_correct": 29,
+        "delta": 1
+      },
+      {
+        "group_id": "bg35_c7_n015",
+        "class": 7,
+        "wave": "early",
+        "size": 15,
+        "seedra_correct": 15,
+        "baseline_correct": 14,
+        "delta": 1
+      },
+      {
+        "group_id": "bg44_c5_n007",
+        "class": 5,
+        "wave": "early",
+        "size": 7,
+        "seedra_correct": 4,
+        "baseline_correct": 5,
+        "delta": -1
+      }
+    ],
+    "bootstrap_10k": {
+      "replicates": 10000,
+      "obs_acc_delta": 0.05284015852047552,
+      "obs_macro_f1_delta": 0.06997675461612307,
+      "obs_nll_delta": -0.09596619194993239,
+      "obs_brier_delta": -0.08780380194654192,
+      "class_stratified_whole_group": {
+        "absent_class_replicates": 0,
+        "acc_ci95": [
+          0.0040159635533104756,
+          0.10026865697060532
+        ],
+        "acc_prob_positive": 0.9843,
+        "acc_p_two_sided": 0.0314,
+        "macro_f1_ci95": [
+          0.0023353959095711507,
+          0.12079523484861038
+        ],
+        "macro_f1_prob_positive": 0.9771,
+        "macro_f1_p_two_sided": 0.0458,
+        "nll_ci95": [
+          -0.41898212017634273,
+          0.24411845897232146
+        ],
+        "brier_ci95": [
+          -0.17388825810735814,
+          0.0006045876054208306
+        ]
+      },
+      "unstratified_whole_group": {
+        "replicates_with_missing_classes": 4493,
+        "replicates_with_missing_classes_frac": 0.4493,
+        "missing_counts_by_class": {
+          "c0": 136,
+          "c1": 1240,
+          "c2": 1250,
+          "c4": 1288,
+          "c5": 54,
+          "c6": 139,
+          "c7": 1236
+        },
+        "replicates_with_all_8_classes": 5507,
+        "acc_ci95": [
+          -0.0032170154446260826,
+          0.11558459014104173
+        ],
+        "macro_f1_present_classes_ci95": [
+          -0.01741843883478725,
+          0.14176781941816372
+        ],
+        "macro_f1_complete_8class_replicates_ci95": [
+          -0.005316309920744061,
+          0.14309249466481358
+        ],
+        "note": "Unstratified whole-group draws frequently omit 2-group classes (c1,c2,c4,c7); absent classes are excluded from present-class macro-F1 rather than scored as 0."
+      }
+    }
+  },
+  "seedra_minus_swin_tiny_patch4_window7_224": {
+    "baseline_key": "swin_tiny_patch4_window7_224",
+    "baseline_name": "Swin-Tiny",
+    "tier": "exploratory",
+    "both_correct": 628,
+    "both_incorrect": 69,
+    "seedra_correct_baseline_incorrect": 45,
+    "seedra_incorrect_baseline_correct": 15,
+    "delta_correct": 30,
+    "per_attribute_acc_delta": {
+      "license_status": -0.005284,
+      "crop_type": 0.0,
+      "quality": 0.044914
+    },
+    "per_class_delta": [
+      {
+        "class": 0,
+        "support": 179,
+        "seedra_correct": 177,
+        "baseline_correct": 179,
+        "delta_correct": -2,
+        "delta_recall": -0.011173
+      },
+      {
+        "class": 1,
+        "support": 52,
+        "seedra_correct": 47,
+        "baseline_correct": 43,
+        "delta_correct": 4,
+        "delta_recall": 0.076923
+      },
+      {
+        "class": 2,
+        "support": 97,
+        "seedra_correct": 47,
+        "baseline_correct": 47,
+        "delta_correct": 0,
+        "delta_recall": 0.0
+      },
+      {
+        "class": 3,
+        "support": 128,
+        "seedra_correct": 123,
+        "baseline_correct": 126,
+        "delta_correct": -3,
+        "delta_recall": -0.023438
+      },
+      {
+        "class": 4,
+        "support": 116,
+        "seedra_correct": 109,
+        "baseline_correct": 85,
+        "delta_correct": 24,
+        "delta_recall": 0.206897
+      },
+      {
+        "class": 5,
+        "support": 42,
+        "seedra_correct": 28,
+        "baseline_correct": 34,
+        "delta_correct": -6,
+        "delta_recall": -0.142857
+      },
+      {
+        "class": 6,
+        "support": 115,
+        "seedra_correct": 114,
+        "baseline_correct": 101,
+        "delta_correct": 13,
+        "delta_recall": 0.113043
+      },
+      {
+        "class": 7,
+        "support": 28,
+        "seedra_correct": 28,
+        "baseline_correct": 28,
+        "delta_correct": 0,
+        "delta_recall": 0.0
+      }
+    ],
+    "top_group_deltas": [
+      {
+        "group_id": "bg11_c4_n104",
+        "class": 4,
+        "wave": "late",
+        "size": 104,
+        "seedra_correct": 97,
+        "baseline_correct": 73,
+        "delta": 24
+      },
+      {
+        "group_id": "bg30_c6_n025",
+        "class": 6,
+        "wave": "early",
+        "size": 25,
+        "seedra_correct": 25,
+        "baseline_correct": 17,
+        "delta": 8
+      },
+      {
+        "group_id": "bg22_c6_n035",
+        "class": 6,
+        "wave": "early",
+        "size": 35,
+        "seedra_correct": 34,
+        "baseline_correct": 29,
+        "delta": 5
+      },
+      {
+        "group_id": "bg16_c1_n051",
+        "class": 1,
+        "wave": "early",
+        "size": 51,
+        "seedra_correct": 46,
+        "baseline_correct": 42,
+        "delta": 4
+      },
+      {
+        "group_id": "bg47_c5_n006",
+        "class": 5,
+        "wave": "early",
+        "size": 6,
+        "seedra_correct": 0,
+        "baseline_correct": 3,
+        "delta": -3
+      },
+      {
+        "group_id": "bg46_c5_n006",
+        "class": 5,
+        "wave": "early",
+        "size": 6,
+        "seedra_correct": 2,
+        "baseline_correct": 4,
+        "delta": -2
+      },
+      {
+        "group_id": "bg43_c5_n007",
+        "class": 5,
+        "wave": "early",
+        "size": 7,
+        "seedra_correct": 6,
+        "baseline_correct": 7,
+        "delta": -1
+      },
+      {
+        "group_id": "bg48_c0_n005",
+        "class": 0,
+        "wave": "early",
+        "size": 5,
+        "seedra_correct": 4,
+        "baseline_correct": 5,
+        "delta": -1
+      },
+      {
+        "group_id": "bg51_c0_n004",
+        "class": 0,
+        "wave": "early",
+        "size": 4,
+        "seedra_correct": 3,
+        "baseline_correct": 4,
+        "delta": -1
+      },
+      {
+        "group_id": "bg55_c3_n003",
+        "class": 3,
+        "wave": "early",
+        "size": 3,
+        "seedra_correct": 2,
+        "baseline_correct": 3,
+        "delta": -1
+      }
+    ],
+    "bootstrap_10k": {
+      "replicates": 10000,
+      "obs_acc_delta": 0.039630118890356725,
+      "obs_macro_f1_delta": 0.05321151780309907,
+      "obs_nll_delta": -0.5601080754921367,
+      "obs_brier_delta": -0.07719491980836218,
+      "class_stratified_whole_group": {
+        "absent_class_replicates": 0,
+        "acc_ci95": [
+          -0.007874905467325046,
+          0.08721102243016378
+        ],
+        "acc_prob_positive": 0.9322,
+        "acc_p_two_sided": 0.1356,
+        "macro_f1_ci95": [
+          -0.030969539600970108,
+          0.08533516550245553
+        ],
+        "macro_f1_prob_positive": 0.8553,
+        "macro_f1_p_two_sided": 0.2894,
+        "nll_ci95": [
+          -0.9829633191869641,
+          -0.09065447182846634
+        ],
+        "brier_ci95": [
+          -0.1715824797669729,
+          0.017219724739833814
+        ]
+      },
+      "unstratified_whole_group": {
+        "replicates_with_missing_classes": 4493,
+        "replicates_with_missing_classes_frac": 0.4493,
+        "missing_counts_by_class": {
+          "c0": 136,
+          "c1": 1240,
+          "c2": 1250,
+          "c4": 1288,
+          "c5": 54,
+          "c6": 139,
+          "c7": 1236
+        },
+        "replicates_with_all_8_classes": 5507,
+        "acc_ci95": [
+          -0.01606443631669533,
+          0.10413556023481363
+        ],
+        "macro_f1_present_classes_ci95": [
+          -0.04690299702073433,
+          0.09781982911086674
+        ],
+        "macro_f1_complete_8class_replicates_ci95": [
+          -0.041552099756300274,
+          0.09854427681659228
+        ],
+        "note": "Unstratified whole-group draws frequently omit 2-group classes (c1,c2,c4,c7); absent classes are excluded from present-class macro-F1 rather than scored as 0."
+      }
+    }
+  },
+  "seedra_minus_maxvit_tiny_tf_224": {
+    "baseline_key": "maxvit_tiny_tf_224",
+    "baseline_name": "MaxViT-Tiny",
+    "tier": "exploratory",
+    "both_correct": 608,
+    "both_incorrect": 42,
+    "seedra_correct_baseline_incorrect": 65,
+    "seedra_incorrect_baseline_correct": 42,
+    "delta_correct": 23,
+    "per_attribute_acc_delta": {
+      "license_status": -0.005284,
+      "crop_type": 0.001321,
+      "quality": 0.035667
+    },
+    "per_class_delta": [
+      {
+        "class": 0,
+        "support": 179,
+        "seedra_correct": 177,
+        "baseline_correct": 179,
+        "delta_correct": -2,
+        "delta_recall": -0.011173
+      },
+      {
+        "class": 1,
+        "support": 52,
+        "seedra_correct": 47,
+        "baseline_correct": 32,
+        "delta_correct": 15,
+        "delta_recall": 0.288462
+      },
+      {
+        "class": 2,
+        "support": 97,
+        "seedra_correct": 47,
+        "baseline_correct": 77,
+        "delta_correct": -30,
+        "delta_recall": -0.309278
+      },
+      {
+        "class": 3,
+        "support": 128,
+        "seedra_correct": 123,
+        "baseline_correct": 122,
+        "delta_correct": 1,
+        "delta_recall": 0.007812
+      },
+      {
+        "class": 4,
+        "support": 116,
+        "seedra_correct": 109,
+        "baseline_correct": 82,
+        "delta_correct": 27,
+        "delta_recall": 0.232759
+      },
+      {
+        "class": 5,
+        "support": 42,
+        "seedra_correct": 28,
+        "baseline_correct": 30,
+        "delta_correct": -2,
+        "delta_recall": -0.047619
+      },
+      {
+        "class": 6,
+        "support": 115,
+        "seedra_correct": 114,
+        "baseline_correct": 100,
+        "delta_correct": 14,
+        "delta_recall": 0.121739
+      },
+      {
+        "class": 7,
+        "support": 28,
+        "seedra_correct": 28,
+        "baseline_correct": 28,
+        "delta_correct": 0,
+        "delta_recall": 0.0
+      }
+    ],
+    "top_group_deltas": [
+      {
+        "group_id": "bg13_c2_n093",
+        "class": 2,
+        "wave": "late",
+        "size": 93,
+        "seedra_correct": 43,
+        "baseline_correct": 73,
+        "delta": -30
+      },
+      {
+        "group_id": "bg11_c4_n104",
+        "class": 4,
+        "wave": "late",
+        "size": 104,
+        "seedra_correct": 97,
+        "baseline_correct": 70,
+        "delta": 27
+      },
+      {
+        "group_id": "bg16_c1_n051",
+        "class": 1,
+        "wave": "early",
+        "size": 51,
+        "seedra_correct": 46,
+        "baseline_correct": 31,
+        "delta": 15
+      },
+      {
+        "group_id": "bg30_c6_n025",
+        "class": 6,
+        "wave": "early",
+        "size": 25,
+        "seedra_correct": 25,
+        "baseline_correct": 14,
+        "delta": 11
+      },
+      {
+        "group_id": "bg17_c3_n044",
+        "class": 3,
+        "wave": "early",
+        "size": 44,
+        "seedra_correct": 44,
+        "baseline_correct": 40,
+        "delta": 4
+      },
+      {
+        "group_id": "bg22_c6_n035",
+        "class": 6,
+        "wave": "early",
+        "size": 35,
+        "seedra_correct": 34,
+        "baseline_correct": 31,
+        "delta": 3
+      },
+      {
+        "group_id": "bg23_c3_n032",
+        "class": 3,
+        "wave": "early",
+        "size": 32,
+        "seedra_correct": 32,
+        "baseline_correct": 31,
+        "delta": 1
+      },
+      {
+        "group_id": "bg46_c5_n006",
+        "class": 5,
+        "wave": "early",
+        "size": 6,
+        "seedra_correct": 2,
+        "baseline_correct": 3,
+        "delta": -1
+      },
+      {
+        "group_id": "bg47_c5_n006",
+        "class": 5,
+        "wave": "early",
+        "size": 6,
+        "seedra_correct": 0,
+        "baseline_correct": 1,
+        "delta": -1
+      },
+      {
+        "group_id": "bg48_c0_n005",
+        "class": 0,
+        "wave": "early",
+        "size": 5,
+        "seedra_correct": 4,
+        "baseline_correct": 5,
+        "delta": -1
+      }
+    ],
+    "bootstrap_10k": {
+      "replicates": 10000,
+      "obs_acc_delta": 0.0303830911492734,
+      "obs_macro_f1_delta": 0.05462887355658763,
+      "obs_nll_delta": 0.349133093911449,
+      "obs_brier_delta": -0.0028369320208095072,
+      "class_stratified_whole_group": {
+        "absent_class_replicates": 0,
+        "acc_ci95": [
+          -0.06038780060519195,
+          0.12437055204857062
+        ],
+        "acc_prob_positive": 0.7451,
+        "acc_p_two_sided": 0.5098,
+        "macro_f1_ci95": [
+          -0.0388477083307626,
+          0.13624669108830664
+        ],
+        "macro_f1_prob_positive": 0.8644,
+        "macro_f1_p_two_sided": 0.2712,
+        "nll_ci95": [
+          -0.24756173770005496,
+          1.072475877025013
+        ],
+        "brier_ci95": [
+          -0.17566822141455654,
+          0.17431329842817236
+        ]
+      },
+      "unstratified_whole_group": {
+        "replicates_with_missing_classes": 4493,
+        "replicates_with_missing_classes_frac": 0.4493,
+        "missing_counts_by_class": {
+          "c0": 136,
+          "c1": 1240,
+          "c2": 1250,
+          "c4": 1288,
+          "c5": 54,
+          "c6": 139,
+          "c7": 1236
+        },
+        "replicates_with_all_8_classes": 5507,
+        "acc_ci95": [
+          -0.09238079721950691,
+          0.14286147186147186
+        ],
+        "macro_f1_present_classes_ci95": [
+          -0.05674504754410469,
+          0.14933060877538315
+        ],
+        "macro_f1_complete_8class_replicates_ci95": [
+          -0.04176299146417439,
+          0.14664511470213704
+        ],
+        "note": "Unstratified whole-group draws frequently omit 2-group classes (c1,c2,c4,c7); absent classes are excluded from present-class macro-F1 rather than scored as 0."
+      }
+    }
+  }
+}

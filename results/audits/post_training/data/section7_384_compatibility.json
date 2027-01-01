@@ -1,0 +1,467 @@
+{
+  "gpu": "NVIDIA GeForce RTX 5070 Ti",
+  "gpu_total_vram_gib": 15.47,
+  "timm_version": "1.0.30",
+  "hardcoded_224_in_src": [
+    {
+      "file": "src/config.py",
+      "line": 42,
+      "text": "size: Annotated[int, Field(ge=32, le=1024)] = 224"
+    },
+    {
+      "file": "src/models/registry.py",
+      "line": 10,
+      "text": "sizes: tuple[int, ...] = (64, 224, 384, 512)"
+    },
+    {
+      "file": "src/models/registry.py",
+      "line": 12,
+      "text": "std: tuple[float, ...] = (0.229, 0.224, 0.225)"
+    },
+    {
+      "file": "src/models/registry.py",
+      "line": 19,
+      "text": "\"dinov3_vit_base\": Encoder(\"vit_base_patch16_dinov3.lvd1689m\", 768, (224, 256, 384, 512)),"
+    },
+    {
+      "file": "src/models/registry.py",
+      "line": 21,
+      "text": "\"convnext_dino\": Encoder(\"convnext_base.dinov3_lvd1689m\", 1024, (224, 384, 512)),"
+    },
+    {
+      "file": "src/models/registry.py",
+      "line": 22,
+      "text": "\"convnext_v2\": Encoder(\"convnextv2_base.fcmae_ft_in22k_in1k_384\", 1024, (224, 384, 512)),"
+    },
+    {
+      "file": "src/models/registry.py",
+      "line": 31,
+      "text": "\"tf_efficientnetv2_s.in21k_ft_in1k\", 1280, (224, 300, 384, 512), (0.5,) * 3, (0.5,) * 3"
+    },
+    {
+      "file": "src/models/registry.py",
+      "line": 34,
+      "text": "\"deit_small_patch16_224\": Encoder(\"deit_small_patch16_224.fb_in1k\", 384, (224, 384, 512)),"
+    },
+    {
+      "file": "src/models/registry.py",
+      "line": 36,
+      "text": "\"swin_tiny_patch4_window7_224.ms_in1k\", 768, (224, 384, 512)"
+    },
+    {
+      "file": "src/models/registry.py",
+      "line": 39,
+      "text": "\"mobilevit_s.cvnets_in1k\", 640, (224, 256, 384, 512), (0.0,) * 3, (1.0,) * 3"
+    },
+    {
+      "file": "src/models/registry.py",
+      "line": 41,
+      "text": "\"maxvit_tiny_tf_224\": Encoder(\"maxvit_tiny_tf_224.in1k\", 512, (224, 384, 512)),"
+    },
+    {
+      "file": "src/models/revised_seedra.py",
+      "line": 207,
+      "text": "size: int = 224,"
+    },
+    {
+      "file": "src/training/campaign.py",
+      "line": 111,
+      "text": "DEFAULT_SIZE = 224"
+    },
+    {
+      "file": "src/training/campaign.py",
+      "line": 3041,
+      "text": "out_zip = zip_path or confined(root, \"no-upload/seedra-224-review.zip\")"
+    },
+    {
+      "file": "src/training/campaign.py",
+      "line": 3308,
+      "text": "\"# SEEDRA 224\u00d7224 Second Campaign \u2014 Development Validation Report\","
+    },
+    {
+      "file": "src/training/campaign.py",
+      "line": 3313,
+      "text": "\"> **Uncertainty & Scope:** 95% CIs use 1,000-draw **class-stratified whole-group bootstrap** (sampling each class's ori"
+    },
+    {
+      "file": "src/training/campaign.py",
+      "line": 3318,
+      "text": "f\"- **Recorded Recipe (from per-run metadata):** `{rec_size}\u00d7{rec_size}`, `BF16`, AdamW (backbone `{rec_bb_lr:g}`, head "
+    },
+    {
+      "file": "src/training/campaign.py",
+      "line": 4130,
+      "text": "\"expected_review_zip\": \"no-upload/seedra-224-review.zip\","
+    }
+  ],
+  "models": {
+    "seedra": {
+      "order": 1,
+      "key": "seedra",
+      "encoder_key": "convnext_tiny",
+      "timm_weights": "convnext_tiny.in12k_ft_in1k",
+      "in_registry_sizes_384": true,
+      "dilation_px_384": 3,
+      "direct_384_ok": true,
+      "error": null,
+      "special_handling_notes": [],
+      "vram_224_b4_gib": 0.6,
+      "ms_per_microbatch_224_b4": 33.4,
+      "cam_layout_384": {
+        "format": "NCHW",
+        "num_prefix_tokens": 0,
+        "grid_size": null,
+        "tap": "stage4"
+      },
+      "cam_grid_384": [
+        12,
+        12
+      ],
+      "mask_hw_384": [
+        96,
+        96
+      ],
+      "stage_shapes_384": [
+        [
+          96,
+          96,
+          96
+        ],
+        [
+          192,
+          48,
+          48
+        ],
+        [
+          384,
+          24,
+          24
+        ],
+        [
+          768,
+          12,
+          12
+        ]
+      ],
+      "cam_only_nz_params_384": 247,
+      "cam_only_finite_384": true,
+      "vram_384_b4_gib": 1.32,
+      "vram_headroom_384_gib": 14.15,
+      "ms_per_microbatch_384_b4": 37.3,
+      "slowdown_factor_384_vs_224": 1.12
+    },
+    "convnext_tiny": {
+      "order": 2,
+      "key": "convnext_tiny",
+      "encoder_key": "convnext_tiny",
+      "timm_weights": "convnext_tiny.in12k_ft_in1k",
+      "in_registry_sizes_384": true,
+      "dilation_px_384": 3,
+      "direct_384_ok": true,
+      "error": null,
+      "special_handling_notes": [],
+      "vram_224_b4_gib": 0.49,
+      "ms_per_microbatch_224_b4": 14.6,
+      "cam_layout_384": {
+        "format": "NCHW",
+        "num_prefix_tokens": 0,
+        "grid_size": null,
+        "tap": "final"
+      },
+      "cam_grid_384": [
+        12,
+        12
+      ],
+      "mask_hw_384": null,
+      "stage_shapes_384": null,
+      "cam_only_nz_params_384": 182,
+      "cam_only_finite_384": true,
+      "vram_384_b4_gib": 0.94,
+      "vram_headroom_384_gib": 14.53,
+      "ms_per_microbatch_384_b4": 17.2,
+      "slowdown_factor_384_vs_224": 1.18
+    },
+    "densenet201": {
+      "order": 3,
+      "key": "densenet201",
+      "encoder_key": "densenet201",
+      "timm_weights": "densenet201.tv_in1k",
+      "in_registry_sizes_384": true,
+      "dilation_px_384": 3,
+      "direct_384_ok": true,
+      "error": null,
+      "special_handling_notes": [],
+      "vram_224_b4_gib": 0.57,
+      "ms_per_microbatch_224_b4": 39.1,
+      "cam_layout_384": {
+        "format": "NCHW",
+        "num_prefix_tokens": 0,
+        "grid_size": null,
+        "tap": "final"
+      },
+      "cam_grid_384": [
+        12,
+        12
+      ],
+      "mask_hw_384": null,
+      "stage_shapes_384": null,
+      "cam_only_nz_params_384": 605,
+      "cam_only_finite_384": true,
+      "vram_384_b4_gib": 1.36,
+      "vram_headroom_384_gib": 14.11,
+      "ms_per_microbatch_384_b4": 40.3,
+      "slowdown_factor_384_vs_224": 1.03
+    },
+    "resnet50": {
+      "order": 4,
+      "key": "resnet50",
+      "encoder_key": "resnet50",
+      "timm_weights": "resnet50.a1_in1k",
+      "in_registry_sizes_384": true,
+      "dilation_px_384": 3,
+      "direct_384_ok": true,
+      "error": null,
+      "special_handling_notes": [],
+      "vram_224_b4_gib": 0.41,
+      "ms_per_microbatch_224_b4": 11.4,
+      "cam_layout_384": {
+        "format": "NCHW",
+        "num_prefix_tokens": 0,
+        "grid_size": null,
+        "tap": "final"
+      },
+      "cam_grid_384": [
+        12,
+        12
+      ],
+      "mask_hw_384": null,
+      "stage_shapes_384": null,
+      "cam_only_nz_params_384": 162,
+      "cam_only_finite_384": true,
+      "vram_384_b4_gib": 0.74,
+      "vram_headroom_384_gib": 14.73,
+      "ms_per_microbatch_384_b4": 16.5,
+      "slowdown_factor_384_vs_224": 1.45
+    },
+    "tf_efficientnetv2_s": {
+      "order": 5,
+      "key": "tf_efficientnetv2_s",
+      "encoder_key": "tf_efficientnetv2_s",
+      "timm_weights": "tf_efficientnetv2_s.in21k_ft_in1k",
+      "in_registry_sizes_384": true,
+      "dilation_px_384": 3,
+      "direct_384_ok": true,
+      "error": null,
+      "special_handling_notes": [],
+      "vram_224_b4_gib": 0.49,
+      "ms_per_microbatch_224_b4": 25.2,
+      "cam_layout_384": {
+        "format": "NCHW",
+        "num_prefix_tokens": 0,
+        "grid_size": null,
+        "tap": "final"
+      },
+      "cam_grid_384": [
+        12,
+        12
+      ],
+      "mask_hw_384": null,
+      "stage_shapes_384": null,
+      "cam_only_nz_params_384": 453,
+      "cam_only_finite_384": true,
+      "vram_384_b4_gib": 1.08,
+      "vram_headroom_384_gib": 14.39,
+      "ms_per_microbatch_384_b4": 26.7,
+      "slowdown_factor_384_vs_224": 1.06
+    },
+    "deit_small_patch16_224": {
+      "order": 6,
+      "key": "deit_small_patch16_224",
+      "encoder_key": "deit_small_patch16_224",
+      "timm_weights": "deit_small_patch16_224.fb_in1k",
+      "in_registry_sizes_384": true,
+      "dilation_px_384": 3,
+      "direct_384_ok": true,
+      "error": null,
+      "special_handling_notes": [
+        "Interpolates 14x14 pretrained learned pos_embed to 24x24 (576 patches) at init; works cleanly with existing pin."
+      ],
+      "vram_224_b4_gib": 0.42,
+      "ms_per_microbatch_224_b4": 17.9,
+      "cam_layout_384": {
+        "format": "BNC",
+        "num_prefix_tokens": 1,
+        "grid_size": [
+          24,
+          24
+        ],
+        "tap": "penultimate_block"
+      },
+      "cam_grid_384": [
+        24,
+        24
+      ],
+      "mask_hw_384": null,
+      "stage_shapes_384": null,
+      "cam_only_nz_params_384": 152,
+      "cam_only_finite_384": true,
+      "vram_384_b4_gib": 1.15,
+      "vram_headroom_384_gib": 14.32,
+      "ms_per_microbatch_384_b4": 25.4,
+      "slowdown_factor_384_vs_224": 1.42,
+      "internal_384_details": {
+        "pos_embed_shape": [
+          1,
+          577,
+          384
+        ],
+        "patch_grid": [
+          24,
+          24
+        ]
+      }
+    },
+    "swin_tiny_patch4_window7_224": {
+      "order": 7,
+      "key": "swin_tiny_patch4_window7_224",
+      "encoder_key": "swin_tiny_patch4_window7_224",
+      "timm_weights": "swin_tiny_patch4_window7_224.ms_in1k",
+      "in_registry_sizes_384": true,
+      "dilation_px_384": 3,
+      "direct_384_ok": true,
+      "error": null,
+      "special_handling_notes": [
+        "Window size 7 does not divide 384/4=96, 48, 24, or 12; timm pads windows dynamically and retains 7x7 relative position bias tables."
+      ],
+      "vram_224_b4_gib": 0.52,
+      "ms_per_microbatch_224_b4": 21.1,
+      "cam_layout_384": {
+        "format": "NHWC",
+        "num_prefix_tokens": 0,
+        "grid_size": null,
+        "tap": "final"
+      },
+      "cam_grid_384": [
+        12,
+        12
+      ],
+      "mask_hw_384": null,
+      "stage_shapes_384": null,
+      "cam_only_nz_params_384": 174,
+      "cam_only_finite_384": true,
+      "vram_384_b4_gib": 1.09,
+      "vram_headroom_384_gib": 14.38,
+      "ms_per_microbatch_384_b4": 22.6,
+      "slowdown_factor_384_vs_224": 1.07,
+      "internal_384_details": {
+        "patch_grid": [
+          96,
+          96
+        ],
+        "window_size": [
+          7,
+          7
+        ],
+        "stage_input_resolutions": [
+          [
+            96,
+            96
+          ],
+          [
+            96,
+            96
+          ],
+          [
+            48,
+            48
+          ],
+          [
+            24,
+            24
+          ]
+        ]
+      }
+    },
+    "maxvit_tiny_tf_224": {
+      "order": 8,
+      "key": "maxvit_tiny_tf_224",
+      "encoder_key": "maxvit_tiny_tf_224",
+      "timm_weights": "maxvit_tiny_tf_224.in1k",
+      "in_registry_sizes_384": true,
+      "dilation_px_384": 3,
+      "direct_384_ok": true,
+      "error": null,
+      "special_handling_notes": [
+        "MaxViT-Tiny TF 224 uses 7x7 block/grid partitions; verify whether 384 triggers partition mismatch or padding."
+      ],
+      "vram_224_b4_gib": 0.86,
+      "ms_per_microbatch_224_b4": 44.6,
+      "cam_layout_384": {
+        "format": "NCHW",
+        "num_prefix_tokens": 0,
+        "grid_size": null,
+        "tap": "final"
+      },
+      "cam_grid_384": [
+        12,
+        12
+      ],
+      "mask_hw_384": null,
+      "stage_shapes_384": null,
+      "cam_only_nz_params_384": 459,
+      "cam_only_finite_384": true,
+      "vram_384_b4_gib": 2.04,
+      "vram_headroom_384_gib": 13.43,
+      "ms_per_microbatch_384_b4": 49.3,
+      "slowdown_factor_384_vs_224": 1.1,
+      "internal_384_details": {
+        "maxvit_stage_windows": [
+          {
+            "block_partition": [
+              12,
+              12
+            ],
+            "grid_partition": [
+              12,
+              12
+            ],
+            "attn_block_rel_pos_shape": null
+          },
+          {
+            "block_partition": [
+              12,
+              12
+            ],
+            "grid_partition": [
+              12,
+              12
+            ],
+            "attn_block_rel_pos_shape": null
+          },
+          {
+            "block_partition": [
+              12,
+              12
+            ],
+            "grid_partition": [
+              12,
+              12
+            ],
+            "attn_block_rel_pos_shape": null
+          },
+          {
+            "block_partition": [
+              12,
+              12
+            ],
+            "grid_partition": [
+              12,
+              12
+            ],
+            "attn_block_rel_pos_shape": null
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "status": "ok",
+  "smoke_isolated": true,
+  "gpu": "NVIDIA GeForce RTX 5070 Ti",
+  "campaign": "seedra_224_hue_followup_v1",
+  "fg_hue_lab_deg": 60.92,
+  "references_verified": 6,
+  "same_seed_arm_input_parity": true,
+  "cross_seed_order_distinct": true,
+  "padding_untouched": true,
+  "epoch_boundary_recovery_ok": true,
+  "hf_rgb_reload_ok": true
+}
