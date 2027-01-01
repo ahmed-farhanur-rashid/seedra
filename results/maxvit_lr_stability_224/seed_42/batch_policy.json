@@ -1,0 +1,1 @@
+{"effective_batch":32,"models":{"maxvit_tiny_tf_224":{"accumulation":8,"batch":4,"effective_batch":32,"override":true}},"schema":1}
