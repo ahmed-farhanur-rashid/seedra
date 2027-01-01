@@ -61,7 +61,6 @@ from seedra.data.split_burst import (
     TARGET_VAL,
     format_split_burst_report,
     load_split_burst,
-    publish_split_burst,
 )
 from seedra.evaluation.metrics import calibration, classification, summarize
 from seedra.models.classifier import probabilities
@@ -4612,8 +4611,8 @@ def run_queue(
     results_base = r_root
     r_root.mkdir(parents=True, exist_ok=True)
     with FileLock(str(r_root / ".training.lock"), timeout=0):
-        # Ensure burst-grouped v4 split is published & verified before anything runs.
-        publish_split_burst(root, dry=False)
+        # Verify the published burst-grouped v4 split (or publish if missing on a fresh checkout).
+        load_split_burst(root, auto_publish=True)
         pf = preflight(
             root,
             selected_specs=selected,

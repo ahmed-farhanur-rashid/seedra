@@ -39,6 +39,7 @@ Consolidated files: `REPORT.md`, `summary.csv`, `summary.json`, `study_settings.
 | `local_quality_224/` | Local quality variation readout study (`seedra_local_quality`) | `python src/train.py --local-quality` | `local_quality_224/REPORT.md` |
 | `patch_quality_224/` | Patch-quality log-sum-exp readout study (`seedra_patch_quality`) | `python src/train.py --patch-quality` | `patch_quality_224/REPORT.md` |
 | `maxvit_replication_224/` | MaxViT-Tiny 2-seed replication (`43`, `44`) & conditional quality routing | `python scripts/studies/maxvit_routing_replication.py` | `maxvit_replication_224/REPORT.md` |
+| `maxvit_lr_stability_224/` *(generated after training)* | Controlled MaxViT-Tiny backbone-LR stability study (`2.5e-5 → 1.25e-5`, seeds `42–44`) | `python scripts/studies/maxvit_lr_stability.py` | `maxvit_lr_stability_224/REPORT.md` |
 | `blinded_quality_review/` *(generated after review)* | Blinded two-pass human quality review (`224 px` vs native crop, `n=383`) | `python scripts/studies/blinded_quality_review.py` | `blinded_quality_review/REPORT.md` |
 
 ---
