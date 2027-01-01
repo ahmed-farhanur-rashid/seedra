@@ -1,17 +1,20 @@
 # SEEDRA Results Directory
 
-All validation results reported here come exclusively from the frozen burst-grouped development validation split `classification_v4_burst_70_15_15` (`119b450c9954ee134bf4deac4e018d04b877adcd07e86789751c0545eb9e068f`, `3,535` train / `757` validation in `32` burst groups; internal test `758` and external photos untouched).
+All validation results come exclusively from the frozen burst-grouped development validation split `classification_v4_burst_70_15_15` (`119b450c9954ee134bf4deac4e018d04b877adcd07e86789751c0545eb9e068f`, `3,535` train / `757` validation in `32` burst groups; internal test `758` and external photos untouched).
 
-> **Note on folder paths:** The 8 primary Campaign-2 model folders and the 3-seed study directories remain at their canonical `results/` paths because `src/train.py`, `src/training/verification.py`, `src/training/hue_followup.py`, and `scripts/studies/maxvit_routing_replication.py` reference them directly for read-only baseline reuse and checkpoint-identity verification.
+Every top-level folder under `results/` corresponds 1-to-1 to a single command or audit suite.
 
 ---
 
-## 1. Primary Eight-Model Campaign (224 × 224, Seed 42)
+## 1. Main Highlight Runs (`results/main/<YYYY-MM-DD_HH-MM-SS>/`)
 
-- **Consolidated report & tables:** `REPORT.md`, `summary.csv`, `summary.json`, `study_settings.json`, `split_audit.json`, `batch_policy.json`
-- **Reproduce:** `python src/train.py`
+- **Fresh main run (never overwrites prior runs):** `python src/train.py` → writes to `results/main/<YYYY-MM-DD_HH-MM-SS>/` and `models/main/<YYYY-MM-DD_HH-MM-SS>/`
+- **Check status / resume / re-evaluate latest main run:** `python src/train.py --status`, `python src/train.py --resume`, `python src/train.py --evaluate-only` (or target a specific run with `--run-tag <YYYY-MM-DD_HH-MM-SS>`)
 
-| Folder | Model | Val Acc (`n=757`) | Val Macro-F1 |
+### Paper Reference Run: `results/main/2026-12-29_18-55-01/` (8 Models, 224 × 224, Seed 42)
+Consolidated files: `REPORT.md`, `summary.csv`, `summary.json`, `study_settings.json`, `split_audit.json`, `batch_policy.json`.
+
+| Subfolder | Model | Val Acc (`n=757`) | Val Macro-F1 |
 |---|---|---:|---:|
 | `seedra/` | **SEEDRA (proposed, ConvNeXt-Tiny)** | **88.90%** (`673/757`) | **87.01%** |
 | `convnext_tiny/` | ConvNeXt-Tiny (backbone-matched baseline) | 86.79% (`657/757`) | 83.87% |
@@ -40,12 +43,11 @@ All validation results reported here come exclusively from the frozen burst-grou
 
 ---
 
-## 3. Diagnostic & Forensic Audits (`results/audits/`)
+## 3. Diagnostic, Dataset & Forensic Audits (`results/audits/`)
 
-Mirrors `scripts/audits/` 1-to-1 (all validation-only, zero local home paths, zero raw image paths, zero test IDs):
-
-| Folder | Scope | Reproduce Commands |
+| Folder | Scope | Source / Reproduce |
 |---|---|---|
-| `audits/post_training/` | Campaign-2 8-model forensic audit, gate verification, EXIF date/colour analysis, 384 compatibility, figures & montages (`REPORT.md`, `data/`, `figures/`, `montages/`) | `scripts/audits/post_training/{run_forensic_audit,run_resolution_and_figures,enrich_dates_and_color,build_audit_package}.py` |
-| `audits/verification/` | 3-seed verification failure-stratum & exploratory foreground hue audit (`failure_and_hue_audit.json`, colour stratum CSVs) | `python scripts/audits/verification/run_failure_and_hue_audit.py` |
-| `audits/colour_check/` | 9-model foreground Lab hue probe & BG-swap discrepancy reconciliation (`REPORT.md`, summaries, paired CSV, montages) | `scripts/audits/colour_check/{reconcile_discrepancy,run_hue_probe_9models,build_diagnostic_package}.py` |
+| `audits/initial_dataset_audit/` | Frozen dataset audit, duplicate/near-pair inventory, exploratory feature table, and development/holdout partition record (required by `src/data/{holdout,manifest}.py`, `src/crop/regression.py`, `src/segmentation/cohort.py`) | Dataset provenance record (`development_frozen_v1`) |
+| `audits/post_training/` | Campaign-2 8-model forensic audit, gate verification, EXIF date/colour analysis, 384 compatibility, figures & montages | `scripts/audits/post_training/{run_forensic_audit,run_resolution_and_figures,enrich_dates_and_color,build_audit_package}.py` |
+| `audits/verification/` | 3-seed verification failure-stratum & exploratory foreground hue audit | `python scripts/audits/verification/run_failure_and_hue_audit.py` |
+| `audits/colour_check/` | 9-model foreground Lab hue probe & BG-swap discrepancy reconciliation | `scripts/audits/colour_check/{reconcile_discrepancy,run_hue_probe_9models,build_diagnostic_package}.py` |

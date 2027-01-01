@@ -237,10 +237,13 @@ def main() -> int:
     delta_hue_deg = round(med_hue_train_c2 - med_hue_train_c3_agt20, 2)
 
     # --- PART 2: Detailed Failure Stratum Reproduction (bg13_c2_n093 & c5 early/late) ---
+    from seedra.training.campaign import campaign2_reference_bases
+
+    c2_models, c2_results = campaign2_reference_bases(ROOT)
     val_col_by_sid = {r["sample_id"]: r for r in val_color_rows}
     stratum_report = {}
     for mk in ("seedra", "convnext_tiny", "maxvit_tiny_tf_224"):
-        vm = json.loads((ROOT / "results" / mk / "val_metrics.json").read_text())
+        vm = json.loads((c2_results / mk / "val_metrics.json").read_text())
         recs = []
         for r in vm["records"]:
             sid = str(r["sample_id"])
@@ -351,20 +354,20 @@ def main() -> int:
     for mk in ("seedra", "convnext_tiny", "maxvit_tiny_tf_224"):
         spec = get_model_spec(mk)
         enc = ALL_ENCODERS[spec.encoder_key]
-        meta = json.loads((ROOT / "results" / mk / "metadata.json").read_text())
+        meta = json.loads((c2_results / mk / "metadata.json").read_text())
         cfg = Config.model_validate(meta["identity"]["config"])
         d_cfg = cfg.model_dump()
         d_cfg["training"]["device"] = dev
         cfg = Config.model_validate(d_cfg)
         initialize(cfg)
         ck = torch.load(
-            ROOT / "models" / mk / "checkpoints/best.pt", map_location="cpu", weights_only=True
+            c2_models / mk / "checkpoints/best.pt", map_location="cpu", weights_only=True
         )
         model = RgbModel(cfg, spec, allow_weights=False, restore=True).to(dev).eval()
         model.load_state_dict(ck["model"], strict=True)
 
         # Load saved val_metrics predictions to verify exact identity match
-        vm = json.loads((ROOT / "results" / mk / "val_metrics.json").read_text())
+        vm = json.loads((c2_results / mk / "val_metrics.json").read_text())
         saved_pred = {str(r["sample_id"]): int(r["prediction"]) for r in vm["records"]}
 
         per_cond_preds: dict[str, list[int]] = {}

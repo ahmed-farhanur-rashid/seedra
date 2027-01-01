@@ -44,6 +44,7 @@ from seedra.schema import ATTRS, joint_id
 from seedra.training.campaign import (
     TrainingPolicy,
     _run_epoch,
+    campaign2_reference_bases,
     preflight,
     run_bg_swap_diagnostic,
     train_model,
@@ -73,7 +74,8 @@ from seedra.training.verification import coupled_interaction_group_bootstrap
 
 ROOT = Path(__file__).resolve().parents[1]
 HAS_REAL_DATA = (ROOT / "data/splits/classification_v4_burst_70_15_15/split.json").is_file()
-HAS_6_REFS = (ROOT / "results/seedra/val_metrics.json").is_file() and (
+_, _C2_RESULTS = campaign2_reference_bases(ROOT)
+HAS_6_REFS = (_C2_RESULTS / "seedra/val_metrics.json").is_file() and (
     ROOT / "results/verification_224/seed_44/convnext_tiny/val_metrics.json"
 ).is_file()
 

@@ -208,7 +208,18 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--resume",
         action="store_true",
-        help="Require resuming an existing interrupted run (default run also auto-resumes)",
+        help="Resume the latest existing main/<date-time> run (or --run-tag) at epoch boundary",
+    )
+    run.add_argument(
+        "--run-tag",
+        type=str,
+        default=None,
+        metavar="DATE_TIME",
+        help=(
+            "Optional timestamped main run folder under results/main/<date-time>/ and "
+            "models/main/<date-time>/ (default: fresh UTC timestamp on new runs to prevent "
+            "overwriting; latest existing folder for --status, --resume, and --evaluate-only)"
+        ),
     )
     run.add_argument(
         "--evaluate-only",
@@ -332,12 +343,21 @@ def _policy_from_args(args: argparse.Namespace, *, default_size: int | None = No
     )
 
 
-def _print_status(root: Path, results_base: Path | None = None) -> dict[str, object]:
+def _print_status(
+    root: Path, results_base: Path | None = None, *, run_tag: str | None = None
+) -> dict[str, object]:
     from seedra.models.revised_seedra import MODEL_SPECS
-    from seedra.training.campaign import CAMPAIGN_ID, inspect_all_encoder_weights, load_batch_policy
+    from seedra.training.campaign import (
+        CAMPAIGN_ID,
+        inspect_all_encoder_weights,
+        load_batch_policy,
+        resolve_main_bases,
+    )
 
     root = root.resolve()
-    r_root = results_base.resolve() if results_base is not None else (root / "results")
+    _, r_root, resolved_tag = resolve_main_bases(
+        root, run_tag=run_tag, prefer_latest=True, results_base=results_base
+    )
     weights = inspect_all_encoder_weights(root, specs=MODEL_SPECS, verify_hash=False)
     bp = load_batch_policy(root, results_base=r_root).get("models", {})
 
@@ -374,7 +394,14 @@ def _print_status(root: Path, results_base: Path | None = None) -> dict[str, obj
                 else None,
             }
         )
-    return {"campaign": CAMPAIGN_ID, "models": rows}
+    return {
+        "campaign": CAMPAIGN_ID,
+        "run_tag": resolved_tag,
+        "results_dir": str(r_root.relative_to(root))
+        if r_root.is_relative_to(root)
+        else str(r_root),
+        "models": rows,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -756,7 +783,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.status:
-        print(json.dumps(_print_status(root, args.results_dir), indent=2))
+        print(json.dumps(_print_status(root, args.results_dir, run_tag=args.run_tag), indent=2))
         return 0
 
     from seedra.training.campaign import run_queue
@@ -773,6 +800,7 @@ def main(argv: list[str] | None = None) -> int:
             evaluate_only=args.evaluate_only,
             models_base=args.models_dir,
             results_base=args.results_dir,
+            run_tag=args.run_tag,
         )
     except KeyboardInterrupt:
         print("Training interrupted cleanly at epoch boundary.", file=sys.stderr)

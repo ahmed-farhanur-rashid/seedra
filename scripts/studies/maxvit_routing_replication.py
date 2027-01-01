@@ -69,6 +69,7 @@ from seedra.training.campaign import (
     _git_provenance,
     _model_identity,
     _scrub,
+    campaign2_reference_bases,
     check_encoder_weights,
     code_digest,
     run_queue,
@@ -87,6 +88,9 @@ from seedra.training.verification import (
 
 EXPECTED_MAXVIT_42_RUN_ID = "maxvit_tiny_tf_224-a99bd88517ec"
 EXPECTED_MAXVIT_42_BEST_SHA256 = "5f05b6c2c53aec56d4d9674185830d48acd3a1a621b7a2296bcd64f4328dd7ed"
+COMPLETED_REPLICATION_CODE_DIGEST = (
+    "308d574d5e54149c9344d8762bfdda6c8ea485a7ad6dd954379622910109d74f"
+)
 REPLICATION_SEEDS: tuple[int, ...] = (43, 44)
 ALL_SEEDS: tuple[int, ...] = (42, 43, 44)
 MODEL_KEY = "maxvit_tiny_tf_224"
@@ -156,8 +160,9 @@ def _verify_maxvit_42_reference(
     root: Path, *, expected_val_ids: set[str], verify_ckpt_hash: bool = True
 ) -> dict[str, object]:
     """Strictly read-only verification of original Campaign 2 MaxViT-Tiny seed 42."""
-    res_dir = confined(root, f"results/{MODEL_KEY}")
-    hf_dir = confined(root, f"models/{MODEL_KEY}")
+    c2_models, c2_results = campaign2_reference_bases(root)
+    res_dir = c2_results / MODEL_KEY
+    hf_dir = c2_models / MODEL_KEY
     best_pt = hf_dir / "checkpoints/best.pt"
     errors: list[str] = []
     for req in (
@@ -299,12 +304,19 @@ def _verify_replicated_maxvit_slot(
     if meta_p.is_file():
         saved_meta = json.loads(meta_p.read_text())
         saved_ident = saved_meta.get("identity", {})
-        if saved_ident != expected_ident:
+        st_peek = json.loads(state_p.read_text()) if state_p.is_file() else {"status": "created"}
+        completed_frozen_ok = (
+            st_peek.get("status") == "completed"
+            and saved_ident.get("code_digest") == COMPLETED_REPLICATION_CODE_DIGEST
+            and {k: v for k, v in saved_ident.items() if k != "code_digest"}
+            == {k: v for k, v in expected_ident.items() if k != "code_digest"}
+        )
+        if saved_ident != expected_ident and not completed_frozen_ok:
             guard_error = (
                 f"incompatible identity in {res_dir}: code, split, seed, policy, or pin changed"
             )
         else:
-            st = json.loads(state_p.read_text()) if state_p.is_file() else {"status": "created"}
+            st = st_peek
             status = str(st.get("status", "created"))
             best_epoch = st.get("best_epoch")
             hp = res_dir / "history.json"
@@ -870,7 +882,8 @@ def run_saved_prediction_replay(
 
 
 def _estimate_two_fit_runtime(root: Path) -> dict[str, object]:
-    hp = root / f"results/{MODEL_KEY}/history.json"
+    _, c2_results = campaign2_reference_bases(root)
+    hp = c2_results / MODEL_KEY / "history.json"
     if hp.is_file():
         hist = json.loads(hp.read_text())
         if hist:

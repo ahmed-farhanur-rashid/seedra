@@ -82,6 +82,7 @@ from seedra.training.campaign import (
     _git_provenance,
     _model_identity,
     _scrub,
+    campaign2_reference_bases,
     code_digest,
     evaluate_model_val,
     preflight,
@@ -298,8 +299,9 @@ def verify_reused_campaign2_slot(
     if arm_key not in ("seedra", "convnext_tiny"):
         raise ValueError(f"only seedra and convnext_tiny may be reused from Campaign 2: {arm_key}")
 
-    res_dir = confined(root, f"results/{arm_key}")
-    hf_dir = confined(root, f"models/{arm_key}")
+    c2_models, c2_results = campaign2_reference_bases(root)
+    res_dir = c2_results / arm_key
+    hf_dir = c2_models / arm_key
     best_pt = hf_dir / "checkpoints/best.pt"
     errors: list[str] = []
 
@@ -515,7 +517,8 @@ def estimate_verification_runtime(root: Path) -> dict[str, object]:
     root = Path(root).resolve()
 
     def _measured(key: str, fallback_sec_ep: float, fallback_ep: int) -> dict[str, float]:
-        hp = root / "results" / key / "history.json"
+        _, c2_results = campaign2_reference_bases(root)
+        hp = c2_results / key / "history.json"
         if hp.is_file():
             hist = json.loads(hp.read_text())
             if hist:
@@ -584,18 +587,22 @@ def estimate_verification_runtime(root: Path) -> dict[str, object]:
 
 
 def _check_active_writers(root: Path, v_results_root: Path) -> None:
-    """Refuse to run if Campaign 2's training writer lock is currently held."""
-    c2_lock_path = confined(root, "results/.training.lock")
-    if c2_lock_path.exists():
-        c2_lock = FileLock(str(c2_lock_path), timeout=0)
-        try:
-            c2_lock.acquire(timeout=0)
-            c2_lock.release()
-        except Timeout as exc:
-            raise RuntimeError(
-                "active writer detected on Campaign 2 lock (results/.training.lock); "
-                "refusing concurrent verification execution"
-            ) from exc
+    """Refuse to run if any main-campaign training writer lock is currently held."""
+    main_parent = confined(root, "results/main")
+    lock_paths = [confined(root, "results/.training.lock")]
+    if main_parent.is_dir():
+        lock_paths.extend(sorted(main_parent.glob("*/.training.lock")))
+    for c2_lock_path in lock_paths:
+        if c2_lock_path.exists():
+            c2_lock = FileLock(str(c2_lock_path), timeout=0)
+            try:
+                c2_lock.acquire(timeout=0)
+                c2_lock.release()
+            except Timeout as exc:
+                raise RuntimeError(
+                    f"active writer detected on main-campaign lock ({c2_lock_path}); "
+                    "refusing concurrent verification execution"
+                ) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -1809,14 +1816,15 @@ def run_verification_smoke(
         reused_checks[arm_key] = rchk
 
         spec = get_model_spec(arm_key)
-        saved_meta = json.loads((root / "results" / arm_key / "metadata.json").read_text())
-        saved_vm = json.loads((root / "results" / arm_key / "val_metrics.json").read_text())
+        c2_models, c2_results = campaign2_reference_bases(root)
+        saved_meta = json.loads((c2_results / arm_key / "metadata.json").read_text())
+        saved_vm = json.loads((c2_results / arm_key / "val_metrics.json").read_text())
         cfg_d = dict(saved_meta["identity"]["config"])
         cfg_d["training"] = {**cfg_d["training"], "workers": 0}
         cfg = Config.model_validate(cfg_d)
         initialize(cfg)
         ck = torch.load(
-            root / "models" / arm_key / "checkpoints/best.pt", map_location="cpu", weights_only=True
+            c2_models / arm_key / "checkpoints/best.pt", map_location="cpu", weights_only=True
         )
         model = RgbModel(cfg, spec, allow_weights=False, restore=True).to("cuda").eval()
         model.load_state_dict(ck["model"], strict=True)
@@ -2449,8 +2457,9 @@ def run_verification_queue(
         photo_by_slot: dict[tuple[str, int], dict[str, object]] = {}
 
         # Reuse Campaign 2 seed-42 read-only (ZERO writes to results/ or models/)
+        _, c2_results = campaign2_reference_bases(root)
         for rslot in REUSE_SLOTS:
-            r_dir = confined(root, f"results/{rslot.arm_key}")
+            r_dir = c2_results / rslot.arm_key
             vm = json.loads((r_dir / "val_metrics.json").read_text())
             hist = json.loads((r_dir / "history.json").read_text())
             evals_by_slot[(rslot.arm_key, 42)] = vm

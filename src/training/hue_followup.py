@@ -72,6 +72,7 @@ from seedra.models.revised_seedra import (
 from seedra.schema import ATTRS, canonical, confined, file_hash, fingerprint, joint_id
 from seedra.training import runs
 from seedra.training.campaign import (
+    CAMPAIGN2_RUN_TAG,
     DEFAULT_ACCUM,
     DEFAULT_BACKBONE_LR,
     DEFAULT_BATCH,
@@ -89,6 +90,7 @@ from seedra.training.campaign import (
     _model_identity,
     _run_epoch,
     _scrub,
+    campaign2_reference_bases,
     code_digest,
     evaluate_model_val,
     preflight,
@@ -707,6 +709,8 @@ def _study_slots(study: PairedStudySpec) -> tuple[HueFollowupSlot, ...]:
 
 _PROTECTED_ROOT_MODELS = (
     "models",
+    "models/main",
+    f"models/main/{CAMPAIGN2_RUN_TAG}",
     "models/verification_224",
     "models/hue_followup_224",
     "models/resolution_384",
@@ -717,6 +721,8 @@ _PROTECTED_ROOT_MODELS = (
 )
 _PROTECTED_ROOT_RESULTS = (
     "results",
+    "results/main",
+    f"results/main/{CAMPAIGN2_RUN_TAG}",
     "results/verification_224",
     "results/hue_followup_224",
     "results/resolution_384",
@@ -860,9 +866,10 @@ def _reference_paths(root: Path, arm_key: str, seed: int) -> tuple[Path, Path, s
     """Return original 224x224 reference paths (Campaign 2 s42 + Verification s43/44; NEVER hue)."""
     root = Path(root).resolve()
     if seed == 42:
+        c2_models, c2_results = campaign2_reference_bases(root)
         return (
-            confined(root, f"results/{arm_key}"),
-            confined(root, f"models/{arm_key}"),
+            c2_results / arm_key,
+            c2_models / arm_key,
             EXPECTED_CAMPAIGN2_CAMPAIGN,
             EXPECTED_CAMPAIGN2_CODE_DIGEST,
         )
@@ -1451,6 +1458,11 @@ def _check_active_writers(root: Path, study: PairedStudySpec) -> None:
         "results/local_quality_224/.local_quality_224.lock",
         "results/patch_quality_224/.patch_quality_224.lock",
     ]
+    main_parent = confined(root, "results/main")
+    if main_parent.is_dir():
+        locks.extend(
+            str(lp.relative_to(root)) for lp in sorted(main_parent.glob("*/.training.lock"))
+        )
     own_rel = f"{study.default_results_rel}/{study.lock_name}"
     for rel in locks:
         if rel == own_rel:

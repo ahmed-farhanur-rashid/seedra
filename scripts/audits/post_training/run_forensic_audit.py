@@ -378,7 +378,10 @@ def _seedra_mechanistic_audit(
 ) -> dict[str, object]:
     """Validation-only mechanistic dissection of SEEDRA best.pt (ep 6) & last.pt (ep 18)."""
     spec = get_model_spec("seedra")
-    meta = json.loads((root / "results/seedra/metadata.json").read_text())
+    from seedra.training.campaign import campaign2_reference_bases
+
+    c2_models, c2_results = campaign2_reference_bases(root)
+    meta = json.loads((c2_results / "seedra/metadata.json").read_text())
     cfg = Config.model_validate(meta["identity"]["config"])
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     cfg_dump = cfg.model_dump()
@@ -387,8 +390,8 @@ def _seedra_mechanistic_audit(
     cfg = Config.model_validate(cfg_dump)
     initialize(cfg)
 
-    best_pt = root / "models/seedra/checkpoints/best.pt"
-    last_pt = root / "models/seedra/checkpoints/last.pt"
+    best_pt = c2_models / "seedra/checkpoints/best.pt"
+    last_pt = c2_models / "seedra/checkpoints/last.pt"
     ck_best = torch.load(best_pt, map_location="cpu", weights_only=True)
     ck_last = torch.load(last_pt, map_location="cpu", weights_only=True)
 
@@ -925,10 +928,13 @@ def main() -> int:
 
     dynamics_all: dict[str, dict[str, object]] = {}
 
+    from seedra.training.campaign import campaign2_reference_bases
+
+    c2_models, c2_results = campaign2_reference_bases(ROOT)
     for spec in MODEL_SPECS:
         k = spec.key
-        res_dir = ROOT / "results" / k
-        mod_dir = ROOT / "models" / k
+        res_dir = c2_results / k
+        mod_dir = c2_models / k
         meta = json.loads((res_dir / "metadata.json").read_text())
         st = json.loads((res_dir / "state.json").read_text())
         arts = json.loads((res_dir / "artifacts.json").read_text())
@@ -1441,11 +1447,10 @@ def main() -> int:
 
     # Full BG-swap and full 12-condition photometric diagnostic consolidation
     bg_diag_all = {
-        k: json.loads((ROOT / "results" / k / "bg_swap_diagnostic.json").read_text())
-        for k in MODEL_KEYS
+        k: json.loads((c2_results / k / "bg_swap_diagnostic.json").read_text()) for k in MODEL_KEYS
     }
     photo_diag_all = {
-        k: json.loads((ROOT / "results" / k / "photometric_diagnostic.json").read_text())
+        k: json.loads((c2_results / k / "photometric_diagnostic.json").read_text())
         for k in MODEL_KEYS
     }
 

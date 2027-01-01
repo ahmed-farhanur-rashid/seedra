@@ -47,6 +47,7 @@ from seedra.training.campaign import (
     DEFAULT_BACKBONE_LR,
     DEFAULT_HEAD_LR,
     TrainingPolicy,
+    campaign2_reference_bases,
     preflight,
     split_provenance_record,
     verify_review_zip,
@@ -70,8 +71,9 @@ from seedra.training.verification import (
 
 ROOT = Path(__file__).resolve().parents[1]
 HAS_REAL_DATA = (ROOT / "data/splits/classification_v4_burst_70_15_15/split.json").is_file()
-HAS_CAMPAIGN2 = (ROOT / "results/seedra/val_metrics.json").is_file() and (
-    ROOT / "results/convnext_tiny/val_metrics.json"
+_C2_MODELS, _C2_RESULTS = campaign2_reference_bases(ROOT)
+HAS_CAMPAIGN2 = (_C2_RESULTS / "seedra/val_metrics.json").is_file() and (
+    _C2_RESULTS / "convnext_tiny/val_metrics.json"
 ).is_file()
 
 
@@ -488,8 +490,8 @@ def test_coupled_bootstrap_logo_equal_group_and_zip_sanitization(tmp_path):
 
     # 4. Report + compact verification ZIP check (full-precision probs, zero weights/test IDs)
     if HAS_CAMPAIGN2:
-        vm_s = json.loads((ROOT / "results/seedra/val_metrics.json").read_text())
-        vm_b = json.loads((ROOT / "results/convnext_tiny/val_metrics.json").read_text())
+        vm_s = json.loads((_C2_RESULTS / "seedra/val_metrics.json").read_text())
+        vm_b = json.loads((_C2_RESULTS / "convnext_tiny/val_metrics.json").read_text())
         pf = preflight(
             ROOT,
             selected_specs=[get_model_spec("seedra")],
@@ -504,7 +506,7 @@ def test_coupled_bootstrap_logo_equal_group_and_zip_sanitization(tmp_path):
                 "epochs_completed": 18,
                 "train_seconds": 1298.9,
                 "code_digest": EXPECTED_CAMPAIGN2_CODE_DIGEST,
-                "results_dir_abs": str(ROOT / "results/seedra"),
+                "results_dir_abs": str(_C2_RESULTS / "seedra"),
             },
             ("convnext_tiny", 42): {
                 "mode": "reuse",
@@ -512,7 +514,7 @@ def test_coupled_bootstrap_logo_equal_group_and_zip_sanitization(tmp_path):
                 "epochs_completed": 40,
                 "train_seconds": 2192.3,
                 "code_digest": EXPECTED_CAMPAIGN2_CODE_DIGEST,
-                "results_dir_abs": str(ROOT / "results/convnext_tiny"),
+                "results_dir_abs": str(_C2_RESULTS / "convnext_tiny"),
             },
         }
         v_res = tmp_path / "results/verification_224"

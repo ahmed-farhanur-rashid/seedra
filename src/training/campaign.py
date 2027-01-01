@@ -102,6 +102,9 @@ from seedra.training.plots import (
 )
 
 CAMPAIGN_ID = "seedra_224_burst_70_15_15_v2"
+MAIN_MODELS_PARENT_REL = "models/main"
+MAIN_RESULTS_PARENT_REL = "results/main"
+CAMPAIGN2_RUN_TAG = "2026-12-29_18-55-01"
 DEFAULT_EPOCHS = 50
 DEFAULT_PATIENCE = 12
 DEFAULT_CAM_EPOCHS = 30
@@ -386,6 +389,78 @@ def inspect_all_encoder_weights(
         if spec.encoder_key not in seen:
             seen.append(spec.encoder_key)
     return {k: check_encoder_weights(root, k, verify_hash=verify_hash) for k in seen}
+
+
+def new_main_run_tag(root: Path | None = None) -> str:
+    """Return a fresh UTC timestamp folder name (`YYYY-MM-DD_HH-MM-SS`) that never overwrites."""
+    base = datetime.now(UTC).strftime("%Y-%m-%d_%H-%M-%S")
+    if root is None:
+        return base
+    root = Path(root).resolve()
+    r_parent = root / MAIN_RESULTS_PARENT_REL
+    m_parent = root / MAIN_MODELS_PARENT_REL
+    tag = base
+    suffix = 1
+    while (r_parent / tag).exists() or (m_parent / tag).exists():
+        tag = f"{base}_{suffix}"
+        suffix += 1
+    return tag
+
+
+def latest_main_run_tag(root: Path) -> str | None:
+    """Return the newest existing run folder under `results/main/` (or `None`)."""
+    r_parent = Path(root).resolve() / MAIN_RESULTS_PARENT_REL
+    if not r_parent.is_dir():
+        return None
+    dirs = sorted(p.name for p in r_parent.iterdir() if p.is_dir() and not p.name.startswith("."))
+    return dirs[-1] if dirs else None
+
+
+def campaign2_reference_bases(root: Path) -> tuple[Path, Path]:
+    """Return immutable Campaign-2 reference `(models_base, results_base)` under `main/<tag>`."""
+    root = Path(root).resolve()
+    return (
+        confined(root, f"{MAIN_MODELS_PARENT_REL}/{CAMPAIGN2_RUN_TAG}"),
+        confined(root, f"{MAIN_RESULTS_PARENT_REL}/{CAMPAIGN2_RUN_TAG}"),
+    )
+
+
+def resolve_main_bases(
+    root: Path,
+    *,
+    run_tag: str | None = None,
+    prefer_latest: bool = False,
+    models_base: Path | None = None,
+    results_base: Path | None = None,
+) -> tuple[Path, Path, str | None]:
+    """Resolve `(models_base, results_base, run_tag)` under `main/<date-time>/`.
+
+    Fresh runs generate a unique timestamped directory so previous highlight runs are never
+    overwritten. `--status`, `--resume`, and `--evaluate-only` (`prefer_latest=True`) automatically
+    target the latest existing `main/<date-time>/` directory unless `--run-tag` is specified.
+    """
+    root = Path(root).resolve()
+    tag: str | None = None
+    if models_base is None or results_base is None:
+        if run_tag is not None:
+            tag = str(run_tag).strip()
+            if not tag or "/" in tag or "\\" in tag or tag in (".", ".."):
+                raise ValueError(f"invalid --run-tag: {run_tag!r}")
+        elif prefer_latest:
+            tag = latest_main_run_tag(root) or new_main_run_tag(root)
+        else:
+            tag = new_main_run_tag(root)
+    m_base = (
+        Path(models_base).resolve()
+        if models_base is not None
+        else confined(root, f"{MAIN_MODELS_PARENT_REL}/{tag}")
+    )
+    r_base = (
+        Path(results_base).resolve()
+        if results_base is not None
+        else confined(root, f"{MAIN_RESULTS_PARENT_REL}/{tag}")
+    )
+    return m_base, r_base, tag
 
 
 def _model_dirs(
@@ -4492,6 +4567,7 @@ def run_queue(
     evaluate_only: bool = False,
     models_base: Path | None = None,
     results_base: Path | None = None,
+    run_tag: str | None = None,
     zip_path: Path | None = None,
 ) -> dict[str, object]:
     """Top-level entry point called by src/train.py."""
@@ -4515,14 +4591,25 @@ def run_queue(
 
     pol = policy if policy is not None else TrainingPolicy()
 
-    if dry_run:
-        return _preview_queue(
-            root, selected, pol, models_base=models_base, results_base=results_base
-        )
     if smoke:
         return run_smoke(root, selected, pol)
 
-    r_root = Path(results_base).resolve() if results_base is not None else confined(root, "results")
+    m_root, r_root, active_tag = resolve_main_bases(
+        root,
+        run_tag=run_tag,
+        prefer_latest=(resume_only or evaluate_only),
+        models_base=models_base,
+        results_base=results_base,
+    )
+
+    if dry_run:
+        out = _preview_queue(root, selected, pol, models_base=m_root, results_base=r_root)
+        if active_tag is not None:
+            out["run_tag"] = active_tag
+        return out
+
+    models_base = m_root
+    results_base = r_root
     r_root.mkdir(parents=True, exist_ok=True)
     with FileLock(str(r_root / ".training.lock"), timeout=0):
         # Ensure burst-grouped v4 split is published & verified before anything runs.
@@ -4763,6 +4850,7 @@ def run_queue(
 
 
 __all__ = [
+    "CAMPAIGN2_RUN_TAG",
     "CAMPAIGN_ID",
     "DEFAULT_ACCUM",
     "DEFAULT_BACKBONE_LR",
@@ -4777,11 +4865,14 @@ __all__ = [
     "DEFAULT_WORKERS",
     "DIAGNOSTIC_SEED",
     "HISTORICAL_CONTEXT",
+    "MAIN_MODELS_PARENT_REL",
+    "MAIN_RESULTS_PARENT_REL",
     "SEEDRA_TARGET_CORRECT",
     "VAL_METRICS_SCHEMA",
     "VIEW_CAM_BASE",
     "TrainingPolicy",
     "build_report_and_zip",
+    "campaign2_reference_bases",
     "check_encoder_weights",
     "code_digest",
     "compute_bad_usta_recall",
@@ -4790,9 +4881,12 @@ __all__ = [
     "ensure_batch_policy",
     "evaluate_model_val",
     "inspect_all_encoder_weights",
+    "latest_main_run_tag",
     "load_batch_policy",
     "make_cosine_lr_scheduler",
+    "new_main_run_tag",
     "preflight",
+    "resolve_main_bases",
     "run_bg_swap_diagnostic",
     "run_photometric_diagnostic",
     "run_queue",

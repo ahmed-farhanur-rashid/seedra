@@ -423,7 +423,9 @@ def audit_task(root, cfg, args):
             return classification.freeze(root, cfg, args.dry_run)
 
         if args.dry_run:
-            return reconcile(root, cfg, root / "no-upload/agent-reviews/results")["fingerprint"]
+            return reconcile(root, cfg, root / "results/audits/initial_dataset_audit")[
+                "fingerprint"
+            ]
         return freeze(root, cfg)
     if args.operation == "split":
         from .splits import make_split

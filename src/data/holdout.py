@@ -162,7 +162,7 @@ def freeze(root, cfg):
         and cfg.split.test == 0.25,
         "fixed development config",
     )
-    result = reconcile(root, cfg, confined(root, "no-upload/agent-reviews/results"))
+    result = reconcile(root, cfg, confined(root, "results/audits/initial_dataset_audit"))
     dest = confined(root, "data/splits/" + VERSION)
     if dest.exists():
         verify(

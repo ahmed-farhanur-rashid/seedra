@@ -1,0 +1,17 @@
+sample_id,relative_path,bucket,iou,maskA,maskB
+3cdf5aff5a385b11b8e5174fcabcdf3b,licensed/kumra/bad/IMG_5577.JPG,both_ok_high_iou,0.9035387690676471,ok,ok
+b81ee16ec7a358949ec3f5599c4ac316,licensed/kumra/bad/IMG_5665.JPG,both_ok_high_iou,0.90487825772785,ok,ok
+10cfbf6b88dc54e6b0fde80cc0db3bc3,licensed/usta/bad/IMG_3358.JPG,both_ok_high_iou,0.9297577597577671,ok,ok
+5c06f61316905f9cbce2854cae75fee5,unlicensed/kumra/bad/IMG_7150.JPG,both_ok_high_iou,0.9057742510791181,ok,ok
+a378c938e28e5c4eb090380dc4166a4a,licensed/kumra/good/IMG_7350.JPG,both_ok_low_iou,0.25314838657340716,ok,ok
+0af15ec5d48258de85840e448c150270,licensed/usta/bad/IMG_3093.JPG,both_ok_low_iou,0.38561638306828105,ok,ok
+6751c23d678c51ed965a5049a37bb393,unlicensed/kumra/good/IMG_2059.JPG,both_ok_low_iou,0.18461490683791634,ok,ok
+dd285b097e4d548ab217d12546a72b62,unlicensed/kumra/good/IMG_2221.JPG,both_ok_low_iou,0.257149523775831,ok,ok
+3000d375f65b5cafa6ed8fecf6063dfe,licensed/kumra/good/IMG_0877.HEIC,A_fail_B_ok,,ambiguous_mask,ok
+4d8166eb28e85900baae3bf41ea09536,licensed/kumra/good/IMG_8511.HEIC,A_fail_B_ok,,ambiguous_mask,ok
+55099ab62cdd51788be81968a65be126,unlicensed/kumra/bad/IMG_7095.JPG,A_fail_B_ok,,ambiguous_mask,ok
+ab915dfdf8b3566db090c84a085daaaa,unlicensed/usta/bad/IMG_9047.DNG,A_fail_B_ok,,ambiguous_mask,ok
+74dfcf4aea745ba7a6bb9f023d525585,unlicensed/kumra/bad/IMG_7078.JPG,both_fail,,ambiguous_mask,rival_component
+822883c015b5502b9fc42c931adc9fe6,unlicensed/kumra/good/IMG_8817.HEIC,both_fail,,ambiguous_mask,border_consumed
+4bfe6de7956058709cd2ca6c8fa238bb,unlicensed/usta/good/IMG_1699.JPG,both_fail,,ambiguous_mask,coverage_out_of_range
+d8568362d82653478ef0ec0e7fbc5acb,unlicensed/usta/good/IMG_8769.HEIC,both_fail,,ambiguous_mask,border_consumed

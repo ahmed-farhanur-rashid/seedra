@@ -87,7 +87,7 @@ def choose(pool, flags):
 def cohort(root):
     pool, split = development(root)
     base = confined(root, BASE)
-    with (root / "no-upload/agent-reviews/results/features.csv").open(newline="") as f:
+    with (root / "results/audits/initial_dataset_audit/features.csv").open(newline="") as f:
         flags = {r["sample_id"]: r["maskB_ok"] for r in csv.DictReader(f)}
     if flags.keys() != pool.keys():
         raise ValueError("reviewer feature IDs differ from verified development pool")

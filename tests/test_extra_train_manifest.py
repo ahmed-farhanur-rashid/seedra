@@ -519,7 +519,10 @@ def test_zero_manifest_identity_invariance_and_changed_inventory_blocks_resume(
     assert id_default["training_policy"]["augment"] == AugmentPolicy().to_dict()
 
     # Check alignment with original SEEDRA 224 reference metadata on disk
-    ref_meta = json.loads((ROOT / "results/seedra/metadata.json").read_text())
+    from seedra.training.campaign import campaign2_reference_bases
+
+    _, c2_results = campaign2_reference_bases(ROOT)
+    ref_meta = json.loads((c2_results / "seedra/metadata.json").read_text())
     ref_id = ref_meta["identity"]
     assert ref_id["split_version"] == SPLIT_VERSION
     assert ref_id["split_fingerprint"] == SPLIT_FINGERPRINT

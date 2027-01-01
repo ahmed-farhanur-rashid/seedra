@@ -943,7 +943,10 @@ def _generate_grayscale_figures(
     axs[0].legend(fontsize=7.2, loc="lower right")
 
     # Panel B: Photometric Reliability Gate by Class & Attribute
-    vm_s = json.loads((ROOT / "results/seedra/val_metrics.json").read_text())
+    from seedra.training.campaign import campaign2_reference_bases
+
+    _, c2_results = campaign2_reference_bases(ROOT)
+    vm_s = json.loads((c2_results / "seedra/val_metrics.json").read_text())
     pg_c = vm_s["seedra_gate_summary"]["photo_gates_by_class"]
     g_lic = [pg_c[f"c{c}"]["mean"]["license_status"] for c in range(8)]
     g_crp = [pg_c[f"c{c}"]["mean"]["crop_type"] for c in range(8)]

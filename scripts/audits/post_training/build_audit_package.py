@@ -501,24 +501,27 @@ def main() -> int:
             }
         )
 
+    from seedra.training.campaign import campaign2_reference_bases
+
+    c2_models, c2_results = campaign2_reference_bases(ROOT)
     entries: dict[str, bytes] = {
         "REPORT.md": report_md.encode("utf-8"),
-        "campaign2_original/REPORT.md": _scrub((ROOT / "results/REPORT.md").read_text()).encode(
+        "campaign2_original/REPORT.md": _scrub((c2_results / "REPORT.md").read_text()).encode(
             "utf-8"
         ),
-        "campaign2_original/summary.csv": _scrub((ROOT / "results/summary.csv").read_text()).encode(
+        "campaign2_original/summary.csv": _scrub((c2_results / "summary.csv").read_text()).encode(
             "utf-8"
         ),
-        "campaign2_original/summary.json": _scrub(
-            (ROOT / "results/summary.json").read_text()
-        ).encode("utf-8"),
+        "campaign2_original/summary.json": _scrub((c2_results / "summary.json").read_text()).encode(
+            "utf-8"
+        ),
         "campaign2_original/study_settings.json": _scrub(
-            (ROOT / "results/study_settings.json").read_text()
+            (c2_results / "study_settings.json").read_text()
         ).encode("utf-8"),
         "campaign2_original/batch_policy.json": _scrub(
-            (ROOT / "results/batch_policy.json").read_text()
+            (c2_results / "batch_policy.json").read_text()
         ).encode("utf-8"),
-        "split/split_audit.json": _scrub((ROOT / "results/split_audit.json").read_text()).encode(
+        "split/split_audit.json": _scrub((c2_results / "split_audit.json").read_text()).encode(
             "utf-8"
         ),
         "split/dev_group_assignments.csv": dev_grp_buf.getvalue().encode("utf-8"),
@@ -537,8 +540,8 @@ def main() -> int:
 
     # Per-model configs, histories, epoch logs, predictions, diagnostics (NO checkpoints/weights!)
     for mk in MODEL_KEYS:
-        rdir = ROOT / "results" / mk
-        mdir = ROOT / "models" / mk
+        rdir = c2_results / mk
+        mdir = c2_models / mk
         for fname in (
             "config.yaml",
             "epoch_log.csv",

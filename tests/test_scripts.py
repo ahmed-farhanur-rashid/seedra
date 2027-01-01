@@ -202,6 +202,8 @@ def test_src_train_cli_help_status_and_dry_run():
         assert all_plan["campaign"] == "seedra_224_burst_70_15_15_v2"
         assert all_plan["split_version"] == "classification_v4_burst_70_15_15"
         assert all_plan["split_counts"] == {"train": 3535, "val": 757, "test": 758}
+        assert all_plan["expected_report"].startswith("results/main/")
+        assert all_plan["run_tag"] != "2026-12-29_18-55-01"
         assert all_plan["schedule"]["lr_backbone"] == pytest.approx(2.5e-5)
         assert all_plan["schedule"]["lr_head"] == pytest.approx(5e-4)
         assert all_plan["schedule"]["lr_horizon_epochs"] == 50
@@ -213,6 +215,8 @@ def test_src_train_cli_help_status_and_dry_run():
             and m["patience"] == 12
             and m["cam_horizon_epochs"] == 30
             and m["lr_backbone"] == pytest.approx(2.5e-5)
+            and m["results_dir"].startswith("results/main/")
+            and m["hf_model_dir"].startswith("models/main/")
             for m in all_plan["models"]
         )
 
@@ -225,3 +229,18 @@ def test_src_train_cli_help_status_and_dry_run():
         assert one_plan["training_policy"]["augment"]["grayscale"] is False
         assert one_plan["training_policy"]["augment"]["rotation"] is False
         assert one_plan["training_policy"]["augment"]["brightness"] is True
+
+
+def test_main_run_timestamped_non_overwrite(tmp_path):
+    from seedra.training.campaign import resolve_main_bases
+
+    m1, r1, t1 = resolve_main_bases(tmp_path, prefer_latest=False)
+    assert t1 is not None and r1 == tmp_path / "results/main" / t1
+    assert m1 == tmp_path / "models/main" / t1
+    # Simulate an existing run occupying t1 -> fresh run gets a non-colliding tag!
+    r1.mkdir(parents=True)
+    m2, r2, t2 = resolve_main_bases(tmp_path, prefer_latest=False)
+    assert t2 != t1 and r2 != r1 and m2 != m1
+    # prefer_latest=True (--status / --resume / --evaluate-only) selects the existing folder
+    _, r_lat, t_lat = resolve_main_bases(tmp_path, prefer_latest=True)
+    assert t_lat == t1 and r_lat == r1

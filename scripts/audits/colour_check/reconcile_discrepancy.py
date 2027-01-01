@@ -85,8 +85,11 @@ def main() -> int:
     # Pre-verify preprocessing tensor equality between make_rgb_loader and diagnostic path!
     spec0 = get_model_spec("convnext_tiny")
     enc0 = ALL_ENCODERS[spec0.encoder_key]
+    from seedra.training.campaign import campaign2_reference_bases
+
+    _, c2_results = campaign2_reference_bases(ROOT)
     cfg0 = Config.model_validate(
-        json.loads((ROOT / "results/convnext_tiny/metadata.json").read_text())["identity"]["config"]
+        json.loads((c2_results / "convnext_tiny/metadata.json").read_text())["identity"]["config"]
     )
     cfg0_d = cfg0.model_dump()
     cfg0_d["training"]["workers"] = 0

@@ -131,7 +131,7 @@ def run(root):
         "benchmark cardinality",
     )
     # Development-only source inventory. Do not enumerate classification photographs.
-    with (root / "no-upload/agent-reviews/results/features.csv").open(newline="") as f:
+    with (root / "results/audits/initial_dataset_audit/features.csv").open(newline="") as f:
         sources = {
             r["sample_id"]: {
                 "relative_path": r["relative_path"],
