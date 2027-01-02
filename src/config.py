@@ -155,7 +155,14 @@ class Config(Options):
         if spec is None or self.data.size not in spec.sizes:
             raise ValueError(f"unsupported model/resolution: {self.model.name} at {self.data.size}")
         if self.model.variant != "A0" and (
-            self.model.name not in ("convnext_dino", "convnext_v2", "convnext_tiny")
+            self.model.name
+            not in (
+                "convnext_dino",
+                "convnext_v2",
+                "convnext_tiny",
+                "convnext_tiny_dinov3",
+                "swin_tiny_patch4_window7_224",
+            )
             or self.model.mode != "multi_task"
         ):
             raise ValueError(

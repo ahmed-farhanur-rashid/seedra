@@ -13,6 +13,7 @@ class Pin(NamedTuple):
 # Verified encoder extensions added without modifying SHA-256-locked src/models/registry.py.
 EXTRA_ENCODERS: dict[str, Encoder] = {
     "densenet201": Encoder("densenet201.tv_in1k", 1920, cam="features"),
+    "convnext_tiny_dinov3": Encoder("convnext_tiny.dinov3_lvd1689m", 768, cam="stages.3"),
 }
 ALL_ENCODERS: dict[str, Encoder] = {**ENCODERS, **EXTRA_ENCODERS}
 
@@ -85,5 +86,9 @@ PINS = {
     "densenet201": Pin(
         "8d2e0f14ef7363343a1a15d6535db01e161ab3a9",
         "0f5db56213cd09ba5b4c53ddcdab0ae1c9a11bbd8fc07f0da71b0c099b2fd971",
+    ),
+    "convnext_tiny_dinov3": Pin(
+        "39c7bb32f83c11bbb13cb23058f8852a4dac88ed",
+        "a7637753a2e85d709d1a5474e13382d39e7bc581a35868b477585c970f36847f",
     ),
 }

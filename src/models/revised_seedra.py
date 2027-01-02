@@ -33,9 +33,13 @@ REGION_DERIVATION_NOTE = (
 )
 
 READOUT_REVISION = "gated_residual_adaptive_photometry_v2"
+SUPERVISED_EVIDENCE_READOUT_REVISION = "supervised_convex_evidence_v3"
 LOCAL_QUALITY_READOUT_REVISION = "local_quality_variation_v1"
 PATCH_QUALITY_READOUT_REVISION = "patch_quality_lse_v1"
 PATCH_QUALITY_HIDDEN = 64
+SUPERVISED_GATE_INIT = 0.35
+SUPERVISED_GATE_INIT_LOGIT = math.log(SUPERVISED_GATE_INIT / (1.0 - SUPERVISED_GATE_INIT))
+SUPERVISED_BASE_DROP_PROB = 0.25
 LOCAL_QUALITY_TOKEN_NAMES: tuple[str, ...] = (
     "d1+",
     "d1-",
@@ -80,6 +84,7 @@ class ModelSpec:
     cam_layer_note: str
     local_quality: bool = False
     patch_quality: bool = False
+    supervised_evidence: bool = False
 
     def to_dict(self) -> dict[str, object]:
         spec = ALL_ENCODERS[self.encoder_key]
@@ -98,6 +103,8 @@ class ModelSpec:
             d.pop("local_quality", None)
         if not self.patch_quality:
             d.pop("patch_quality", None)
+        if not self.supervised_evidence:
+            d.pop("supervised_evidence", None)
         return d
 
 
@@ -109,6 +116,8 @@ def readout_revision_for(model_spec: ModelSpec) -> str | None:
         return PATCH_QUALITY_READOUT_REVISION
     if model_spec.local_quality:
         return LOCAL_QUALITY_READOUT_REVISION
+    if model_spec.supervised_evidence:
+        return SUPERVISED_EVIDENCE_READOUT_REVISION
     return READOUT_REVISION
 
 
@@ -307,6 +316,43 @@ EXPERIMENTAL_MODEL_SPECS: tuple[ModelSpec, ...] = (
             "foreground-centered stage-4 maps upsampled nearest-neighbour to 28x28"
         ),
         patch_quality=True,
+    ),
+    ModelSpec(
+        order=12,
+        key="seedra_dinov3_tiny",
+        display_name="SEEDRA (DINOv3 ConvNeXt-Tiny)",
+        encoder_key="convnext_tiny_dinov3",
+        head_type="revised_seedra",
+        include_p=True,
+        mask_loss=True,
+        needs_math_sdpa_for_cam=True,
+        pretraining="Self-supervised DINOv3 LVD-1689M (timm convnext_tiny.dinov3_lvd1689m)",
+        dropout_note="Readout MLP head dropout=0.1; backbone stochastic depth default",
+        cam_layer_note=(
+            "Encoder stage-4 NCHW (7x7x768 at 224px); stage-4 CAM covers the direct native "
+            "residual pathway and deep context token, while earlier stages 1-3 deviation/regional "
+            "streams and adaptively gated FP32 colour stream P bypass stage-4"
+        ),
+    ),
+    ModelSpec(
+        order=13,
+        key="seedra_swin_v3",
+        display_name="SEEDRA-v3 (Swin-Tiny)",
+        encoder_key="swin_tiny_patch4_window7_224",
+        head_type="revised_seedra",
+        include_p=True,
+        mask_loss=True,
+        needs_math_sdpa_for_cam=True,
+        pretraining="Supervised ImageNet-1K (Swin Transformer V1 Tiny window7 224px)",
+        dropout_note=(
+            "Readout MLP dropout=0.1; supervised convex evidence fusion (gate init=0.35, "
+            "train-only stochastic base-branch drop=0.25, aux evidence supervision)"
+        ),
+        cam_layer_note=(
+            "Post-norm final Swin stage NHWC (7x7x768 at 224px) feeding both native pooled "
+            "pathway and SEEDRA deep stage-4 stream; activation & gradient permuted together to NCHW"
+        ),
+        supervised_evidence=True,
     ),
 )
 CONTROL_MODELS_BY_KEY: dict[str, ModelSpec] = {m.key: m for m in CONTROL_MODEL_SPECS}
@@ -645,15 +691,19 @@ class RevisedSeedraReadout(nn.Module):
         include_p: bool = True,
         local_quality: bool = False,
         patch_quality: bool = False,
+        supervised_evidence: bool = False,
     ):
         super().__init__()
         if local_quality and patch_quality:
             raise ValueError("cannot enable both local_quality and patch_quality simultaneously")
+        if supervised_evidence and (local_quality or patch_quality):
+            raise ValueError("supervised_evidence requires full 3-attribute readout")
         self.config = model_cfg
         self.attrs = list(model_cfg.attributes)
         self.include_p = bool(include_p)
         self.local_quality = bool(local_quality)
         self.patch_quality = bool(patch_quality)
+        self.supervised_evidence = bool(supervised_evidence)
         self.native_dim = int(native_dim)
         d = int(model_cfg.width)
         self.tau = float(model_cfg.tau)
@@ -687,11 +737,14 @@ class RevisedSeedraReadout(nn.Module):
         self.attn = nn.MultiheadAttention(d, 4, batch_first=True)
         self.out_norm = nn.LayerNorm(d)
 
-        # Direct native backbone binary classifiers + learnable attribute-specific residual gates.
+        # Direct native backbone binary classifiers + learnable attribute-specific gates.
         # Parameter creation order stays identical to original SEEDRA so shared RNG init matches.
+        gate_init_logit = (
+            SUPERVISED_GATE_INIT_LOGIT if self.supervised_evidence else RESIDUAL_GATE_INIT_LOGIT
+        )
         self.base_heads = nn.ModuleDict({a: nn.Linear(native_dim, 2) for a in self.attrs})
         self.residual_gate_logits = nn.ParameterDict(
-            {a: nn.Parameter(torch.full((), RESIDUAL_GATE_INIT_LOGIT)) for a in self.attrs}
+            {a: nn.Parameter(torch.full((), gate_init_logit)) for a in self.attrs}
         )
         self.heads = nn.ModuleDict(
             {
@@ -966,6 +1019,12 @@ class RevisedSeedraReadout(nn.Module):
         residual_gates: dict[str, torch.Tensor | None] = {}
         logits: dict[str, torch.Tensor] = {}
         if not custom_quality:
+            if self.supervised_evidence and self.training and SUPERVISED_BASE_DROP_PROB > 0.0:
+                drop_base = (
+                    torch.rand((len(g), 1), device=g.device) < SUPERVISED_BASE_DROP_PROB
+                ).float()
+            else:
+                drop_base = None
             for i, a in enumerate(self.attrs):
                 base_a = self.base_heads[a](native)
                 corr_a = self.heads[a](torch.cat((g_f, z_attr[:, i]), dim=-1).to(dtype=g.dtype))
@@ -973,7 +1032,15 @@ class RevisedSeedraReadout(nn.Module):
                 base_logits[a] = base_a
                 correction_logits[a] = corr_a
                 residual_gates[a] = gate_a
-                logits[a] = base_a.float() + gate_a * corr_a.float()
+                if self.supervised_evidence:
+                    fused = (1.0 - gate_a) * base_a.float() + gate_a * corr_a.float()
+                    logits[a] = (
+                        torch.where(drop_base > 0.5, corr_a.float(), fused)
+                        if drop_base is not None
+                        else fused
+                    )
+                else:
+                    logits[a] = base_a.float() + gate_a * corr_a.float()
         else:
             other_pos = {attr_i: pos for pos, attr_i in enumerate(self._other_attr_indices)}
             for i, a in enumerate(self.attrs):
@@ -1159,11 +1226,18 @@ class RgbModel(nn.Module):
                 include_p=self.include_p,
                 local_quality=bool(model_spec.local_quality),
                 patch_quality=bool(model_spec.patch_quality),
+                supervised_evidence=bool(model_spec.supervised_evidence),
             )
 
     def _detect_cam_layout(self) -> dict[str, object]:
         if self.head_type in ("revised_seedra", "linear_mask"):
-            return {"format": "NCHW", "num_prefix_tokens": 0, "grid_size": None, "tap": "stage4"}
+            out_fmt = str(getattr(self.encoder, "output_fmt", "NCHW"))
+            return {
+                "format": "NHWC" if out_fmt == "NHWC" else "NCHW",
+                "num_prefix_tokens": 0,
+                "grid_size": None,
+                "tap": "stage4",
+            }
         if hasattr(self.encoder, "patch_embed") and hasattr(self.encoder, "num_prefix_tokens"):
             grid = getattr(self.encoder.patch_embed, "grid_size", None)
             if grid is not None:
@@ -1268,8 +1342,18 @@ class RgbModel(nn.Module):
                 }
             return logits
 
-        final, stages = self.encoder.forward_intermediates(x)
-        native = self.encoder.forward_head(final, pre_logits=True)
+        enc_sdpa_ctx = (
+            torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH)
+            if (use_math_sdpa and self.cam_layout.get("format") == "NHWC")
+            else contextlib.nullcontext()
+        )
+        with enc_sdpa_ctx:
+            final, stages = self.encoder.forward_intermediates(x)
+            native = self.encoder.forward_head(final, pre_logits=True)
+        if self.cam_layout.get("format") == "NHWC":
+            # Swin returns post-norm NHWC final (B,H,W,C) feeding native; align stages[3] to
+            # final so both native and deep SEEDRA branches share the exact live CAM tensor.
+            stages = [*stages[:3], final.permute(0, 3, 1, 2)]
         rgb_01 = self.unnormalize_rgb(x)
         logits, aux = self.readout(
             stages,
@@ -1279,6 +1363,8 @@ class RgbModel(nn.Module):
             use_math_sdpa=use_math_sdpa,
             override_support_s0=override_support_s0,
         )
+        if self.cam_layout.get("format") == "NHWC":
+            aux["feats"] = final
         aux["cam_layout"] = self.cam_layout
         if return_aux:
             return logits, aux
