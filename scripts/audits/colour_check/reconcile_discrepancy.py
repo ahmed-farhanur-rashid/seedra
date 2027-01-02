@@ -56,8 +56,8 @@ def _top2_margin(prob: np.ndarray) -> float:
 
 
 def _load_model_for_slot(slot):
-    vm_root = ROOT / "models/verification_224"
-    vr_root = ROOT / "results/verification_224"
+    vm_root = ROOT / "models/ablations/verification_224"
+    vr_root = ROOT / "results/ablations/verification_224"
     mb, rb = _slot_bases(ROOT, slot, v_models_root=vm_root, v_results_root=vr_root)
     res_dir = rb / slot.arm_key
     best_pt = mb / slot.arm_key / "checkpoints/best.pt"

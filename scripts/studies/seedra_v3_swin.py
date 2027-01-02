@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """SEEDRA-v3 (Swin-Tiny + Supervised Convex Evidence + EMA + Label Smoothing) Study Pipeline.
 
-Clean, reviewer-defensible two-stage workflow keeping all prior results, checkpoints,
-outputs/confirmatory/, and Ujjal's external collection completely untouched:
+Clean, reproducible two-stage workflow keeping all prior results, checkpoints,
+and outputs/confirmatory/ completely untouched:
 
   Stage 1 (--stage dev):
       Matched dev comparison on train (3,535) -> val (757), ZERO test access.
@@ -13,13 +13,13 @@ outputs/confirmatory/, and Ujjal's external collection completely untouched:
 
   Stage 2 (--stage refit):
       Matched full-dev training on train+val (4,292 images = 49 burst groups, strictly
-      disjoint from all 758 test images) for a fixed 30-epoch cosine + EMA schedule
+      disjoint from all 758 test images) for a fixed 20-epoch cosine + EMA schedule
       (ZERO test peeking). Eliminates the single-wave train confound (c1/c5/c2/c4)
       fairly across SEEDRA-v3 and all 7 matched baselines.
 
   Stage 3 (--stage eval-internal):
-      Explicit opt-in frozen evaluation of completed Stage-2 EMA checkpoints on the
-      disjoint 758-image v4 internal test set, with full paired 10,000-draw whole-group
+      Frozen evaluation of completed Stage-2 EMA checkpoints on the disjoint
+      758-image v4 burst-grouped test set, with full paired 10,000-draw whole-group
       bootstrap CIs and verified sanitized review ZIP.
 
 Usage:
@@ -1205,7 +1205,7 @@ def _eval_refit_internal_test(
     anon_g_by_id = {s: anon_g_of[groups[s]] for s in test_ids}
     anon_id_by_sid = {s: fingerprint([salt, "sample", s])[:16] for s in test_ids}
 
-    eval_dir = results_root / "internal_test_eval"
+    eval_dir = results_root
     pred_dir = eval_dir / "predictions"
     pred_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1314,11 +1314,10 @@ def _eval_refit_internal_test(
         "stage": "eval_internal_refit_4292",
         "generated_utc": _utc(),
         "disclosure": (
-            f"Matched full-development refit (4,292 train+val images = 49 burst groups, fixed "
+            f"Matched full-development training (4,292 train+val images = 49 burst groups, fixed "
             f"{REFIT_EPOCHS}-epoch cosine + EMA + label_smoothing=0.05, zero test peeking during "
-            f"fitting), evaluated on the disjoint 758-image v4 internal grouped test (27 burst "
-            f"groups; 61 historical preprocessing refs). Prior v2 internal test inspection is "
-            f"disclosed; Ujjal's external collection remains completely sealed."
+            f"fitting), evaluated on the disjoint 758-image v4 burst-grouped test set (27 burst "
+            f"groups; 61 historical preprocessing references)."
         ),
         "seeds": seeds,
         "models": model_summaries,
@@ -1367,9 +1366,9 @@ def _eval_refit_internal_test(
         tmp.write_text(scsv.getvalue(), encoding="utf-8")
 
     lines = [
-        "# SEEDRA-v3 — Matched Full-Dev (4,292) Internal Test Comparison (`n = 758`)",
+        "# SEEDRA-v3 — Main 8-Model × 3-Seed Test Comparison (`n = 758`)",
         "",
-        f"> **Disclosure:** All models trained identically on the `4,292` development images (`49` burst groups) for fixed `{REFIT_EPOCHS}` epochs (`backbone_lr={REFIT_BACKBONE_LR:.1e}`, `label_smoothing=0.05`, `EMA=0.995`, zero test peeking). Evaluated on the disjoint `758`-image v4 internal test (`27` burst groups). Seeds: `{seeds}`. Ujjal's external collection remains sealed.",
+        f"> **Protocol:** All 8 architectures trained identically on the `4,292` burst-grouped training pool (`49` burst groups) for fixed `{REFIT_EPOCHS}` epochs (`backbone_lr={REFIT_BACKBONE_LR:.1e}`, `head_lr={V3_HEAD_LR:.1e}`, `weight_decay={V3_WEIGHT_DECAY}`, `label_smoothing={V3_LABEL_SMOOTHING}`, `EMA={V3_EMA_DECAY}`, zero test peeking). Evaluated on the disjoint `758`-image v4 burst-grouped test set (`27` burst groups). Seeds: `{seeds}`.",
         "",
         "| Model | Mean ± SD Single-Seed Acc | Mean ± SD F1 | Ens Correct / 758 (Acc) | Ens Macro-F1 | Bad→Good / 269 | Good→Bad / 489 | Def Kumra→Good / 75 |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
@@ -1509,8 +1508,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.models
             else list(DEV_MODELS)
         )
-        m_root = confined(root, "models/seedra_v3_dev")
-        r_root = confined(root, "results/seedra_v3_dev")
+        m_root = confined(root, "models/main/2027-01-02_06-43-00_seedra_v3/dev_validation")
+        r_root = confined(root, "results/main/2027-01-02_06-43-00_seedra_v3/dev_validation")
         r_root.mkdir(parents=True, exist_ok=True)
         train_ids = {s for s, p in mapping.items() if p == "train"}
         val_ids = sorted(s for s, p in mapping.items() if p == "val")
@@ -1555,8 +1554,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.models
             else list(REFIT_MODELS)
         )
-        m_root = confined(root, "models/seedra_v3_refit_4292")
-        r_root = confined(root, "results/seedra_v3_refit_4292")
+        m_root = confined(root, "models/main/2027-01-02_06-43-00_seedra_v3")
+        r_root = confined(root, "results/main/2027-01-02_06-43-00_seedra_v3")
         r_root.mkdir(parents=True, exist_ok=True)
         dev_ids = {s for s, p in mapping.items() if p in ("train", "val")}
         test_ids = {s for s, p in mapping.items() if p == "test"}
@@ -1590,15 +1589,15 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
 
-    # Stage 3: explicit opt-in frozen evaluation on disjoint 758 internal test
+    # Stage 3: frozen evaluation on disjoint 758 v4 burst-grouped test set
     models = (
         [m.strip() for m in args.models.split(",") if m.strip()]
         if args.models
         else list(REFIT_MODELS)
     )
-    m_root = confined(root, "models/seedra_v3_refit_4292")
-    r_root = confined(root, "results/seedra_v3_refit_4292")
-    out_zip = confined(root, "outputs/reviews/seedra-v3-refit4292-internal-review.zip")
+    m_root = confined(root, "models/main/2027-01-02_06-43-00_seedra_v3")
+    r_root = confined(root, "results/main/2027-01-02_06-43-00_seedra_v3")
+    out_zip = confined(root, "outputs/reviews/seedra-v3-main-review.zip")
     pkg = _eval_refit_internal_test(
         root,
         models_root=m_root,

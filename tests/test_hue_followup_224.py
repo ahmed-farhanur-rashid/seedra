@@ -76,7 +76,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HAS_REAL_DATA = (ROOT / "data/splits/classification_v4_burst_70_15_15/split.json").is_file()
 _, _C2_RESULTS = campaign2_reference_bases(ROOT)
 HAS_6_REFS = (_C2_RESULTS / "seedra/val_metrics.json").is_file() and (
-    ROOT / "results/verification_224/seed_44/convnext_tiny/val_metrics.json"
+    ROOT / "results/ablations/verification_224/seed_44/convnext_tiny/val_metrics.json"
 ).is_file()
 
 
@@ -275,7 +275,7 @@ def test_hue_224_guards_6_refs_dry_run_and_report_zip(tmp_path):
     with pytest.raises(ValueError, match="do not pass --seed"):
         validate_hue_policy(TrainingPolicy(seed=43))
     with pytest.raises(ValueError, match="not another campaign's paths"):
-        _hue_roots(ROOT, results_base=ROOT / "results/verification_224")
+        _hue_roots(ROOT, results_base=ROOT / "results/ablations/verification_224")
     with pytest.raises(ValueError, match="protected ZIP"):
         _hue_roots(ROOT, zip_path=ROOT / "no-upload/seedra-224-verification-review.zip")
 
@@ -420,7 +420,9 @@ def test_resolution_study_cli_guards_interaction_and_zip(tmp_path):
     with pytest.raises(ValueError, match="size must be 384"):
         validate_paired_study_policy(TrainingPolicy(size=224), RESOLUTION_384_SPEC)
     with pytest.raises(ValueError, match="not another campaign's paths"):
-        _study_roots(ROOT, RESOLUTION_384_SPEC, results_base=ROOT / "results/hue_followup_224")
+        _study_roots(
+            ROOT, RESOLUTION_384_SPEC, results_base=ROOT / "results/ablations/hue_followup_224"
+        )
     with pytest.raises(ValueError, match="protected ZIP"):
         _study_roots(
             ROOT,
@@ -949,7 +951,7 @@ def test_quality_study_cli_guards_dry_run_status_report_and_zip(tmp_path):
     with pytest.raises(ValueError, match="size must be 224"):
         validate_paired_study_policy(TrainingPolicy(size=384), QUALITY_224_SPEC)
     with pytest.raises(ValueError, match="not another campaign's paths"):
-        _study_roots(ROOT, QUALITY_224_SPEC, results_base=ROOT / "results/resolution_384")
+        _study_roots(ROOT, QUALITY_224_SPEC, results_base=ROOT / "results/ablations/resolution_384")
     with pytest.raises(ValueError, match="protected ZIP"):
         _study_roots(
             ROOT,
@@ -1257,7 +1259,8 @@ def test_color_balanced_real_train_clustering_exposure_and_parity():
 
 
 HAS_12_REFS = (
-    HAS_6_REFS and (ROOT / "results/quality_224/seed_44/convnext_tiny/val_metrics.json").is_file()
+    HAS_6_REFS
+    and (ROOT / "results/ablations/quality_224/seed_44/convnext_tiny/val_metrics.json").is_file()
 )
 
 
@@ -1268,7 +1271,9 @@ def test_balanced_quality_cli_guards_12_refs_dry_run_status_18run_report_and_zip
     with pytest.raises(ValueError, match="size must be 224"):
         validate_paired_study_policy(TrainingPolicy(size=384), BALANCED_QUALITY_224_SPEC)
     with pytest.raises(ValueError, match="not another campaign's paths"):
-        _study_roots(ROOT, BALANCED_QUALITY_224_SPEC, results_base=ROOT / "results/quality_224")
+        _study_roots(
+            ROOT, BALANCED_QUALITY_224_SPEC, results_base=ROOT / "results/ablations/quality_224"
+        )
     with pytest.raises(ValueError, match="protected ZIP"):
         _study_roots(
             ROOT,

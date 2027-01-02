@@ -115,45 +115,55 @@ def _write_csv(path: Path, rows: list[dict[str, object]], fieldnames: list[str] 
 
 
 def _make_valid_fixture(tmp_path: Path) -> tuple[Path, Path]:
-    img_dir = tmp_path / "ujjal_dev_fixture"
+    img_dir = tmp_path / "extra_dev_fixture"
     specs = [
-        ("red_good_01.png", "UJJ-L1-001", "LOT_A", "SESS_1", "good", "", "Ujjal", (195, 45, 40), 1),
         (
-            "red_good_02.png",
-            "UJJ-L1-002",
+            "red_good_01.png",
+            "EXT-L1-001",
             "LOT_A",
             "SESS_1",
             "good",
             "",
-            "Ujjal",
+            "ReviewerA",
+            (195, 45, 40),
+            1,
+        ),
+        (
+            "red_good_02.png",
+            "EXT-L1-002",
+            "LOT_A",
+            "SESS_1",
+            "good",
+            "",
+            "ReviewerA",
             (188, 42, 38),
             2,
         ),
         (
             "red_bad_01.png",
-            "UJJ-L1-003",
+            "EXT-L1-003",
             "LOT_A",
             "SESS_1",
             "bad",
             "cracked_coat",
-            "Ujjal",
+            "ReviewerA",
             (190, 48, 42),
             3,
         ),
         (
             "red_good_03.png",
-            "UJJ-L2-001",
+            "EXT-L2-001",
             "LOT_B",
             "SESS_2",
             "good",
             "",
-            "Ujjal",
+            "ReviewerA",
             (192, 40, 36),
             4,
         ),
         (
             "yellow_bad_01.png",
-            "UJJ-L3-001",
+            "EXT-L3-001",
             "LOT_C",
             "SESS_2",
             "bad",
@@ -252,7 +262,7 @@ def test_rejects_duplicate_specimen_ids_conflicting_labels_and_flagged_rows(tmp_
             "session_id": "S1",
             "quality": qual,
             "defect_reason": "crack" if qual == "bad" else "",
-            "reviewer": "Ujjal",
+            "reviewer": "ReviewerA",
             "uncertain": unc,
         }
 
@@ -313,7 +323,7 @@ def test_rejects_overlap_with_existing_partitions_without_reading_test_pixels(
                 "session_id": "S1",
                 "quality": "good",
                 "defect_reason": "",
-                "reviewer": "Ujjal",
+                "reviewer": "ReviewerA",
             }
         ],
     )
@@ -354,7 +364,7 @@ def test_rejects_overlap_with_existing_partitions_without_reading_test_pixels(
                     "session_id": "S1",
                     "quality": "good",
                     "defect_reason": "",
-                    "reviewer": "Ujjal",
+                    "reviewer": "ReviewerA",
                 }
             ],
         )
@@ -388,7 +398,7 @@ def test_rejects_overlap_with_existing_partitions_without_reading_test_pixels(
                 "session_id": "S1",
                 "quality": "good",
                 "defect_reason": "",
-                "reviewer": "Ujjal",
+                "reviewer": "ReviewerA",
             }
         ],
     )

@@ -550,8 +550,8 @@ def main() -> int:
         **{f"c{c}": [i for i, it in enumerate(val_items) if it["truth"] == c] for c in range(8)},
     }
 
-    vm_root = ROOT / "models/verification_224"
-    vr_root = ROOT / "results/verification_224"
+    vm_root = ROOT / "models/ablations/verification_224"
+    vr_root = ROOT / "results/ablations/verification_224"
     per_run_out: dict[str, dict[str, object]] = {}
 
     gz_path = OUT_DIR / "hue_probe_per_image_paired.csv.gz"

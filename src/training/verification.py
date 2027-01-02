@@ -3,8 +3,8 @@
 Keeps the ordinary 8-model Campaign 2 workflow and outputs completely untouched:
 - Reuses Campaign 2 seed-42 `seedra` and `convnext_tiny` strictly read-only after verifying
   metadata, split fingerprint, code digest, and best.pt SHA-256.
-- Runs 7 new fits in isolated per-seed destinations (`models/verification_224/seed_<S>/<arm>`
-  and `results/verification_224/seed_<S>/<arm>`):
+- Runs 7 new fits in isolated per-seed destinations (`models/ablations/verification_224/seed_<S>/<arm>`
+  and `results/ablations/verification_224/seed_<S>/<arm>`):
     1-4: seedra (s43), convnext_tiny (s43), seedra (s44), convnext_tiny (s44)
     5-7: convnext_tiny_mask (s42, s43, s44)
 - Produces Macro-F1-first paired reporting, coupled 10,000-draw class-stratified whole-group
@@ -65,6 +65,7 @@ from seedra.models.revised_seedra import (
 from seedra.schema import ATTRS, canonical, confined, file_hash, fingerprint, joint_id
 from seedra.training import runs
 from seedra.training.campaign import (
+    CAMPAIGN2_RUN_TAG,
     CAMPAIGN_ID,
     DEFAULT_ACCUM,
     DEFAULT_BACKBONE_LR,
@@ -194,12 +195,12 @@ def _verification_roots(
     m_root = (
         Path(models_base).resolve()
         if models_base is not None
-        else confined(root, "models/verification_224")
+        else confined(root, "models/ablations/verification_224")
     )
     r_root = (
         Path(results_base).resolve()
         if results_base is not None
-        else confined(root, "results/verification_224")
+        else confined(root, "results/ablations/verification_224")
     )
     z_path = (
         Path(zip_path).resolve()
@@ -226,7 +227,7 @@ def _slot_bases(
 ) -> tuple[Path, Path]:
     """Return (models_base, results_base) for one slot (Campaign 2 read-only for reuse slots)."""
     if slot.mode == "reuse":
-        return confined(root, "models"), confined(root, "results")
+        return campaign2_reference_bases(root)
     return v_models_root / f"seed_{slot.seed}", v_results_root / f"seed_{slot.seed}"
 
 
@@ -1149,7 +1150,7 @@ def build_verification_report_and_zip(
     v_results_root: Path,
     out_zip: Path,
 ) -> dict[str, object]:
-    """Generate results/verification_224/REPORT.md, summary.{json,csv}, and verification ZIP."""
+    """Generate results/ablations/verification_224/REPORT.md, summary.{json,csv}, and verification ZIP."""
     root = Path(root).resolve()
     v_results_root.mkdir(parents=True, exist_ok=True)
     out_zip.parent.mkdir(parents=True, exist_ok=True)
@@ -1353,8 +1354,8 @@ def build_verification_report_and_zip(
     lines: list[str] = [
         "# SEEDRA — Matched 3-Seed Verification Report (224×224, Development Validation)",
         "",
-        f"> **Campaign:** `{VERIFICATION_CAMPAIGN_ID}` (reuses immutable Campaign 2 seed-42 `seedra` and `convnext_tiny` read-only from `results/` + `models/`; all 7 new fits isolated under `results/verification_224/` and `models/verification_224/`).",
-        f"> **Cohort:** **INTERNAL DEVELOPMENT VALIDATION ONLY** (`{SPLIT_VERSION}`, `n={TARGET_VAL}`, `32` whole burst super-groups across 8 classes, deterministic cropped RGB with automatic localization fallback). **Internal test (`758`) and Ujjal's external collection remain completely untouched.**",
+        f"> **Campaign:** `{VERIFICATION_CAMPAIGN_ID}` (reuses immutable Campaign 2 seed-42 `seedra` and `convnext_tiny` read-only from `results/main/{CAMPAIGN2_RUN_TAG}/` + `models/main/{CAMPAIGN2_RUN_TAG}/`; all 7 new fits isolated under `results/ablations/verification_224/` and `models/ablations/verification_224/`).",
+        f"> **Cohort:** **INTERNAL DEVELOPMENT VALIDATION ONLY** (`{SPLIT_VERSION}`, `n={TARGET_VAL}`, `32` whole burst super-groups across 8 classes, deterministic cropped RGB with automatic localization fallback). **Internal test (`758`) remains completely untouched.**",
         f"> **Primary Metric & Statistical Scope:** Image-weighted joint **Macro-F1** is reported first, followed by joint accuracy, calibration (NLL, Brier, ECE), and error counts. Paired 95% intervals use **10,000-draw coupled class-stratified whole-group bootstrap** (bootstrap seed `{VERIFICATION_BOOTSTRAP_SEED}`), resampling the exact same whole validation groups for both arms and all seeds in each draw and averaging the paired within-seed deltas inside each draw. Intervals are **conditional on the 32 sampled validation groups** and never treat three copies of 757 images as independent. Training-seed variability is reported separately via 3-seed sample SD (`ddof=1`). No doubled bootstrap tail fraction is computed or advertised as definitive proof.",
         "",
         f"- **Generated (UTC):** `{_utc()}`",

@@ -3,11 +3,11 @@
 
 Runs exactly three new end-to-end SEEDRA fits (seeds 42, 43, 44) initialized from pinned
 timm/convnext_tiny.dinov3_lvd1689m under isolated roots:
-  - models/dinov3_tiny_224/seed_{42,43,44}/seedra_dinov3_tiny/
-  - results/dinov3_tiny_224/seed_{42,43,44}/seedra_dinov3_tiny/
+  - models/ablations/dinov3_tiny_224/seed_{42,43,44}/seedra_dinov3_tiny/
+  - results/ablations/dinov3_tiny_224/seed_{42,43,44}/seedra_dinov3_tiny/
 
 Reuses the three original 224 px SEEDRA fits read-only (seeds 42, 43, 44; never retrained),
-never accesses internal test images/results or external collections, supports automatic
+never accesses internal test images/results, supports automatic
 epoch-boundary resume, skips matching completed fits, rejects stale/conflicting checkpoints,
 and automatically generates REPORT.md, summary.csv, learning_curves.csv, anonymous paired
 validation predictions, and verified outputs/reviews/seedra-224-dinov3-tiny-review.zip.
@@ -100,8 +100,8 @@ ENCODER_KEY = "convnext_tiny_dinov3"
 ORIG_MODEL_KEY = "seedra"
 ORIG_ENCODER_KEY = "convnext_tiny"
 SEEDS: tuple[int, ...] = (42, 43, 44)
-DEFAULT_MODELS_REL = "models/dinov3_tiny_224"
-DEFAULT_RESULTS_REL = "results/dinov3_tiny_224"
+DEFAULT_MODELS_REL = "models/ablations/dinov3_tiny_224"
+DEFAULT_RESULTS_REL = "results/ablations/dinov3_tiny_224"
 DEFAULT_ZIP_REL = "outputs/reviews/seedra-224-dinov3-tiny-review.zip"
 
 # Development decision thresholds (unrounded comparisons)
@@ -152,8 +152,12 @@ def _locate_reference_run(root: Path, ref: ReferenceSpec) -> tuple[Path, Path]:
     else:
         candidates.append(
             (
-                confined(root, f"models/verification_224/seed_{ref.seed}/{ORIG_MODEL_KEY}"),
-                confined(root, f"results/verification_224/seed_{ref.seed}/{ORIG_MODEL_KEY}"),
+                confined(
+                    root, f"models/ablations/verification_224/seed_{ref.seed}/{ORIG_MODEL_KEY}"
+                ),
+                confined(
+                    root, f"results/ablations/verification_224/seed_{ref.seed}/{ORIG_MODEL_KEY}"
+                ),
             )
         )
     for mdir, rdir in candidates:
@@ -1266,7 +1270,7 @@ def build_final_report_and_zip(
     lines = [
         "# SEEDRA — DINOv3 ConvNeXt-Tiny Initialization Study (224 px Development Validation)",
         "",
-        f"> **Exploratory Development Study:** Single controlled initialization change from `convnext_tiny.in12k_ft_in1k` to `convnext_tiny.dinov3_lvd1689m` (pin `{PINS[ENCODER_KEY].revision}`, SHA-256 `{PINS[ENCODER_KEY].sha256}`, license `{encoder_audit['provenance']['license']}`) under identical Campaign-2 training policy (`{SPLIT_VERSION}`, `3,535` train / `757` val). This is an exploratory development study following prior internal testing; internal test and Ujjal's external collection were NOT accessed. Subgroup/group diagnostics were never used for checkpoint selection.",
+        f"> **Exploratory Development Study:** Single controlled initialization change from `convnext_tiny.in12k_ft_in1k` to `convnext_tiny.dinov3_lvd1689m` (pin `{PINS[ENCODER_KEY].revision}`, SHA-256 `{PINS[ENCODER_KEY].sha256}`, license `{encoder_audit['provenance']['license']}`) under identical Campaign-2 training policy (`{SPLIT_VERSION}`, `3,535` train / `757` val). This is an exploratory development study following prior internal testing; internal test was NOT accessed. Subgroup/group diagnostics were never used for checkpoint selection.",
         "",
         "## 1. Per-Seed & Three-Seed Validation Summary (`n = 757`, true bad = `250`, true good = `507`)",
         "| Arm | Seed | Best Ep | Val Correct / 757 (Acc) | Macro-F1 | Bad→Good / 250 | Good→Bad / 507 | ΔAcc vs Orig | Corr / Lost (Net) |",

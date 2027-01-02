@@ -407,11 +407,15 @@ def new_main_run_tag(root: Path | None = None) -> str:
 
 
 def latest_main_run_tag(root: Path) -> str | None:
-    """Return the newest existing run folder under `results/main/` (or `None`)."""
+    """Return the newest `src/train.py` run folder under `results/main/` (or `None`)."""
     r_parent = Path(root).resolve() / MAIN_RESULTS_PARENT_REL
     if not r_parent.is_dir():
         return None
-    dirs = sorted(p.name for p in r_parent.iterdir() if p.is_dir() and not p.name.startswith("."))
+    dirs = sorted(
+        p.name
+        for p in r_parent.iterdir()
+        if p.is_dir() and not p.name.startswith(".") and not p.name.endswith("_seedra_v3")
+    )
     return dirs[-1] if dirs else None
 
 
@@ -3356,7 +3360,21 @@ def _git_provenance(root: Path) -> tuple[dict[str, object], str]:
         info["dirty"] = bool(status.strip())
         info["status_lines"] = [ln for ln in status.splitlines() if ln.strip()]
         diff = subprocess.check_output(
-            ["git", "diff", "HEAD"], cwd=root, text=True, stderr=subprocess.DEVNULL
+            [
+                "git",
+                "diff",
+                "HEAD",
+                "--",
+                ".",
+                ":!results",
+                ":!models",
+                ":!data",
+                ":!outputs",
+                ":!no-upload",
+            ],
+            cwd=root,
+            text=True,
+            stderr=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
         info["revision"] = "unavailable"
@@ -3723,7 +3741,7 @@ def build_report_and_zip(
         "",
         f"> **Campaign:** `{CAMPAIGN_ID}` (distinct from archived Campaign 1 at `results/archive/2026-12-30_campaign1_224_burst_70_15_15/`).",
         f"> **Cohort Label:** **INTERNAL DEVELOPMENT VALIDATION ONLY** (`{SPLIT_VERSION}`, `n={TARGET_VAL}`, `{sa['distinct_groups']['val']}` whole burst super-groups across all 8 classes, `{vl_a['different_calendar_day_from_train']}/{vl_a['samples']}` (`{vl_a['different_calendar_day_frac']:.1%}`) on calendar days absent from class training, deterministic cached cropped RGB with local background and full-frame localization fallback kept in denominator, training seed `{rec_seed}`).",
-        f"> **Split & Leakage Disclosure:** This internal grouped split keeps all 76 class-pure capture-burst super-groups indivisible (`0` cross-partition byte/pixel duplicates, `0` same-class same-day 64-bit DCT perceptual-hash `d <= 4` crossings, `0` same-day adjacent-frame crossings, `{adj_a['all_days']}` all-day adjacent-frame crossing across the midnight calendar-day boundary `IMG_3041`/`IMG_3042`, and `{ann_a.get('test', 0)}` historical preprocessing references in internal test / `{ann_a.get('val', 0)}` in val). It is **not** a session-independent or untouched confirmatory test. Historical splits (`classification_v2`, `classification_v3_70_15_15`, archived prior v4 `11bfdbac…`) and `outputs/confirmatory/access.jsonl` (7 closed events) remain untouched; the upcoming 200 independent external photographs remain completely separate for one locked post-freeze evaluation.",
+        f"> **Split & Leakage Disclosure:** This internal grouped split keeps all 76 class-pure capture-burst super-groups indivisible (`0` cross-partition byte/pixel duplicates, `0` same-class same-day 64-bit DCT perceptual-hash `d <= 4` crossings, `0` same-day adjacent-frame crossings, `{adj_a['all_days']}` all-day adjacent-frame crossing across the midnight calendar-day boundary `IMG_3041`/`IMG_3042`, and `{ann_a.get('test', 0)}` historical preprocessing references in internal test / `{ann_a.get('val', 0)}` in val). Historical splits (`classification_v2`, `classification_v3_70_15_15`, archived prior v4 `11bfdbac…`) and `outputs/confirmatory/access.jsonl` (7 closed events) remain untouched.",
         f"> **Uncertainty & Scope:** 95% CIs use 1,000-draw **class-stratified whole-group bootstrap** (bootstrap seed `{DIAGNOSTIC_SEED}`, sampling each class's original group count with replacement using identical draws for both arms), conditional on the sampled groups under single-seed training (`training_seed={rec_seed}`). Any class with only 1 sampled group cannot estimate between-group variation. Classifiers accept pre-cropped RGB with localization as an upstream dependency. **Do not infer an architectural gain by comparing this `{rec_size}×{rec_size}` burst-grouped campaign directly to historical 512×512 or similarity-only runs.**",
         "",
         f"- **Generated (UTC):** `{_utc()}`",

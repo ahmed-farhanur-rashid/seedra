@@ -1,6 +1,6 @@
-# SEEDRA-v3 — Matched Full-Dev (4,292) Internal Test Comparison (`n = 758`)
+# SEEDRA-v3 — Main 8-Model × 3-Seed Test Comparison (`n = 758`)
 
-> **Disclosure:** All models trained identically on the `4,292` development images (`49` burst groups) for fixed `20` epochs (`backbone_lr=2.5e-05`, `label_smoothing=0.05`, `EMA=0.995`, zero test peeking). Evaluated on the disjoint `758`-image v4 internal test (`27` burst groups). Seeds: `[42, 43, 44]`. Ujjal's external collection remains sealed.
+> **Protocol:** All 8 architectures trained identically on the `4,292` burst-grouped training pool (`49` burst groups) for fixed `20` epochs (`backbone_lr=2.5e-05`, `head_lr=5.0e-04`, `weight_decay=0.05`, `label_smoothing=0.05`, `EMA=0.995`, zero test peeking). Evaluated on the disjoint `758`-image v4 burst-grouped test set (`27` burst groups). Seeds: `[42, 43, 44]`.
 
 | Model | Mean ± SD Single-Seed Acc | Mean ± SD F1 | Ens Correct / 758 (Acc) | Ens Macro-F1 | Bad→Good / 269 | Good→Bad / 489 | Def Kumra→Good / 75 |
 |---|---:|---:|---:|---:|---:|---:|---:|

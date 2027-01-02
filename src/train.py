@@ -138,8 +138,8 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Opt-in 3-seed matched verification queue at 224 px (reuses immutable Campaign 2 "
-            "seed-42 seedra & convnext_tiny; runs 7 isolated fits in models/verification_224/ "
-            "and results/verification_224/)"
+            "seed-42 seedra & convnext_tiny; runs 7 isolated fits in models/ablations/verification_224/ "
+            "and results/ablations/verification_224/)"
         ),
     )
     run.add_argument(
@@ -148,7 +148,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Opt-in 6-fit 224 px foreground Lab hue follow-up (reuses 6 unchanged seedra & "
             "convnext_tiny references; runs 6 isolated +-60.92 deg hue fits in "
-            "models/hue_followup_224/ and results/hue_followup_224/)"
+            "models/ablations/hue_followup_224/ and results/ablations/hue_followup_224/)"
         ),
     )
     run.add_argument(
@@ -157,7 +157,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Opt-in 6-fit 384x384 matched resolution study (reuses 6 unchanged original 224 px "
             "seedra & convnext_tiny references; runs 6 isolated 384x384 fits with original "
-            "augmentation in models/resolution_384/ and results/resolution_384/)"
+            "augmentation in models/ablations/resolution_384/ and results/ablations/resolution_384/)"
         ),
     )
     run.add_argument(
@@ -167,7 +167,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "Opt-in 6-fit 224x224 paired counterfactual foreground chroma transfer study "
             "(quality-only counterfactual supervision; reuses 6 unchanged original 224 px "
             "seedra & convnext_tiny references; writes isolated outputs under "
-            "models/quality_224/ and results/quality_224/)"
+            "models/ablations/quality_224/ and results/ablations/quality_224/)"
         ),
     )
     run.add_argument(
@@ -176,8 +176,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Opt-in 6-fit 224x224 colour-balanced counterfactual quality supervision study "
             "(reuses 12 unchanged references: 6 original 224 + 6 uniform quality-CF 224; "
-            "writes isolated outputs under models/balanced_quality_224/ and "
-            "results/balanced_quality_224/)"
+            "writes isolated outputs under models/ablations/balanced_quality_224/ and "
+            "results/ablations/balanced_quality_224/)"
         ),
     )
     run.add_argument(
@@ -186,7 +186,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Opt-in 3-fit 224x224 local-quality SEEDRA readout study (seeds 42-44; reuses 6 "
             "unchanged original 224 SEEDRA & ConvNeXt-Tiny references; writes isolated outputs "
-            "under models/local_quality_224/ and results/local_quality_224/)"
+            "under models/ablations/local_quality_224/ and results/ablations/local_quality_224/)"
         ),
     )
     run.add_argument(
@@ -195,7 +195,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Opt-in 3-fit 224x224 patch-scoring SEEDRA quality readout study (seeds 42-44; "
             "reuses 9 unchanged original SEEDRA, local SEEDRA & ConvNeXt-Tiny references; "
-            "writes isolated outputs under models/patch_quality_224/ and results/patch_quality_224/)"
+            "writes isolated outputs under models/ablations/patch_quality_224/ and results/ablations/patch_quality_224/)"
         ),
     )
     run.add_argument(

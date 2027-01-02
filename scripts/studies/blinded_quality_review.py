@@ -7,7 +7,7 @@ results (`REPORT.md`, `summary.json`, `*_anon.csv`) are written to `results/blin
 Reads ONLY the 383 development-validation specimens (225 licensed Usta + 158 unlicensed Kumra)
 from frozen split `classification_v4_burst_70_15_15` and verified `native_union_v1` cache.
 Works directly from a clean repository clone without `no-upload/`.
-Never modifies checkpoints, labels, caches, historical results, internal test, or external photos.
+Never modifies checkpoints, labels, caches, historical results, or internal test.
 No training, segmentation, threshold tuning, or model inference.
 
 Usage:

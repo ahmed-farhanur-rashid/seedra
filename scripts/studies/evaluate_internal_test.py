@@ -8,7 +8,7 @@ Evaluates exactly three frozen 224 px systems using 9 verified completed checkpo
   - C (Exploratory vs A): Identical gate; 2-of-3 majority bad vote of 3 original MaxViTs (2.5e-5).
 
 Preserves RgbDataset's train/val-only guard and leaves outputs/confirmatory/ (v2 ledger/allowlist)
-completely untouched. Never accesses external collections. Runs full validation replay, self-tests,
+completely untouched. Runs full validation replay, self-tests,
 and live 9-checkpoint validation inference parity checks before reading any test image.
 
 Usage:
@@ -100,7 +100,7 @@ apply_majority_vote_routing = _MLS.apply_majority_vote_routing
 bad_prob_from_vec = _MLS.bad_prob_from_vec
 
 EVAL_STUDY_ID = "seedra_224_internal_test_abc_v4_1"
-DEFAULT_RESULTS_REL = "results/internal_test_224"
+DEFAULT_RESULTS_REL = "results/ablations/internal_test_224"
 DEFAULT_ZIP_REL = "outputs/reviews/seedra-224-internal-test-review.zip"
 EXPECTED_TEST_GROUPS = 27
 EXPECTED_TEST_ID_FP = "9c243eaca1e40dae1581a3dc99a181e7dcb4e043be8c10065432211c8e68bfbc"
@@ -220,20 +220,31 @@ def _resolve_checkpoint_dirs(root: Path, slot: CheckpointSlot) -> tuple[Path, Pa
         if slot.seed == 42:
             return c2_m / "seedra", c2_r / "seedra"
         return (
-            confined(root, f"models/verification_224/seed_{slot.seed}/seedra"),
-            confined(root, f"results/verification_224/seed_{slot.seed}/seedra"),
+            confined(root, f"models/ablations/verification_224/seed_{slot.seed}/seedra"),
+            confined(root, f"results/ablations/verification_224/seed_{slot.seed}/seedra"),
         )
     if slot.family == "B_maxvit_lowlr":
         return (
-            confined(root, f"models/maxvit_lr_stability_224/seed_{slot.seed}/maxvit_tiny_tf_224"),
-            confined(root, f"results/maxvit_lr_stability_224/seed_{slot.seed}/maxvit_tiny_tf_224"),
+            confined(
+                root,
+                f"models/ablations/maxvit_lr_stability_224/seed_{slot.seed}/maxvit_tiny_tf_224",
+            ),
+            confined(
+                root,
+                f"results/ablations/maxvit_lr_stability_224/seed_{slot.seed}/maxvit_tiny_tf_224",
+            ),
         )
     if slot.family == "C_maxvit_orig":
         if slot.seed == 42:
             return c2_m / "maxvit_tiny_tf_224", c2_r / "maxvit_tiny_tf_224"
         return (
-            confined(root, f"models/maxvit_replication_224/seed_{slot.seed}/maxvit_tiny_tf_224"),
-            confined(root, f"results/maxvit_replication_224/seed_{slot.seed}/maxvit_tiny_tf_224"),
+            confined(
+                root, f"models/ablations/maxvit_replication_224/seed_{slot.seed}/maxvit_tiny_tf_224"
+            ),
+            confined(
+                root,
+                f"results/ablations/maxvit_replication_224/seed_{slot.seed}/maxvit_tiny_tf_224",
+            ),
         )
     raise ValueError(f"unknown family: {slot.family!r}")
 
@@ -1283,8 +1294,7 @@ def _build_report_and_zip(
         "internal_benchmark_disclosure": (
             "Internal grouped benchmark (classification_v4_burst_70_15_15, n=758 across 27 whole "
             "burst groups). Split audit records 61 historical preprocessing references in test; "
-            "earlier 512 px models used a different historical v2 test partition. Not a pristine "
-            "independent external test; Ujjal's external collection remains sealed."
+            "earlier 512 px models used a different historical v2 test partition."
         ),
         "development_decision_preserved": (
             "Development reference remains original SEEDRA (A); B is the primary pre-registered "
@@ -1359,7 +1369,7 @@ def _build_report_and_zip(
     lines = [
         "# SEEDRA — Internal Grouped Test Evaluation of Three Frozen 224 px Systems (A, B, C)",
         "",
-        f"> **Benchmark & Audit Disclosure:** Internal grouped benchmark (`{SPLIT_VERSION}`, `n = 758` across `27` whole burst groups; test ID fingerprint `{HOLDOUT_SHA256}`). Split audit records **`{split_audit.get('annotated_partitions', {}).get('test', 61)}` historical preprocessing references in test** (`annotated_partitions={split_audit.get('annotated_partitions')}`); earlier 512 px models used a different historical v2 test partition. **Not a pristine independent external test.** Ujjal's external collection remains completely sealed. Historical v2 ledger (`outputs/confirmatory/`) untouched. Prior v4 test evaluations found: `{prior_v4_evals or 'none'}`. Localization fallbacks on test: `{test_fallbacks}/758` (kept in denominator).",
+        f"> **Benchmark & Audit Disclosure:** Internal grouped benchmark (`{SPLIT_VERSION}`, `n = 758` across `27` whole burst groups; test ID fingerprint `{HOLDOUT_SHA256}`). Split audit records **`{split_audit.get('annotated_partitions', {}).get('test', 61)}` historical preprocessing references in test** (`annotated_partitions={split_audit.get('annotated_partitions')}`); earlier 512 px models used a different historical v2 test partition. Historical v2 ledger (`outputs/confirmatory/`) untouched. Prior v4 test evaluations found: `{prior_v4_evals or 'none'}`. Localization fallbacks on test: `{test_fallbacks}/758` (kept in denominator).",
         "> **Protocol Preservation:** Original SEEDRA (`A`) remains the development reference; `B` is the pre-registered primary comparison against `A`; `C` is exploratory only. No winner selected, calibrated, or retuned on test.",
         "",
         "## 1. Test Performance Summary (`n = 758`)",

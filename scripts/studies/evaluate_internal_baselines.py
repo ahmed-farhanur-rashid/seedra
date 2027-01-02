@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Authorized single-seed (seed 42) eight-model internal test comparison on v4 (n=758).
 
-Reuses the two already-evaluated seed-42 checkpoints from results/internal_test_224/
+Reuses the two already-evaluated seed-42 checkpoints from results/ablations/internal_test_224/
 (SEEDRA and MaxViT-Tiny) and evaluates the six remaining original Campaign-2 seed-42
 baselines once each on the identical 758 grouped v4 internal test images.
 
 Keeps RgbDataset's train/val-only guard, outputs/confirmatory/ (v2 ledger/allowlist),
-results/internal_test_224/, and Ujjal's external collection completely untouched.
+and results/ablations/internal_test_224/ completely untouched.
 
 Usage:
     python scripts/studies/evaluate_internal_baselines.py --verify-only  # Pre-test checks + 6-model val parity
@@ -83,9 +83,9 @@ _utc = _EIT._utc
 
 STUDY_ID = "seedra_224_internal_baselines_8models_s42_v4_1"
 EXPECTED_CAMPAIGN = "seedra_224_burst_70_15_15_v2"
-DEFAULT_RESULTS_REL = "results/internal_baselines_224"
+DEFAULT_RESULTS_REL = "results/ablations/internal_baselines_224"
 DEFAULT_ZIP_REL = "outputs/reviews/seedra-224-internal-baselines-review.zip"
-PRIOR_TEST_DIR_REL = "results/internal_test_224"
+PRIOR_TEST_DIR_REL = "results/ablations/internal_test_224"
 PRIOR_TEST_ZIP_REL = "outputs/reviews/seedra-224-internal-test-review.zip"
 PRIOR_TEST_ZIP_SHA256 = "3729a0617cbd291709381bc76a394c3bfd6d84ed20b797e8959bd53ff349d6f9"
 PRIOR_EVAL_STUDY_ID = "seedra_224_internal_test_abc_v4_1"
@@ -490,7 +490,7 @@ def load_reused_test_prediction(
 ) -> tuple[dict[str, object], str]:
     """Load already-evaluated SEEDRA / MaxViT s42 test predictions strictly by identity (never re-infer)."""
     test_id_set = set(test_ids)
-    # 1. Primary path: local results/internal_test_224/predictions/
+    # 1. Primary path: local results/ablations/internal_test_224/predictions/
     candidates: list[Path] = []
     if entry.reuse_pred_filename:
         direct = confined(root, f"{PRIOR_TEST_DIR_REL}/predictions/{entry.reuse_pred_filename}")
@@ -915,9 +915,8 @@ def _build_report_and_zip(
         "benchmark_disclosure": (
             "Single-seed (seed 42) internal grouped benchmark on classification_v4_burst_70_15_15 "
             "(n=758, 27 whole burst groups, 3 localization fallbacks kept in denominator). "
-            "Follows inspection of the prior v4 internal test evaluation (results/internal_test_224/). "
-            "Split audit records 61 historical preprocessing references in test; external "
-            "performance remains unknown and Ujjal's external collection remains sealed."
+            "Follows inspection of the prior v4 internal test evaluation (results/ablations/internal_test_224/). "
+            "Split audit records 61 historical preprocessing references in test."
         ),
         "reused_runs_count": sum(1 for e in LOCKED_MODELS if e.action == "reuse"),
         "newly_evaluated_runs_count": sum(1 for e in LOCKED_MODELS if e.action == "evaluate"),
@@ -958,7 +957,7 @@ def _build_report_and_zip(
     lines = [
         "# SEEDRA — Eight-Model Single-Seed Internal Grouped Test Comparison (v4, n = 758)",
         "",
-        f"> **Single-Seed Internal Grouped Benchmark Disclosure:** Seed 42 only (`{EXPECTED_CAMPAIGN}`), evaluated on `{SPLIT_VERSION}` (`n = 758` across `27` whole burst groups; test ID fingerprint `{HOLDOUT_SHA256}`; `3/758` original-RGB localization fallbacks retained in denominator). This comparison follows inspection of the prior v4 internal test evaluation (`{PRIOR_TEST_DIR_REL}/`). Split audit records **`{split_audit.get('annotated_partitions', {}).get('test', 61)}` historical preprocessing references in test**. External generalization remains unknown; Ujjal's external collection remains sealed. Historical v2 ledger (`outputs/confirmatory/`) untouched.",
+        f"> **Single-Seed Internal Grouped Benchmark Disclosure:** Seed 42 only (`{EXPECTED_CAMPAIGN}`), evaluated on `{SPLIT_VERSION}` (`n = 758` across `27` whole burst groups; test ID fingerprint `{HOLDOUT_SHA256}`; `3/758` original-RGB localization fallbacks retained in denominator). This comparison follows inspection of the prior v4 internal test evaluation (`{PRIOR_TEST_DIR_REL}/`). Split audit records **`{split_audit.get('annotated_partitions', {}).get('test', 61)}` historical preprocessing references in test**. Historical v2 ledger (`outputs/confirmatory/`) untouched.",
         "",
         "## 1. Eight-Model Single-Seed Comparison Table (Original Order, `n = 758`)",
         "| # | Model | Source | Val Acc (`n=757`) | Test Correct / 758 | Test Acc | Macro-F1 | Balanced Acc | Lic / Crop / Qual Acc |",

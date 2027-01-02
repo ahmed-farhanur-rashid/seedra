@@ -462,7 +462,7 @@ def _build_report_md() -> str:
             "   - **Scientific payoff:** Immediately settles (i) whether SEEDRA's `+2.11 pp` gain over ConvNeXt-Tiny reproduces across seeds, and (ii) whether the gain comes from **auxiliary mask supervision alone** or from **SEEDRA's evidence-driven readout**!",
             "2. **Step B — ONLY after Step A (if targeting `> 90%` and fixing the `0/48` red-coated `c2` + grayscale `59.6%` failure):**",
             "   - Test **one** controlled factor at a time on `seedra` vs `convnext_tiny` (3 seeds each): **(i) `384×384` paired comparison** (only 2 models first, NOT all 8, to verify if `384` genuinely lifts `c5`/subtle defects and crosses `90%` before committing to an 8-model `384` suite), AND/OR **(ii) stronger hue/colour-invariance augmentation (`hue ±60–180°` applied symmetrically to all models)** — noting carefully that wider hue jitter could interact with `license_status` (coated vs uncoated), so it must be validated cleanly on `license_status` + `quality` together! (Note: `quality` uses coating-independent texture/cracks/spots, whereas `license_status` depends on coating presence — saturation/brightness rather than specific red vs yellow hue!)",
-            "3. **Step C — Lock the winning recipe across all 8 models (or top architectures) and run ONE sealed evaluation on the 200 independent external photographs.**",
+            "3. **Step C — Lock the winning recipe across all 8 models and run the matched evaluation on the disjoint test partition.**",
         ]
     )
 

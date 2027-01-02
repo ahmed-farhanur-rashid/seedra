@@ -94,8 +94,8 @@ COMPLETED_REPLICATION_CODE_DIGEST = (
 REPLICATION_SEEDS: tuple[int, ...] = (43, 44)
 ALL_SEEDS: tuple[int, ...] = (42, 43, 44)
 MODEL_KEY = "maxvit_tiny_tf_224"
-DEFAULT_MODELS_REL = "models/maxvit_replication_224"
-DEFAULT_RESULTS_REL = "results/maxvit_replication_224"
+DEFAULT_MODELS_REL = "models/ablations/maxvit_replication_224"
+DEFAULT_RESULTS_REL = "results/ablations/maxvit_replication_224"
 DEFAULT_ZIP_REL = "outputs/reviews/seedra-224-maxvit-routing-review.zip"
 
 # Expected read-only saved-prediction table for existing 224 px references
@@ -1243,7 +1243,7 @@ def build_final_report_and_zip(
     lines = [
         "# SEEDRA — MaxViT-Tiny Conditional Quality Routing Replication (224 px, Development Validation)",
         "",
-        "> **Scope & Disclosure:** Internal development validation ONLY (`classification_v4_burst_70_15_15`, `n=757`, 32 groups). The fixed licensed-Usta routing rule was suggested by prior 757-image validation outcomes. **Seed 42 is exploratory; MaxViT seeds 43 and 44 test training variability on the same 757 validation images.** Independent generalization remains open. No internal test or external photo access.",
+        "> **Scope & Disclosure:** Internal development validation ONLY (`classification_v4_burst_70_15_15`, `n=757`, 32 groups). The fixed licensed-Usta routing rule was suggested by prior 757-image validation outcomes. **Seed 42 is exploratory; MaxViT seeds 43 and 44 test training variability on the same 757 validation images.** No internal test access.",
         "> **Fixed Rule:** Keep base model crop & license. If and only if base joint argmax is `2` or `3` (predicted licensed Usta), sum MaxViT bad-class probabilities (`p[1]+p[3]+p[5]+p[7]`) and assign `3` (bad) if `> 0.5`, else `2` (good). Never route by truth, colour, group, wave, filename, or confidence.",
         "",
         "## 1. Development Target Checks (Unrounded vs Same Base Models)",

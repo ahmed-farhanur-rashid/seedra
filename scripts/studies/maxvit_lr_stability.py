@@ -105,8 +105,8 @@ NEW_BACKBONE_LR = 1.25e-5
 HEAD_LR = DEFAULT_HEAD_LR  # 5e-4
 
 STUDY_CAMPAIGN_ID = "seedra_224_maxvit_lr125e5_stability_v1"
-DEFAULT_MODELS_REL = "models/maxvit_lr_stability_224"
-DEFAULT_RESULTS_REL = "results/maxvit_lr_stability_224"
+DEFAULT_MODELS_REL = "models/ablations/maxvit_lr_stability_224"
+DEFAULT_RESULTS_REL = "results/ablations/maxvit_lr_stability_224"
 DEFAULT_ZIP_REL = "outputs/reviews/seedra-224-maxvit-lr-stability-review.zip"
 
 EXPECTED_MAXVIT_42_RUN_ID = "maxvit_tiny_tf_224-a99bd88517ec"
@@ -206,13 +206,15 @@ def _check_output_isolation(
         confined(root, "models"),
         confined(root, "models/main"),
         c2_models,
-        confined(root, "models/verification_224"),
-        confined(root, "models/maxvit_replication_224"),
+        confined(root, "models/ablations"),
+        confined(root, "models/ablations/verification_224"),
+        confined(root, "models/ablations/maxvit_replication_224"),
         confined(root, "results"),
         confined(root, "results/main"),
         c2_results,
-        confined(root, "results/verification_224"),
-        confined(root, "results/maxvit_replication_224"),
+        confined(root, "results/ablations"),
+        confined(root, "results/ablations/verification_224"),
+        confined(root, "results/ablations/maxvit_replication_224"),
     }
     if models_root.resolve() in forbidden_dirs:
         raise ValueError(f"models_root collides with protected directory: {models_root}")
@@ -267,8 +269,10 @@ def _verify_orig_maxvit_slot(
         hf_dir = c2_models / MODEL_KEY
         exp_digest = EXPECTED_CAMPAIGN2_CODE_DIGEST
     else:
-        res_dir = confined(root, f"results/maxvit_replication_224/seed_{seed}/{MODEL_KEY}")
-        hf_dir = confined(root, f"models/maxvit_replication_224/seed_{seed}/{MODEL_KEY}")
+        res_dir = confined(
+            root, f"results/ablations/maxvit_replication_224/seed_{seed}/{MODEL_KEY}"
+        )
+        hf_dir = confined(root, f"models/ablations/maxvit_replication_224/seed_{seed}/{MODEL_KEY}")
         exp_digest = EXPECTED_MAXVIT_REP_CODE_DIGEST
 
     best_pt = hf_dir / "checkpoints/best.pt"
@@ -1133,8 +1137,8 @@ def _estimate_three_fit_runtime(root: Path) -> dict[str, object]:
     _, c2_results = campaign2_reference_bases(root)
     hist_paths = [
         c2_results / MODEL_KEY / "history.json",
-        root / f"results/maxvit_replication_224/seed_43/{MODEL_KEY}/history.json",
-        root / f"results/maxvit_replication_224/seed_44/{MODEL_KEY}/history.json",
+        root / f"results/ablations/maxvit_replication_224/seed_43/{MODEL_KEY}/history.json",
+        root / f"results/ablations/maxvit_replication_224/seed_44/{MODEL_KEY}/history.json",
     ]
     spes: list[float] = []
     eps: list[int] = []
@@ -1479,7 +1483,7 @@ def build_final_report_and_zip(
     lines = [
         "# SEEDRA — Controlled MaxViT-Tiny Backbone-LR Stability Study (224 px, Development Validation)",
         "",
-        f"> **Scope:** Development validation only (`{SPLIT_VERSION}`, `n=757`, `32` burst groups). Single intervention: MaxViT-Tiny peak backbone LR `2.5e-5 → 1.25e-5` (head LR `5e-4` unchanged) across seeds `42`, `43`, `44`. Fixed 3-SEEDRA base ensemble (`233` routed predicted licensed Usta images; `524` predictions strictly unchanged). No internal test or external photo access.",
+        f"> **Scope:** Development validation only (`{SPLIT_VERSION}`, `n=757`, `32` burst groups). Single intervention: MaxViT-Tiny peak backbone LR `2.5e-5 → 1.25e-5` (head LR `5e-4` unchanged) across seeds `42`, `43`, `44`. Fixed 3-SEEDRA base ensemble (`233` routed predicted licensed Usta images; `524` predictions strictly unchanged). No internal test access.",
         "> **Caveats:** Results are measured on the same `757` development validation images (3 training seeds only). Check `bg13_c2_n093` (`n=93`, containing all `48` red good licensed Usta images) separately — gains concentrated in one group do not establish independent generalization.",
         "",
         f"## 1. Locked Development Decision (Primary: New 6-Checkpoint Probability Mean): **{verdict}**",

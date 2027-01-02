@@ -4,7 +4,7 @@ Reuses the existing campaign training, evaluation, diagnostic, bootstrap, and ex
 with zero duplicated trainer code. All paired studies reuse the exact 6 unchanged original 224x224
 reference runs (`seedra` and `convnext_tiny` at seeds 42, 43, 44) read-only:
   - Campaign 2 seed 42 (`results/seedra`, `results/convnext_tiny`)
-  - Verification seeds 43 & 44 (`results/verification_224/seed_<S>/<arm>`)
+  - Verification seeds 43 & 44 (`results/ablations/verification_224/seed_<S>/<arm>`)
 """
 
 from __future__ import annotations
@@ -484,8 +484,8 @@ HUE_STUDY_SPEC = PairedStudySpec(
     ref_label="Ref (224)",
     size=DEFAULT_SIZE,
     fg_hue_lab_deg=HUE_FOLLOWUP_DEG,
-    default_models_rel="models/hue_followup_224",
-    default_results_rel="results/hue_followup_224",
+    default_models_rel="models/ablations/hue_followup_224",
+    default_results_rel="results/ablations/hue_followup_224",
     default_zip_rel="no-upload/seedra-224-hue-followup-review.zip",
     lock_name=".hue_followup.lock",
     settings_name="hue_followup_settings.json",
@@ -503,8 +503,8 @@ RESOLUTION_384_SPEC = PairedStudySpec(
     ref_label="224×224 Ref",
     size=384,
     fg_hue_lab_deg=None,
-    default_models_rel="models/resolution_384",
-    default_results_rel="results/resolution_384",
+    default_models_rel="models/ablations/resolution_384",
+    default_results_rel="results/ablations/resolution_384",
     default_zip_rel="no-upload/seedra-384-resolution-review.zip",
     lock_name=".resolution_384.lock",
     settings_name="resolution_study_settings.json",
@@ -522,8 +522,8 @@ QUALITY_224_SPEC = PairedStudySpec(
     ref_label="Orig (224)",
     size=DEFAULT_SIZE,
     fg_hue_lab_deg=None,
-    default_models_rel="models/quality_224",
-    default_results_rel="results/quality_224",
+    default_models_rel="models/ablations/quality_224",
+    default_results_rel="results/ablations/quality_224",
     default_zip_rel="no-upload/seedra-224-quality-review.zip",
     lock_name=".quality_224.lock",
     settings_name="quality_study_settings.json",
@@ -550,8 +550,8 @@ BALANCED_QUALITY_224_SPEC = PairedStudySpec(
     ref_label="Orig (224)",
     size=DEFAULT_SIZE,
     fg_hue_lab_deg=None,
-    default_models_rel="models/balanced_quality_224",
-    default_results_rel="results/balanced_quality_224",
+    default_models_rel="models/ablations/balanced_quality_224",
+    default_results_rel="results/ablations/balanced_quality_224",
     default_zip_rel="no-upload/seedra-224-balanced-quality-review.zip",
     lock_name=".balanced_quality_224.lock",
     settings_name="balanced_quality_study_settings.json",
@@ -584,8 +584,8 @@ def make_extra_train_study_spec(tag: str) -> PairedStudySpec:
         ref_label="Orig (224)",
         size=DEFAULT_SIZE,
         fg_hue_lab_deg=None,
-        default_models_rel=f"models/extra_train_224/{tag}",
-        default_results_rel=f"results/extra_train_224/{tag}",
+        default_models_rel=f"models/ablations/extra_train_224/{tag}",
+        default_results_rel=f"results/ablations/extra_train_224/{tag}",
         default_zip_rel=f"no-upload/seedra-224-extra-train-{tag}-review.zip",
         lock_name=".extra_train_224.lock",
         settings_name="extra_train_study_settings.json",
@@ -615,8 +615,8 @@ LOCAL_QUALITY_224_SPEC = PairedStudySpec(
     ref_label="Orig (224)",
     size=DEFAULT_SIZE,
     fg_hue_lab_deg=None,
-    default_models_rel="models/local_quality_224",
-    default_results_rel="results/local_quality_224",
+    default_models_rel="models/ablations/local_quality_224",
+    default_results_rel="results/ablations/local_quality_224",
     default_zip_rel="no-upload/seedra-224-local-quality-review.zip",
     lock_name=".local_quality_224.lock",
     settings_name="local_quality_study_settings.json",
@@ -646,8 +646,8 @@ PATCH_QUALITY_224_SPEC = PairedStudySpec(
     ref_label="Orig (224)",
     size=DEFAULT_SIZE,
     fg_hue_lab_deg=None,
-    default_models_rel="models/patch_quality_224",
-    default_results_rel="results/patch_quality_224",
+    default_models_rel="models/ablations/patch_quality_224",
+    default_results_rel="results/ablations/patch_quality_224",
     default_zip_rel="no-upload/seedra-224-patch-quality-review.zip",
     lock_name=".patch_quality_224.lock",
     settings_name="patch_quality_study_settings.json",
@@ -710,26 +710,28 @@ def _study_slots(study: PairedStudySpec) -> tuple[HueFollowupSlot, ...]:
 _PROTECTED_ROOT_MODELS = (
     "models",
     "models/main",
+    "models/ablations",
     f"models/main/{CAMPAIGN2_RUN_TAG}",
-    "models/verification_224",
-    "models/hue_followup_224",
-    "models/resolution_384",
-    "models/quality_224",
-    "models/balanced_quality_224",
-    "models/local_quality_224",
-    "models/patch_quality_224",
+    "models/ablations/verification_224",
+    "models/ablations/hue_followup_224",
+    "models/ablations/resolution_384",
+    "models/ablations/quality_224",
+    "models/ablations/balanced_quality_224",
+    "models/ablations/local_quality_224",
+    "models/ablations/patch_quality_224",
 )
 _PROTECTED_ROOT_RESULTS = (
     "results",
     "results/main",
+    "results/ablations",
     f"results/main/{CAMPAIGN2_RUN_TAG}",
-    "results/verification_224",
-    "results/hue_followup_224",
-    "results/resolution_384",
-    "results/quality_224",
-    "results/balanced_quality_224",
-    "results/local_quality_224",
-    "results/patch_quality_224",
+    "results/ablations/verification_224",
+    "results/ablations/hue_followup_224",
+    "results/ablations/resolution_384",
+    "results/ablations/quality_224",
+    "results/ablations/balanced_quality_224",
+    "results/ablations/local_quality_224",
+    "results/ablations/patch_quality_224",
 )
 _PROTECTED_ZIPS = (
     "no-upload/seedra-224-review.zip",
@@ -874,8 +876,8 @@ def _reference_paths(root: Path, arm_key: str, seed: int) -> tuple[Path, Path, s
             EXPECTED_CAMPAIGN2_CODE_DIGEST,
         )
     return (
-        confined(root, f"results/verification_224/seed_{seed}/{arm_key}"),
-        confined(root, f"models/verification_224/seed_{seed}/{arm_key}"),
+        confined(root, f"results/ablations/verification_224/seed_{seed}/{arm_key}"),
+        confined(root, f"models/ablations/verification_224/seed_{seed}/{arm_key}"),
         VERIFICATION_CAMPAIGN_ID,
         EXPECTED_VERIFICATION_CODE_DIGEST,
     )
@@ -984,8 +986,8 @@ def verify_quality_cf_reference_slot(
 ) -> dict[str, object]:
     """Strictly read-only integrity check of one previous uniform quality-CF 224x224 reference."""
     root = Path(root).resolve()
-    res_dir = confined(root, f"results/quality_224/seed_{seed}/{arm_key}")
-    hf_dir = confined(root, f"models/quality_224/seed_{seed}/{arm_key}")
+    res_dir = confined(root, f"results/ablations/quality_224/seed_{seed}/{arm_key}")
+    hf_dir = confined(root, f"models/ablations/quality_224/seed_{seed}/{arm_key}")
     best_pt = hf_dir / "checkpoints/best.pt"
     errors: list[str] = []
 
@@ -1091,8 +1093,8 @@ def verify_local_quality_reference_slot(
     """Strictly read-only integrity check of one saved local-quality SEEDRA 224 reference."""
     root = Path(root).resolve()
     arm_key = "seedra_local_quality"
-    res_dir = confined(root, f"results/local_quality_224/seed_{seed}/{arm_key}")
-    hf_dir = confined(root, f"models/local_quality_224/seed_{seed}/{arm_key}")
+    res_dir = confined(root, f"results/ablations/local_quality_224/seed_{seed}/{arm_key}")
+    hf_dir = confined(root, f"models/ablations/local_quality_224/seed_{seed}/{arm_key}")
     best_pt = hf_dir / "checkpoints/best.pt"
     errors: list[str] = []
 
@@ -1450,13 +1452,13 @@ def estimate_hue_followup_runtime(root: Path) -> dict[str, object]:
 def _check_active_writers(root: Path, study: PairedStudySpec) -> None:
     locks = [
         "results/.training.lock",
-        "results/verification_224/.verification.lock",
-        "results/hue_followup_224/.hue_followup.lock",
-        "results/resolution_384/.resolution_384.lock",
-        "results/quality_224/.quality_224.lock",
-        "results/balanced_quality_224/.balanced_quality_224.lock",
-        "results/local_quality_224/.local_quality_224.lock",
-        "results/patch_quality_224/.patch_quality_224.lock",
+        "results/ablations/verification_224/.verification.lock",
+        "results/ablations/hue_followup_224/.hue_followup.lock",
+        "results/ablations/resolution_384/.resolution_384.lock",
+        "results/ablations/quality_224/.quality_224.lock",
+        "results/ablations/balanced_quality_224/.balanced_quality_224.lock",
+        "results/ablations/local_quality_224/.local_quality_224.lock",
+        "results/ablations/patch_quality_224/.patch_quality_224.lock",
     ]
     main_parent = confined(root, "results/main")
     if main_parent.is_dir():
@@ -2436,7 +2438,7 @@ def build_paired_study_report_and_zip(
         f"# {study.report_title}",
         "",
         f"> **Campaign:** `{study.campaign_id}` (reuses the {n_refs_in_report} unchanged reference runs read-only; runs {n_slots} isolated `{study.size}×{study.size}` fits for `{fit_arms_desc}` at seeds 42, 43, 44; `fg_hue_lab_deg={study.fg_hue_lab_deg}`, `quality_cf_chroma={study.quality_cf_chroma}`).",
-        f"> **Cohort:** **INTERNAL DEVELOPMENT VALIDATION ONLY** (`{SPLIT_VERSION}`, `n={TARGET_VAL}`, 32 whole groups). Complete 757-image cohort is primary; failure strata are secondary diagnostics. Internal test (`758`) and external collection remain untouched. Exploratory development comparison — no test claims.",
+        f"> **Cohort:** **INTERNAL DEVELOPMENT VALIDATION ONLY** (`{SPLIT_VERSION}`, `n={TARGET_VAL}`, 32 whole groups). Complete 757-image cohort is primary; failure strata are secondary diagnostics. Internal test (`758`) remains untouched. Exploratory development comparison — no test claims.",
         f"> **CAM & Evaluation Path:** `scale_dilation_px({study.size}, 4) = {scale_dilation_px(study.size, 4)} px` (vs `{scale_dilation_px(224, 4)} px` at 224). All new study runs use schema-4 unified batched `inference_mode` BG-swap evaluation (`0` clean mismatch vs official val); immutable 224 references retain their original schema-3 records.",
     ]
     if methodological_disclosure:
