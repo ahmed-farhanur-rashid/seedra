@@ -20,8 +20,10 @@ dist/
 #  DATA, MODELS & OUTPUTS
 # ==============================================================================
 # Data & datasets (anchored so src/data/ stays tracked)
-/data/
+/data/preprocessed
+/data/raw
 /no-upload/
+*.zip
 
 # Outputs & staging
 /outputs/
