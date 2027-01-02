@@ -1,26 +1,60 @@
+# ==============================================================================
+#  PYTHON CORE
+# ==============================================================================
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+
+# ==============================================================================
+#  ENVIRONMENTS & DEPENDENCIES
+# ==============================================================================
+.venv*/
+.venv
+
+# ==============================================================================
+#  DATA, MODELS & OUTPUTS
+# ==============================================================================
+# Data & datasets (anchored so src/data/ stays tracked)
 /data/
 /no-upload/
+
+# Outputs & staging
 /outputs/
+archive/
+hf-staging/
+
+# Models & checkpoints (keep .gitkeep so the empty dir stays tracked)
 /models/*
 !/models/.gitkeep
 *.pt
 *.pth
-*.egg-info/
-__pycache__/
-*.py[cod]
-.venv*/
-.venv
-.pytest_cache/
-.ruff_cache/
-build/
-dist/
-.DS_Store
-.idea/
-.vscode/
-*.safetensors
 *.ckpt
+*.safetensors
 *.npz
+
+# Raw photo formats
 *.heic
 *.dng
+
+# ==============================================================================
+#  TESTING, LINTING & COVERAGE
+# ==============================================================================
+.pytest_cache/
+.ruff_cache/
+
+# ==============================================================================
+#  IDEs, EDITORS & CONFIGS
+# ==============================================================================
+.idea/
+.vscode/
 .codex/
-archive/
+
+# ==============================================================================
+#  OS GENERATED FILES
+# ==============================================================================
+.DS_Store
